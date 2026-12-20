@@ -1,0 +1,231 @@
+export type UserRole = 'admin' | 'teacher' | 'parent' | 'student';
+
+export type AttendanceStatus = 'present' | 'absent' | 'late' | 'excused';
+export type AssessmentType = 'homework' | 'quiz' | 'midterm' | 'final';
+export type FeeStatus = 'paid' | 'partial' | 'unpaid' | 'overdue';
+export type CalendarCategory = 'exam' | 'holiday' | 'meeting' | 'deadline' | 'event';
+export type AnnouncementPriority = 'normal' | 'urgent';
+
+export interface Institute {
+  id: string;
+  name: string;
+  code: string;
+  tagline: string;
+  address: string;
+  phone: string;
+  email: string;
+  academicYear: string;
+  logoUrl?: string;
+  logoKey?: string;
+  createdAt: string;
+}
+
+export interface SessionUser {
+  id: string;
+  instituteId: string;
+  displayName: string;
+  email: string;
+  role: UserRole;
+  linkedStudentIds: string[];
+  teacherId?: string;
+  studentId?: string;
+  avatarUrl?: string;
+}
+
+export interface ClassSection {
+  id: string;
+  instituteId: string;
+  name: string; // e.g., "Grade 10 - Section A"
+  gradeLevel: string; // e.g., "Grade 10"
+  section: string; // e.g., "A"
+  classTeacherId: string;
+  room: string;
+  subjects: string[];
+  academicYear: string;
+}
+
+export interface StudentRecord {
+  id: string;
+  instituteId: string;
+  admissionNo: string;
+  fullName: string;
+  classId: string;
+  section: string;
+  rollNo: string;
+  guardianName: string;
+  guardianEmail: string;
+  guardianPhone: string;
+  bloodGroup: string;
+  dob: string;
+  address: string;
+  photoUrl?: string;
+  photoKey?: string;
+  status: 'active' | 'inactive';
+}
+
+export interface AttendanceRecord {
+  id: string;
+  instituteId: string;
+  studentId: string;
+  classId: string;
+  date: string; // YYYY-MM-DD
+  status: AttendanceStatus;
+  markedBy: string;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface GradeRecord {
+  id: string;
+  instituteId: string;
+  studentId: string;
+  classId: string;
+  subject: string;
+  assessmentName: string;
+  assessmentType: AssessmentType;
+  term: string; // e.g., "Term 1", "Term 2", "Term 3"
+  score: number;
+  maxScore: number;
+  percentage: number;
+  letterGrade: string;
+  gpaPoints: number;
+  teacherId: string;
+  remarks?: string;
+  gradedAt: string;
+}
+
+export interface HomeworkAssignment {
+  id: string;
+  instituteId: string;
+  classId: string;
+  subject: string;
+  title: string;
+  description: string;
+  dueDate: string;
+  teacherId: string;
+  teacherName: string;
+  attachmentKey?: string;
+  attachmentName?: string;
+  submissions: Record<string, {
+    status: 'pending' | 'submitted' | 'reviewed';
+    submittedAt?: string;
+    note?: string;
+  }>;
+  createdAt: string;
+}
+
+export interface FeeInvoice {
+  id: string;
+  instituteId: string;
+  studentId: string;
+  title: string;
+  term: string;
+  amountDue: number;
+  amountPaid: number;
+  dueDate: string;
+  status: FeeStatus;
+  receiptNo?: string;
+  paymentMethod?: string;
+  paidAt?: string;
+}
+
+export interface TeacherProfile {
+  id: string;
+  instituteId: string;
+  employeeNo: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  department: string;
+  subjects: string[];
+  avatarUrl?: string;
+  baseSalary: number;
+  allowances: number;
+  deductions: number;
+  status: 'active' | 'on_leave';
+}
+
+export interface PayrollRecord {
+  id: string;
+  instituteId: string;
+  teacherId: string;
+  month: string; // YYYY-MM
+  baseSalary: number;
+  allowances: number;
+  deductions: number;
+  netPay: number;
+  paymentStatus: 'paid' | 'pending';
+  paidAt?: string;
+  referenceNo?: string;
+}
+
+export interface TeacherAttendanceRecord {
+  id: string;
+  instituteId: string;
+  teacherId: string;
+  date: string; // YYYY-MM-DD
+  status: 'present' | 'absent' | 'late' | 'leave';
+  checkInTime?: string;
+  note?: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  instituteId: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  endDate?: string;
+  category: CalendarCategory;
+  audience: 'all' | 'teachers' | 'parents' | 'students';
+  location?: string;
+  description: string;
+}
+
+export interface Announcement {
+  id: string;
+  instituteId: string;
+  title: string;
+  body: string;
+  priority: AnnouncementPriority;
+  targetRole: 'all' | UserRole;
+  authorName: string;
+  createdAt: string;
+}
+
+export interface InstituteBundle {
+  institute: Institute;
+  classes: ClassSection[];
+  students: StudentRecord[];
+  attendance: AttendanceRecord[];
+  grades: GradeRecord[];
+  homework: HomeworkAssignment[];
+  fees: FeeInvoice[];
+  teachers: TeacherProfile[];
+  payroll: PayrollRecord[];
+  teacherAttendance: TeacherAttendanceRecord[];
+  calendarEvents: CalendarEvent[];
+  announcements: Announcement[];
+  r2Configured: boolean;
+  lastSyncedAt: string;
+}
+
+export interface PendingSyncMutation {
+  mutationId: string;
+  type:
+    | 'UPSERT_ATTENDANCE'
+    | 'UPSERT_GRADE'
+    | 'DELETE_GRADE'
+    | 'UPSERT_HOMEWORK'
+    | 'TOGGLE_HOMEWORK_SUBMISSION'
+    | 'UPSERT_FEE'
+    | 'RECORD_FEE_PAYMENT'
+    | 'UPSERT_PAYROLL'
+    | 'UPSERT_TEACHER_ATTENDANCE'
+    | 'UPSERT_CALENDAR_EVENT'
+    | 'DELETE_CALENDAR_EVENT'
+    | 'CREATE_ANNOUNCEMENT'
+    | 'UPSERT_STUDENT'
+    | 'UPDATE_INSTITUTE';
+  payload: unknown;
+  queuedAt: string;
+}

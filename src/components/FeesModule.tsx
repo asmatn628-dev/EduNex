@@ -1,0 +1,372 @@
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  FileDown,
+  MessageCircle,
+  Plus,
+} from 'lucide-react';
+import type { FeeInvoice, InstituteBundle, UserRole } from '../types/school';
+import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
+import { exportFeeReceiptPdf } from '../services/pdfGenerator';
+
+interface FeesModuleProps {
+  bundle: InstituteBundle;
+  effectiveRole: UserRole;
+  onSaveFee: (fee: Partial<FeeInvoice>) => void;
+  onRecordPayment: (invoiceId: string, amount: number, method: string) => void;
+}
+
+export const FeesModule: React.FC<FeesModuleProps> = ({
+  bundle,
+  effectiveRole,
+  onSaveFee,
+  onRecordPayment,
+}) => {
+  const isAdmin = effectiveRole === 'admin';
+  const [filterStatus, setFilterStatus] = useState<'all' | FeeInvoice['status']>('all');
+  const [showAddInvoice, setShowAddInvoice] = useState(false);
+
+  const [studentId, setStudentId] = useState(bundle.students[0]?.id || '');
+  const [title, setTitle] = useState('Term 3 Tuition & Lab Fee');
+  const [term, setTerm] = useState('Term 3');
+  const [amountDue, setAmountDue] = useState('1450');
+  const [dueDate, setDueDate] = useState('2026-12-28');
+
+  const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState('Bank Transfer');
+
+  const filteredInvoices = bundle.fees.filter(
+    (f) => filterStatus === 'all' || f.status === filterStatus
+  );
+
+  const totalDue = bundle.fees.reduce((a, f) => a + f.amountDue, 0);
+  const totalPaid = bundle.fees.reduce((a, f) => a + f.amountPaid, 0);
+  const totalOutstanding = Math.max(0, totalDue - totalPaid);
+  const overdueCount = bundle.fees.filter((f) => f.status === 'overdue').length;
+
+  const handleCreateInvoice = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!studentId || !title.trim()) return;
+    onSaveFee({
+      studentId,
+      title: title.trim(),
+      term,
+      amountDue: Number(amountDue),
+      amountPaid: 0,
+      dueDate,
+      status: 'unpaid',
+    });
+    setShowAddInvoice(false);
+  };
+
+  const handleConfirmPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payingInvoiceId) return;
+    const amt = Number(payAmount);
+    if (amt > 0) {
+      onRecordPayment(payingInvoiceId, amt, payMethod);
+    }
+    setPayingInvoiceId(null);
+    setPayAmount('');
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
+        <div>
+          <p className="text-xs text-[#526071]">
+            Tuition Billing · Payment Tracking · PDF Receipts · WhatsApp Reminders
+          </p>
+          <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
+            Fee Management & Ledger
+          </h1>
+        </div>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setShowAddInvoice((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[42px]"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Issue Fee Invoice</span>
+          </button>
+        )}
+      </div>
+
+      {/* KPI Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="text-xs text-[#526071]">Total Billed</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
+            {formatCurrency(totalDue)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="text-xs text-[#526071]">Collected</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-[#16A34A] tabular-nums">
+            {formatCurrency(totalPaid)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="text-xs text-[#526071]">Outstanding Balance</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
+            {formatCurrency(totalOutstanding)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="text-xs text-[#526071]">Overdue Accounts</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-red-700 tabular-nums">
+            {overdueCount}
+          </div>
+        </div>
+      </div>
+
+      {showAddInvoice && isAdmin && (
+        <form
+          onSubmit={handleCreateInvoice}
+          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
+        >
+          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+            Create New Fee Invoice
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
+              <select
+                value={studentId}
+                onChange={(e) => setStudentId(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              >
+                {bundle.students.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.fullName} ({s.admissionNo})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Description</label>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Amount ($)</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={amountDue}
+                onChange={(e) => setAmountDue(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Due Date</label>
+              <input
+                type="date"
+                required
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddInvoice(false)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+            >
+              Issue Invoice
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Record Payment Inline Drawer */}
+      {payingInvoiceId && isAdmin && (
+        <form
+          onSubmit={handleConfirmPayment}
+          className="bg-white rounded-2xl border border-[#1B4332] p-5 flex flex-col sm:flex-row sm:items-end gap-3"
+        >
+          <div className="flex-1">
+            <label className="block text-xs font-medium text-[#526071] mb-1">
+              Payment Amount ($)
+            </label>
+            <input
+              type="number"
+              min={1}
+              required
+              value={payAmount}
+              onChange={(e) => setPayAmount(e.target.value)}
+              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+            />
+          </div>
+          <div className="flex-1">
+            <label className="block text-xs font-medium text-[#526071] mb-1">
+              Payment Method
+            </label>
+            <select
+              value={payMethod}
+              onChange={(e) => setPayMethod(e.target.value)}
+              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+            >
+              <option value="Bank Transfer">Bank Transfer</option>
+              <option value="Card">Card</option>
+              <option value="Cash">Cash</option>
+              <option value="Check">Check</option>
+            </select>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setPayingInvoiceId(null)}
+              className="px-4 py-2.5 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2.5 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+            >
+              Confirm Payment
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Filter Tabs */}
+      <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+        {(['all', 'paid', 'partial', 'unpaid', 'overdue'] as const).map((status) => (
+          <button
+            key={status}
+            type="button"
+            onClick={() => setFilterStatus(status)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
+              filterStatus === status ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+            }`}
+          >
+            {status}
+          </button>
+        ))}
+      </div>
+
+      {/* Invoices Table */}
+      <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-[11px] font-semibold text-[#526071]">
+                <th className="py-3 px-4">Student</th>
+                <th className="py-3 px-4">Invoice</th>
+                <th className="py-3 px-4">Due Date</th>
+                <th className="py-3 px-4 text-right">Billed</th>
+                <th className="py-3 px-4 text-right">Paid</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5DFD3] text-sm">
+              {filteredInvoices.map((inv) => {
+                const stu = bundle.students.find((s) => s.id === inv.studentId);
+                const balance = Math.max(0, inv.amountDue - inv.amountPaid);
+
+                return (
+                  <tr key={inv.id} className="hover:bg-[#FAF8F4]/70">
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-[#1E293B]">
+                        {stu?.fullName || 'Student'}
+                      </div>
+                      <div className="font-mono text-xs text-[#526071]">{stu?.admissionNo}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-[#1E293B]">{inv.title}</div>
+                      <div className="text-xs text-[#526071]">{inv.term}</div>
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs text-[#526071] tabular-nums">
+                      {inv.dueDate}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                      {formatCurrency(inv.amountDue)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-[#1B4332] tabular-nums">
+                      {formatCurrency(inv.amountPaid)}
+                    </td>
+                    <td className="py-3 px-4 text-xs font-semibold uppercase">
+                      {inv.status === 'paid' && <span className="text-[#16A34A]">Paid</span>}
+                      {inv.status === 'partial' && <span className="text-amber-700">Partial</span>}
+                      {inv.status === 'unpaid' && <span className="text-[#526071]">Unpaid</span>}
+                      {inv.status === 'overdue' && <span className="text-red-700">Overdue</span>}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        {inv.amountPaid > 0 && stu && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              exportFeeReceiptPdf({
+                                institute: bundle.institute,
+                                student: stu,
+                                invoice: inv,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4]"
+                          >
+                            <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
+                            <span>Receipt</span>
+                          </button>
+                        )}
+                        {isAdmin && balance > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayingInvoiceId(inv.id);
+                              setPayAmount(String(balance));
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#FAF8F4] hover:bg-[#2D6A4F]"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Pay</span>
+                          </button>
+                        )}
+                        {isAdmin && balance > 0 && stu && (
+                          <a
+                            href={buildWhatsAppLink(
+                              stu.guardianPhone,
+                              `Hello ${stu.guardianName}, friendly fee reminder from ${bundle.institute.name} for ${stu.fullName}: ${inv.title} has an outstanding balance of ${formatCurrency(
+                                balance
+                              )} (due ${inv.dueDate}). Thank you!`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4]"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>Remind</span>
+                          </a>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
