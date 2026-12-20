@@ -7,6 +7,13 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
+import { signInWithPopup, type User as FirebaseUser } from 'firebase/auth';
+import { auth, googleProvider } from '../firebase';
+import {
+  createInstituteInFirestore,
+  joinOrLoadInstituteInFirestore,
+  loadUserActiveMembership,
+} from '../services/firebaseSync';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { Institute, SessionUser, UserRole } from '../types/school';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -26,6 +33,7 @@ interface AuthGateProps {
     token: string;
     user: SessionUser;
     institute: Institute;
+    authMode?: 'firebase' | 'server';
   }) => void;
 }
 
@@ -33,9 +41,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const isOnline = useOnlineStatus();
   const [institutes, setInstitutes] = useState<PublicInstituteSummary[]>([]);
   const [selectedInstituteId, setSelectedInstituteId] = useState<string>('inst-oakridge');
-  const [mode, setMode] = useState<'portal' | 'login' | 'join' | 'create'>('portal');
+  const [mode, setMode] = useState<'portal' | 'login' | 'join' | 'create' | 'firebase_setup'>('portal');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingFbUser, setPendingFbUser] = useState<FirebaseUser | null>(null);
+  const [fbSetupType, setFbSetupType] = useState<'create' | 'join'>('create');
+  const [fbInstName, setFbInstName] = useState('');
+  const [fbInstCode, setFbInstCode] = useState('');
+  const [fbJoinRole, setFbJoinRole] = useState<'teacher' | 'parent' | 'student'>('teacher');
 
   // Login state
   const [loginEmail, setLoginEmail] = useState('');
@@ -83,6 +96,102 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const selectedInstitute =
     institutes.find((i) => i.id === selectedInstituteId) || institutes[0];
 
+  const bridgeFirebaseStorageToken = async (
+    fbUser: FirebaseUser,
+    instituteId: string,
+    role: UserRole
+  ): Promise<string> => {
+    try {
+      const idToken = await fbUser.getIdToken();
+      const res = await fetch('/api/auth/firebase-bridge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken, instituteId, role }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.token) return d.token;
+      }
+    } catch {
+      // Fallback to Firebase ID token if offline
+    }
+    return fbUser.getIdToken();
+  };
+
+  const handleFirebaseGoogleSignIn = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const fbUser = cred.user;
+      const existing = await loadUserActiveMembership(fbUser.uid);
+      if (existing) {
+        const token = await bridgeFirebaseStorageToken(
+          fbUser,
+          existing.institute.id,
+          existing.user.role
+        );
+        onAuthenticated({
+          token,
+          user: existing.user,
+          institute: existing.institute,
+          authMode: 'firebase',
+        });
+      } else {
+        setPendingFbUser(fbUser);
+        setMode('firebase_setup');
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `${err.message} (Ensure Google Sign-In & Firestore 'edunex' rules are enabled in Firebase Console, or use the Portals below.)`
+          : 'Firebase sign-in failed'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCompleteFirebaseSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingFbUser) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const result =
+        fbSetupType === 'create'
+          ? await createInstituteInFirestore({
+              uid: pendingFbUser.uid,
+              adminName: pendingFbUser.displayName || pendingFbUser.email || 'Admin',
+              adminEmail: pendingFbUser.email || '',
+              instituteName: fbInstName,
+              instituteCode: fbInstCode,
+            })
+          : await joinOrLoadInstituteInFirestore({
+              uid: pendingFbUser.uid,
+              displayName: pendingFbUser.displayName || pendingFbUser.email || 'Member',
+              email: pendingFbUser.email || '',
+              instituteCode: fbInstCode,
+              requestedRole: fbJoinRole,
+            });
+      const token = await bridgeFirebaseStorageToken(
+        pendingFbUser,
+        result.institute.id,
+        result.user.role
+      );
+      onAuthenticated({
+        token,
+        user: result.user,
+        institute: result.institute,
+        authMode: 'firebase',
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to initialize Firestore workspace');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleDemoLogin = async (role: UserRole) => {
     setError(null);
     setLoading(true);
@@ -94,7 +203,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Unable to open portal');
-      onAuthenticated(data);
+      onAuthenticated({ ...data, authMode: 'server' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {
@@ -349,6 +458,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
             {mode === 'portal' && (
               <div>
+                <div className="mb-5">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleFirebaseGoogleSignIn}
+                    className="w-full rounded-xl border border-[#1B4332] bg-white hover:bg-[#FAF8F4] text-[#1B4332] py-3 px-4 text-sm font-semibold transition-colors flex items-center justify-center gap-2 min-h-[44px]"
+                  >
+                    <span>Sign in with Google (Firebase · edunex)</span>
+                  </button>
+                </div>
+
                 <h2 className="font-display text-xl font-semibold text-[#1E293B]">
                   Open {selectedInstitute?.name || 'Institute'} Portal
                 </h2>
@@ -356,7 +476,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                   Choose a role below to launch the live workspace with isolated institute records.
                 </p>
 
-                <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
                     disabled={loading}
@@ -418,6 +538,100 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                   </button>
                 </div>
               </div>
+            )}
+
+            {mode === 'firebase_setup' && pendingFbUser && (
+              <form onSubmit={handleCompleteFirebaseSetup} className="space-y-4">
+                <h2 className="font-display text-xl font-semibold text-[#1E293B]">
+                  Connect {pendingFbUser.displayName || pendingFbUser.email} to Firestore (edunex)
+                </h2>
+                <div className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setFbSetupType('create')}
+                    className={`py-2 rounded-lg text-xs font-semibold ${
+                      fbSetupType === 'create' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                    }`}
+                  >
+                    Create Institute
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFbSetupType('join')}
+                    className={`py-2 rounded-lg text-xs font-semibold ${
+                      fbSetupType === 'join' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                    }`}
+                  >
+                    Join by Code
+                  </button>
+                </div>
+
+                {fbSetupType === 'create' ? (
+                  <>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Institute Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={fbInstName}
+                        onChange={(e) => setFbInstName(e.target.value)}
+                        placeholder="Edunex Academy"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Join Code
+                      </label>
+                      <input
+                        type="text"
+                        value={fbInstCode}
+                        onChange={(e) => setFbInstCode(e.target.value)}
+                        placeholder="EDU-2026"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono uppercase"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Institute Code
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={fbInstCode}
+                        onChange={(e) => setFbInstCode(e.target.value)}
+                        placeholder="EDU-2026"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">Role</label>
+                      <select
+                        value={fbJoinRole}
+                        onChange={(e) => setFbJoinRole(e.target.value as 'teacher' | 'parent' | 'student')}
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm"
+                      >
+                        <option value="teacher">Teacher</option>
+                        <option value="parent">Parent</option>
+                        <option value="student">Student</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 text-sm font-semibold min-h-[44px]"
+                >
+                  {loading ? 'Connecting to Firestore...' : 'Enter Workspace'}
+                </button>
+              </form>
             )}
 
             {mode === 'login' && (

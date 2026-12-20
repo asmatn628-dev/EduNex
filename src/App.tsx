@@ -27,6 +27,12 @@ import { InstituteSettingsModule } from './components/InstituteSettingsModule';
 import { PayrollModule } from './components/PayrollModule';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StudentCardsModule } from './components/StudentCardsModule';
+import { signOut } from 'firebase/auth';
+import { auth } from './firebase';
+import {
+  loadBundleFromFirestore,
+  syncMutationToFirestore,
+} from './services/firebaseSync';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   applyOptimisticMutation,
@@ -63,10 +69,14 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'firebase' | 'server'>('server');
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
+  const authModeRef = useRef<'firebase' | 'server'>('server');
+  authModeRef.current = authMode;
 
   const effectiveRole: UserRole =
     user?.role === 'admin' && previewRole ? previewRole : user?.role || 'student';
@@ -79,12 +89,50 @@ export default function App() {
       : bundle?.students[0]?.id;
 
   const flushSyncQueue = useCallback(
-    async (authToken: string, currentUser: SessionUser, queueOverride?: PendingSyncMutation[]) => {
+    async (
+      authToken: string,
+      currentUser: SessionUser,
+      queueOverride?: PendingSyncMutation[],
+      modeOverride?: 'firebase' | 'server'
+    ) => {
       const queue = queueOverride ?? loadPendingQueue(currentUser.instituteId, currentUser.id);
+      const activeMode = modeOverride ?? authModeRef.current;
       if (!navigator.onLine) return;
 
       setSyncing(true);
+      setSyncError(null);
       try {
+        if (activeMode === 'firebase') {
+          const acked = new Set<string>();
+          for (const m of queue) {
+            await syncMutationToFirestore(currentUser.instituteId, currentUser, m);
+            acked.add(m.mutationId);
+          }
+          if (queue.length > 0) {
+            const remaining = queue.filter((m) => !acked.has(m.mutationId));
+            savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
+            setPendingQueue(remaining);
+          }
+          let r2Configured = false;
+          try {
+            const healthRes = await fetch('/api/health');
+            if (healthRes.ok) {
+              const healthData = await healthRes.json();
+              r2Configured = Boolean(healthData?.r2Configured);
+            }
+          } catch {
+            // Keep default when API health check is unreachable
+          }
+          const fresh = await loadBundleFromFirestore(
+            currentUser.instituteId,
+            currentUser,
+            r2Configured
+          );
+          saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
+          setBundle(fresh);
+          return;
+        }
+
         if (queue.length > 0) {
           const res = await fetch('/api/institute/sync', {
             method: 'POST',
@@ -115,8 +163,12 @@ export default function App() {
             setBundle(fresh);
           }
         }
-      } catch {
-        // Stay gracefully on cached bundle while offline
+      } catch (err) {
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to synchronize workspace records. Please check your connection or Firestore rules.'
+        );
       } finally {
         setSyncing(false);
       }
@@ -135,7 +187,12 @@ export default function App() {
     token: string;
     user: SessionUser;
     institute: Institute;
+    authMode?: 'firebase' | 'server';
   }) => {
+    const nextMode = payload.authMode || 'server';
+    setAuthMode(nextMode);
+    authModeRef.current = nextMode;
+    setSyncError(null);
     setToken(payload.token);
     setUser(payload.user);
     setPreviewRole(null);
@@ -147,10 +204,15 @@ export default function App() {
     if (cached) {
       setBundle(cached);
     }
-    await flushSyncQueue(payload.token, payload.user, queued);
+    await flushSyncQueue(payload.token, payload.user, queued, nextMode);
   };
 
   const handleLogout = () => {
+    if (authMode === 'firebase') {
+      void signOut(auth).catch(() => {});
+    }
+    setAuthMode('server');
+    authModeRef.current = 'server';
     setToken(null);
     setUser(null);
     setBundle(null);
@@ -190,11 +252,34 @@ export default function App() {
   if (!bundle) {
     return (
       <div className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-6">
-        <div className="text-center space-y-2">
+        <div className="max-w-md text-center space-y-3 bg-white border border-[#E5DFD3] rounded-2xl p-6">
           <div className="font-display text-xl font-semibold text-[#1E293B]">
-            Loading {user.displayName} Workspace...
+            {syncError ? 'Workspace Sync Paused' : `Loading ${user.displayName} Workspace...`}
           </div>
-          <p className="text-xs text-[#526071]">Synchronizing institute records</p>
+          <p className="text-xs text-[#526071] leading-relaxed">
+            {syncError || 'Synchronizing institute records'}
+          </p>
+          {syncError && (
+            <div className="flex items-center justify-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncError(null);
+                  void flushSyncQueue(token, user);
+                }}
+                className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+              >
+                Retry Sync
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="rounded-xl border border-[#E5DFD3] px-4 py-2 text-xs font-semibold text-[#526071]"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );

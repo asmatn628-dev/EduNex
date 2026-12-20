@@ -1,0 +1,141 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function memberPath(instituteId) {
+      return /databases/$(database)/documents/institutes/$(instituteId)/members/$(request.auth.uid);
+    }
+
+    function isInstituteMember(instituteId) {
+      return isSignedIn() && exists(memberPath(instituteId));
+    }
+
+    function memberRole(instituteId) {
+      return get(memberPath(instituteId)).data.role;
+    }
+
+    function isInstituteAdmin(instituteId) {
+      return isInstituteMember(instituteId) && memberRole(instituteId) == 'admin';
+    }
+
+    function isInstituteStaff(instituteId) {
+      return isInstituteMember(instituteId) && (memberRole(instituteId) == 'admin' || memberRole(instituteId) == 'teacher');
+    }
+
+    // User active workspace pointer (strictly self-owned)
+    match /users/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+      allow create, update: if isSignedIn() && request.auth.uid == userId && isValidId(userId)
+        && incoming().uid == request.auth.uid;
+    }
+
+    // Multi-institute registry & tenant subcollections
+    match /institutes/{instituteId} {
+      allow list: if isSignedIn();
+      allow get: if isSignedIn() && isValidId(instituteId);
+      allow create: if isSignedIn() && isValidId(instituteId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().name is string && incoming().name.size() <= 100
+        && incoming().code is string && incoming().code.size() <= 32;
+      allow update: if isValidId(instituteId) && isInstituteAdmin(instituteId);
+
+      // Members & RBAC isolation
+      match /members/{memberId} {
+        allow get: if isValidId(instituteId) && isValidId(memberId)
+          && (request.auth.uid == memberId || isInstituteAdmin(instituteId));
+        allow list: if isInstituteAdmin(instituteId);
+        // Creator can register themselves as admin on institute creation, or non-admin self-join
+        allow create: if isSignedIn() && request.auth.uid == memberId && isValidId(memberId)
+          && incoming().uid == request.auth.uid
+          && (
+            (get(/databases/$(database)/documents/institutes/$(instituteId)).data.ownerUid == request.auth.uid && incoming().role == 'admin')
+            || incoming().role in ['teacher', 'parent', 'student']
+          );
+        allow update, delete: if isInstituteAdmin(instituteId);
+      }
+
+      match /classes/{classId} {
+        allow read: if isInstituteMember(instituteId);
+        allow write: if isValidId(classId) && isInstituteAdmin(instituteId);
+      }
+
+      match /students/{studentId} {
+        allow get: if isValidId(studentId) && (
+          isInstituteStaff(instituteId)
+          || (isInstituteMember(instituteId) && studentId in get(memberPath(instituteId)).data.linkedStudentIds)
+        );
+        allow list: if isInstituteStaff(instituteId)
+          || (isInstituteMember(instituteId) && resource.data.id in get(memberPath(instituteId)).data.linkedStudentIds);
+        allow create, update, delete: if isValidId(studentId) && isInstituteAdmin(instituteId);
+      }
+
+      match /attendance/{attId} {
+        allow list, get: if isInstituteStaff(instituteId)
+          || (isInstituteMember(instituteId) && resource.data.studentId in get(memberPath(instituteId)).data.linkedStudentIds);
+        allow create, update: if isValidId(attId) && isInstituteStaff(instituteId);
+        allow delete: if isValidId(attId) && isInstituteAdmin(instituteId);
+      }
+
+      match /grades/{gradeId} {
+        allow list, get: if isInstituteStaff(instituteId)
+          || (isInstituteMember(instituteId) && resource.data.studentId in get(memberPath(instituteId)).data.linkedStudentIds);
+        allow create, update, delete: if isValidId(gradeId) && isInstituteStaff(instituteId);
+      }
+
+      match /homework/{hwId} {
+        allow read: if isInstituteMember(instituteId);
+        allow create, delete: if isValidId(hwId) && isInstituteStaff(instituteId);
+        allow update: if isValidId(hwId) && isInstituteMember(instituteId);
+      }
+
+      match /fees/{feeId} {
+        allow list, get: if isInstituteAdmin(instituteId)
+          || (isInstituteMember(instituteId) && resource.data.studentId in get(memberPath(instituteId)).data.linkedStudentIds);
+        allow create, update, delete: if isValidId(feeId) && isInstituteAdmin(instituteId);
+      }
+
+      match /teachers/{teacherId} {
+        allow read: if isInstituteMember(instituteId);
+        allow write: if isValidId(teacherId) && isInstituteAdmin(instituteId);
+      }
+
+      match /payroll/{payId} {
+        allow list, get: if isInstituteAdmin(instituteId)
+          || (isInstituteStaff(instituteId) && resource.data.teacherId == get(memberPath(instituteId)).data.teacherId);
+        allow write: if isValidId(payId) && isInstituteAdmin(instituteId);
+      }
+
+      match /teacherAttendance/{tattId} {
+        allow list, get: if isInstituteAdmin(instituteId)
+          || (isInstituteStaff(instituteId) && resource.data.teacherId == get(memberPath(instituteId)).data.teacherId);
+        allow create, update: if isValidId(tattId) && isInstituteStaff(instituteId);
+      }
+
+      match /calendarEvents/{eventId} {
+        allow read: if isInstituteMember(instituteId);
+        allow write: if isValidId(eventId) && isInstituteStaff(instituteId);
+      }
+
+      match /announcements/{annId} {
+        allow read: if isInstituteMember(instituteId);
+        allow write: if isValidId(annId) && isInstituteStaff(instituteId);
+      }
+    }
+  }
+}
