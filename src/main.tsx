@@ -2,9 +2,15 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { checkForNewDeployment, startVersionAutoRefresh } from './services/versionCheck.ts';
+
+startVersionAutoRefresh();
 
 registerSW({
   immediate: true,
+  onNeedRefresh() {
+    void checkForNewDeployment({ force: true, autoRefresh: true });
+  },
   onRegisterError() {
     // Service worker registration skipped in unsupported/sandboxed contexts
   },

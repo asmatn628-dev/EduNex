@@ -44,6 +44,114 @@ dotenv.config();
 
 const PORT = 3000;
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days persistent login session
+const RUNTIME_DEPLOY_ID =
+  process.env.EDUNEX_RUNTIME_DEPLOY_ID ||
+  process.env.VERCEL_DEPLOYMENT_ID ||
+  process.env.VERCEL_GIT_COMMIT_SHA ||
+  'dev-local';
+const RUNTIME_DEPLOY_TIME =
+  process.env.EDUNEX_RUNTIME_DEPLOY_TIME ||
+  process.env.VERCEL_DEPLOYMENT_CREATED_AT ||
+  new Date().toISOString();
+
+if (process.env.NODE_ENV !== 'production') {
+  process.env.EDUNEX_RUNTIME_DEPLOY_ID = RUNTIME_DEPLOY_ID;
+  process.env.EDUNEX_RUNTIME_DEPLOY_TIME = RUNTIME_DEPLOY_TIME;
+}
+
+interface BuildVersionMeta {
+  deploymentId: string;
+  deployedAt: string;
+  commitSha?: string;
+  env?: string;
+}
+
+let cachedBuildMeta: BuildVersionMeta | null | undefined;
+let cachedVercelDeployTime: { id: string; deployedAt: string } | null = null;
+
+function readStaticBuildMeta(): BuildVersionMeta | null {
+  if (process.env.NODE_ENV !== 'production') {
+    return null;
+  }
+  if (cachedBuildMeta !== undefined) {
+    return cachedBuildMeta;
+  }
+  const candidates = [
+    path.resolve(process.cwd(), 'dist', 'version.json'),
+    path.resolve(process.cwd(), 'version.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as Partial<BuildVersionMeta>;
+        if (parsed && (parsed.deploymentId || parsed.deployedAt)) {
+          cachedBuildMeta = {
+            deploymentId: String(parsed.deploymentId || ''),
+            deployedAt: String(parsed.deployedAt || ''),
+            commitSha: parsed.commitSha ? String(parsed.commitSha) : '',
+            env: parsed.env ? String(parsed.env) : '',
+          };
+          return cachedBuildMeta;
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  cachedBuildMeta = null;
+  return null;
+}
+
+async function resolveVercelDeploymentTime(deploymentId: string): Promise<string | null> {
+  const token = process.env.VERCEL_TOKEN;
+  if (!token || !deploymentId || deploymentId === 'dev-local' || deploymentId.startsWith('build-')) {
+    return null;
+  }
+  if (cachedVercelDeployTime?.id === deploymentId) {
+    return cachedVercelDeployTime.deployedAt;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch(`https://api.vercel.com/v13/deployments/${encodeURIComponent(deploymentId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return null;
+    const data = (await res.json()) as { createdAt?: number };
+    if (typeof data.createdAt === 'number' && Number.isFinite(data.createdAt)) {
+      const iso = new Date(data.createdAt).toISOString();
+      cachedVercelDeployTime = { id: deploymentId, deployedAt: iso };
+      return iso;
+    }
+  } catch {
+    // Fall back to static build timestamp when Vercel API is unavailable
+  }
+  return null;
+}
+
+async function resolveVersionPayload() {
+  const buildMeta = readStaticBuildMeta();
+  const vercelDeploymentId = process.env.VERCEL_DEPLOYMENT_ID || '';
+  const deploymentId =
+    vercelDeploymentId ||
+    buildMeta?.deploymentId ||
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    RUNTIME_DEPLOY_ID;
+  const vercelApiTime = vercelDeploymentId ? await resolveVercelDeploymentTime(vercelDeploymentId) : null;
+  const deployedAt =
+    vercelApiTime ||
+    process.env.VERCEL_DEPLOYMENT_CREATED_AT ||
+    buildMeta?.deployedAt ||
+    (process.env.NODE_ENV !== 'production' ? RUNTIME_DEPLOY_TIME : '');
+  return {
+    deploymentId,
+    deployedAt,
+    commitSha: (process.env.VERCEL_GIT_COMMIT_SHA || buildMeta?.commitSha || '').slice(0, 12),
+    env: process.env.VERCEL_ENV || buildMeta?.env || process.env.NODE_ENV || 'development',
+    source: vercelApiTime ? 'vercel' : buildMeta ? 'build' : 'runtime',
+  };
+}
 
 function resolvePersistentSessionSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
@@ -233,6 +341,15 @@ export function createApiApp() {
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: getR2Config().maxFileSizeBytes },
+  });
+
+  app.get('/api/version', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
+    const info = await resolveVersionPayload();
+    res.json(info);
   });
 
   app.get('/api/health', async (_req, res) => {
@@ -1218,6 +1335,13 @@ async function startServer() {
   const app = createApiApp();
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/version.json', async (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      const info = await resolveVersionPayload();
+      res.json(info);
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
@@ -1226,8 +1350,17 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html') || filePath.endsWith('version.json')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

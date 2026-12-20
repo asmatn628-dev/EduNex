@@ -5,9 +5,28 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
   let disableWs = false;
+  const isServe = command === 'serve';
+  const buildMeta = {
+    deploymentId:
+      (isServe && process.env.EDUNEX_RUNTIME_DEPLOY_ID) ||
+      process.env.VERCEL_DEPLOYMENT_ID ||
+      process.env.VERCEL_GIT_COMMIT_SHA ||
+      process.env.CF_PAGES_COMMIT_SHA ||
+      (isServe ? 'dev-local' : `build-${Date.now().toString(36)}`),
+    deployedAt:
+      (isServe && process.env.EDUNEX_RUNTIME_DEPLOY_TIME) ||
+      process.env.VERCEL_DEPLOYMENT_CREATED_AT ||
+      new Date().toISOString(),
+    commitSha: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 12),
+    env: process.env.VERCEL_ENV || process.env.NODE_ENV || (isServe ? 'development' : 'production'),
+  };
+
   return {
+    define: {
+      __APP_VERSION_META__: JSON.stringify(buildMeta),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -48,9 +67,14 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          globIgnores: ['**/version.json'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
           runtimeCaching: [
+            {
+              urlPattern: /\/(?:api\/version|version\.json)(?:\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -101,6 +125,13 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify(buildMeta, null, 2),
+              'utf8'
+            );
           }
         },
       },

@@ -1,23 +1,48 @@
 import React, { useState } from 'react';
-import { Building2, Check, Copy, Edit3, HardDrive, RefreshCw, Upload } from 'lucide-react';
-import type { Institute, InstituteBundle, PendingSyncMutation } from '../types/school';
+import {
+  Building2,
+  Check,
+  Copy,
+  Edit3,
+  Eye,
+  EyeOff,
+  HardDrive,
+  KeyRound,
+  RefreshCw,
+  Upload,
+} from 'lucide-react';
+import type {
+  Institute,
+  InstituteBundle,
+  PendingSyncMutation,
+  SessionUser,
+} from '../types/school';
+import {
+  CURRENT_APP_VERSION,
+  checkForNewDeployment,
+  performHardRefresh,
+} from '../services/versionCheck';
 import { FormModal } from './FormModal';
 
 interface InstituteSettingsModuleProps {
   bundle: InstituteBundle;
+  user?: SessionUser;
   token: string | null;
   pendingMutations: PendingSyncMutation[];
   isOnline: boolean;
   onUpdateInstitute: (patch: Partial<Institute>) => void;
+  onUserUpdated?: (updatedUser: SessionUser) => void;
   onForceSync: () => void;
 }
 
 export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = ({
   bundle,
+  user,
   token,
   pendingMutations,
   isOnline,
   onUpdateInstitute,
+  onUserUpdated,
   onForceSync,
 }) => {
   const [showEditModal, setShowEditModal] = useState(false);
@@ -32,6 +57,33 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     null
   );
   const [copiedCode, setCopiedCode] = useState(false);
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordStatus, setPasswordStatus] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [checkingVersion, setCheckingVersion] = useState(false);
+  const [versionNotice, setVersionNotice] = useState<string | null>(null);
+
+  const handleCheckVersion = async () => {
+    setCheckingVersion(true);
+    setVersionNotice(null);
+    try {
+      const result = await checkForNewDeployment({ force: true, autoRefresh: true });
+      if (result.changed) {
+        setVersionNotice('New deployment detected. Performing hard refresh...');
+      } else {
+        setVersionNotice('Up to date with the latest Vercel deployment.');
+      }
+    } finally {
+      setCheckingVersion(false);
+    }
+  };
 
   const openEditProfile = () => {
     setName(bundle.institute.name);
@@ -91,6 +143,58 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
       });
     } finally {
       setUploadingLogo(false);
+    }
+  };
+
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setPasswordStatus(null);
+
+    if (newPassword.trim().length < 6) {
+      setPasswordStatus({ kind: 'error', text: 'New password must be at least 6 characters.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordStatus({
+        kind: 'error',
+        text: 'New password and confirmation do not match.',
+      });
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          currentPassword,
+          newPassword: newPassword.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not update password');
+      }
+      if (data.user && onUserUpdated) {
+        onUserUpdated(data.user);
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowPasswordForm(false);
+      setPasswordStatus({ kind: 'success', text: 'Login password updated successfully.' });
+    } catch (err) {
+      setPasswordStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Password update failed.',
+      });
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -307,6 +411,147 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
         </section>
 
         <section className="lg:col-span-5 space-y-6">
+          {/* Account & Password Security Card */}
+          {user && (
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <KeyRound className="w-5 h-5 text-[#1B4332] mt-0.5 shrink-0" />
+                  <div>
+                    <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                      Account &amp; Password
+                    </h2>
+                    <p className="text-xs text-[#526071] mt-0.5">
+                      {user.displayName} · {user.title || 'Administrator'}
+                    </p>
+                    <p className="text-xs font-mono text-[#526071] mt-0.5">
+                      {user.phone || user.email}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasswordStatus(null);
+                    setShowPasswordForm((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1B4332] min-h-[40px]"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{showPasswordForm ? 'Close' : 'Edit Password'}</span>
+                </button>
+              </div>
+
+              {passwordStatus?.kind === 'success' && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 flex items-center justify-between gap-2"
+                >
+                  <span>{passwordStatus.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPasswordStatus(null)}
+                    className="font-semibold hover:underline shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {showPasswordForm && (
+                <form
+                  onSubmit={handlePasswordUpdate}
+                  className="space-y-3 pt-2 border-t border-[#E5DFD3]"
+                >
+                  <div>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Current Password
+                    </label>
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      required
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Enter current password"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm min-h-[40px]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-medium text-[#526071]">
+                        New Password (min 6 characters)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowPasswords((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B4332] hover:underline"
+                      >
+                        {showPasswords ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        <span>{showPasswords ? 'Hide' : 'Show'}</span>
+                      </button>
+                    </div>
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Enter new password"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm min-h-[40px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Confirm New Password
+                    </label>
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm min-h-[40px]"
+                    />
+                  </div>
+
+                  {passwordStatus?.kind === 'error' && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800"
+                    >
+                      {passwordStatus.text}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPasswordForm(false);
+                        setPasswordStatus(null);
+                      }}
+                      className="px-3.5 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071] min-h-[40px]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingPassword}
+                      className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px] disabled:opacity-60"
+                    >
+                      {savingPassword ? 'Updating...' : 'Update Password'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* Campus Summary Card */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-3">
             <div className="flex items-center gap-2.5">
@@ -378,6 +623,39 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
               <div className="text-xs text-[#526071]">
                 All local changes are synced with the campus workspace.
               </div>
+            )}
+
+            <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-[#526071] font-mono tabular-nums min-w-0">
+                <div className="truncate">
+                  Deploy: {CURRENT_APP_VERSION.deploymentId}
+                </div>
+                {CURRENT_APP_VERSION.deployedAt && (
+                  <div className="text-[11px]">
+                    Built: {CURRENT_APP_VERSION.deployedAt.slice(0, 19).replace('T', ' ')} UTC
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={!isOnline || checkingVersion}
+                  onClick={handleCheckVersion}
+                  className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] disabled:opacity-40"
+                >
+                  {checkingVersion ? 'Checking...' : 'Check Updates'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void performHardRefresh()}
+                  className="rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332]"
+                >
+                  Hard Refresh
+                </button>
+              </div>
+            </div>
+            {versionNotice && (
+              <div className="text-xs font-medium text-[#1B4332]">{versionNotice}</div>
             )}
           </div>
         </section>

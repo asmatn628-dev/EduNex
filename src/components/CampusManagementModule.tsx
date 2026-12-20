@@ -54,6 +54,7 @@ interface CampusManagementModuleProps {
   onDeleteTeacher: (id: string) => void;
   onBundleUpdated: (nextBundle: InstituteBundle) => void;
   onOpenTestForSubject?: (subjectName: string) => void;
+  onOpenChangePassword?: () => void;
 }
 
 type MgmtTab = 'classes' | 'subjects' | 'students' | 'teachers' | 'admins';
@@ -72,6 +73,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   onDeleteTeacher,
   onBundleUpdated,
   onOpenTestForSubject,
+  onOpenChangePassword,
 }) => {
   const [tab, setTab] = useState<MgmtTab>('classes');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -2115,7 +2117,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#526071] mb-1">
-                    {editingAdminId ? 'New Temp Password (Optional)' : 'Initial Temp Password'}
+                    {editingAdminId ? 'New Password (Optional — Leave Blank to Keep Current)' : 'Initial Temp Password'}
                   </label>
                   <input
                     type="password"
@@ -2123,8 +2125,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     minLength={6}
                     value={admPassword}
                     onChange={(e) => setAdmPassword(e.target.value)}
-                    placeholder="Min 6 chars"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    placeholder={editingAdminId ? 'Enter new password (min 6 chars)' : 'Min 6 chars'}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm min-h-[40px]"
                   />
                 </div>
               </div>
@@ -2170,24 +2172,35 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 text-xs text-[#526071]">
                     <KeyRound className="w-3.5 h-3.5" />
                     {adm.mustChangePassword ? 'Temp Password' : 'Active'}
                   </span>
+                  {adm.id === currentUser.id && onOpenChangePassword && (
+                    <button
+                      type="button"
+                      onClick={onOpenChangePassword}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] min-h-[36px]"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Edit Password</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openEditAdmin(adm)}
-                    className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
-                    title="Edit admin"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] min-h-[36px]"
+                    title="Edit admin account and password"
                   >
-                    <Edit3 className="w-4 h-4" />
+                    <Edit3 className="w-3.5 h-3.5 text-[#526071]" />
+                    <span>Edit</span>
                   </button>
                   {adm.id !== currentUser.id && (bundle.admins?.length || 0) > 1 && (
                     <button
                       type="button"
                       onClick={() => handleDeleteAdmin(adm.id, adm.displayName)}
-                      className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                      className="p-2 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50 min-h-[36px] min-w-[36px]"
                       title="Remove admin"
                     >
                       <Trash2 className="w-4 h-4" />

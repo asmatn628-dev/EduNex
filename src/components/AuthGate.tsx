@@ -613,15 +613,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               </button>
             </div>
 
-            {error && (
-              <div
-                role="alert"
-                className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed"
-              >
-                {error}
-              </div>
-            )}
-
             {/* ==================== PORTAL SIGN IN VIEW ==================== */}
             {mode === 'login' && pendingSelection && (
               <div className="space-y-6">
@@ -649,6 +640,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                     <span>Back to Sign In</span>
                   </button>
                 </div>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed"
+                  >
+                    {error}
+                  </div>
+                )}
 
                 <div className="divide-y divide-[#E5DFD3] border-t border-b border-[#E5DFD3]">
                   {pendingSelection.institutes.map((inst) => {
@@ -845,6 +845,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       </button>
                     </div>
                   </div>
+
+                  {error && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed"
+                    >
+                      {error}
+                    </div>
+                  )}
 
                   <button
                     type="submit"
@@ -1202,6 +1211,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                     </span>
                   </div>
                 </div>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed"
+                  >
+                    {error}
+                  </div>
+                )}
 
                 <button
                   type="submit"

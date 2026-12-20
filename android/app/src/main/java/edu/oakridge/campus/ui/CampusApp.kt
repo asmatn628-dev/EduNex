@@ -378,21 +378,6 @@ fun CampusApp() {
                     )
                 }
 
-                errorMsg?.let { msg ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            msg,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-
                 if (authMode == "login") {
                     Text("Select Portal Role", fontWeight = FontWeight.SemiBold, color = SlateInk)
                     Row(
@@ -447,6 +432,21 @@ fun CampusApp() {
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    errorMsg?.let { msg ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                msg,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
 
                     Button(
                         enabled = !loading && identifier.isNotBlank() && password.isNotBlank(),
@@ -598,6 +598,21 @@ fun CampusApp() {
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    errorMsg?.let { msg ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                msg,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
 
                     Button(
                         enabled = !loading && instName.isNotBlank() && adminName.isNotBlank() &&
@@ -1835,6 +1850,16 @@ fun CampusApp() {
                                             showNoticeDialog = true
                                         }) {
                                             Text("Broadcast Notice")
+                                        }
+                                    }
+                                    if (isAdmin) {
+                                        OutlinedButton(onClick = {
+                                            currentPwDraft = ""
+                                            newPwDraft = ""
+                                            confirmPwDraft = ""
+                                            showPasswordDialog = true
+                                        }) {
+                                            Text("Edit Password")
                                         }
                                     }
                                 }

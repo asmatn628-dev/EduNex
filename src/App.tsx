@@ -745,6 +745,7 @@ export default function App() {
             savedAt: new Date().toISOString(),
           });
           setShowChangePasswordModal(false);
+          showToast('Password updated successfully.');
         }}
         onCancelOrLogout={() => {
           if (user.mustChangePassword) {
@@ -1026,8 +1027,8 @@ export default function App() {
               type="button"
               onClick={() => setShowChangePasswordModal(true)}
               className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332]"
-              title="Change Password"
-              aria-label="Change Password"
+              title="Edit Password"
+              aria-label="Edit Password"
             >
               <KeyRound className="w-4 h-4" />
             </button>
@@ -1100,6 +1101,16 @@ export default function App() {
             )}
 
             <PWAInstallButton compact />
+
+            <button
+              type="button"
+              onClick={() => setShowChangePasswordModal(true)}
+              className="lg:hidden inline-flex items-center justify-center rounded-lg border border-[#E5DFD3] p-2 text-[#1B4332] min-h-[38px] min-w-[38px]"
+              title="Edit Password"
+              aria-label="Edit Password"
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
 
             <button
               type="button"
@@ -1199,6 +1210,7 @@ export default function App() {
                   setBundle(nextBundle);
                   saveCachedBundle(user.instituteId, user.id, nextBundle);
                 }}
+                onOpenChangePassword={() => setShowChangePasswordModal(true)}
               />
             )}
 
@@ -1352,12 +1364,25 @@ export default function App() {
             {activeTab === 'settings' && (
               <InstituteSettingsModule
                 bundle={bundle}
+                user={user}
                 token={token}
                 pendingMutations={pendingQueue}
                 isOnline={isOnline}
                 onUpdateInstitute={(patch) =>
                   enqueueMutation('UPDATE_INSTITUTE', patch, 'Institution settings saved.')
                 }
+                onUserUpdated={(updatedUser) => {
+                  setUser(updatedUser);
+                  saveSavedSession({
+                    token,
+                    user: updatedUser,
+                    institute: bundleRef.current?.institute,
+                    authMode,
+                    activeTab,
+                    savedAt: new Date().toISOString(),
+                  });
+                  showToast('Password updated successfully.');
+                }}
                 onForceSync={() => flushSyncQueue(token, user, undefined, undefined, true)}
               />
             )}
