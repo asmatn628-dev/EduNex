@@ -10,11 +10,11 @@ The **Cloudflare Worker** (`/R2/worker.ts`) handles **only R2 storage and access
 4. **Category, MIME & Size Rules**: Restricts uploads to `logos`, `students`, `homework`, `reports`, `receipts`, MIME types (`image/jpeg`, `image/png`, `image/webp`, `application/pdf`), and a `5 MB` cap.
 
 ## Configuration
-1. **Cloudflare Worker** (deploy `/R2/worker.ts` via `wrangler.jsonc`):
-   - Bind your R2 bucket as `R2_BUCKET` in `wrangler.jsonc`.
+1. **Cloudflare Worker** (`edunex`, deploying `/R2/worker.ts` via `wrangler.jsonc`):
+   - R2 bucket `edunex-data` bound as `R2_BUCKET` in `wrangler.jsonc`.
    - Set Worker secret: `npx wrangler secret put R2_SYNC_TOKEN`
-   - Deploy: `npx wrangler deploy` (gives you your `R2_URL`, e.g. `https://campus-r2-storage-worker.<subdomain>.workers.dev`)
+   - Deploy: `npx wrangler deploy` (publishes to `https://edunex.asmatullah9327.workers.dev`)
 2. **Vercel / App Environment Variables**:
-   - `R2_URL=https://campus-r2-storage-worker.<subdomain>.workers.dev`
+   - `R2_URL=https://edunex.asmatullah9327.workers.dev`
    - `R2_SYNC_TOKEN=<same token set on Worker>`
    - `SESSION_SECRET=<random 32+ char string>`

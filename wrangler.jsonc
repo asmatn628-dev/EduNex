@@ -1,11 +1,11 @@
 {
-  "name": "campus-r2-storage-worker",
+  "name": "edunex",
   "main": "R2/worker.ts",
   "compatibility_date": "2026-04-01",
   "r2_buckets": [
     {
       "binding": "R2_BUCKET",
-      "bucket_name": "campus-storage"
+      "bucket_name": "edunex-data"
     }
   ]
 }

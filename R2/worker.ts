@@ -162,7 +162,9 @@ export default {
           syncTokenConfigured: Boolean(env.R2_SYNC_TOKEN),
           rules: {
             maxFileSizeBytes: MAX_FILE_BYTES,
+            maxShardSizeBytes: MAX_SHARD_BYTES,
             allowedCategories: ALLOWED_CATEGORIES,
+            allowedShards: Array.from(ALLOWED_SHARDS),
             allowedMimeTypes: Array.from(ALLOWED_MIME_TYPES),
             uploadRoles: Array.from(UPLOAD_ROLES),
             tenantIsolation: '{instituteId}/{category}/{timestamp}_{filename}',
