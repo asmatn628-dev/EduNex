@@ -1,14 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   Building2,
+  Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
   GraduationCap,
   Lock,
+  Mail,
   Phone,
   ShieldCheck,
-  UserCheck,
   Users,
   WifiOff,
 } from 'lucide-react';
@@ -40,6 +44,21 @@ interface GoogleVerifiedProfile {
   };
 }
 
+interface InstituteChoice {
+  instituteId: string;
+  name: string;
+  instituteType: string;
+  code: string;
+  academicYear: string;
+  role: UserRole;
+  displayName: string;
+}
+
+interface PendingInstituteSelection {
+  selectionToken: string;
+  institutes: InstituteChoice[];
+}
+
 interface AuthGateProps {
   onAuthenticated: (payload: {
     token: string;
@@ -66,10 +85,11 @@ interface RoleGuide {
   identifierPlaceholder: string;
   heroSummary: string;
   steps: string[];
-  formatExample?: {
+  formula?: {
     label: string;
-    formula: string;
-    example: string;
+    pattern: string;
+    parts: Array<{ part: string; sample: string }>;
+    result: string;
   };
   policyNote: string;
   icon: React.FC<{ className?: string }>;
@@ -79,83 +99,107 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
   admin: {
     id: 'admin',
     label: 'Admin',
-    portalTitle: 'Principal & Administrator Sign In',
+    portalTitle: 'Principal & Administrator Portal',
     identifierLabel: 'Admin Phone Number or Email',
     identifierPlaceholder: '+15550101234 or principal@school.edu',
     heroSummary:
-      'Full institutional governance: manage classes, sections, faculty, student enrollments, tuition ledgers, and staff payroll.',
+      'Full institutional oversight: configure classes and sections, onboard teachers and students, manage fee ledgers, and run faculty payroll.',
     steps: [
-      'Sign in using your registered phone number, administrator email, or Firebase Google account.',
-      'Co-administrators added in Manage Campus can sign in with their assigned phone number or matching Google email.',
-      'New institutions must be created from the Admin Account Setup page.',
+      'Enter the phone number or administrator email registered when your campus was created.',
+      'Or use Continue with Google below for one-tap Firebase authentication using your linked admin email.',
+      'Co-administrators added inside Manage Campus sign in here using their assigned phone number or Google email.',
     ],
-    policyNote: 'Principals and administrators manage all campus portals and issue credentials.',
+    policyNote:
+      'Only Principals and Administrators can register a new school workspace or issue staff and student accounts.',
     icon: ShieldCheck,
   },
   teacher: {
     id: 'teacher',
     label: 'Teacher',
-    portalTitle: 'Faculty & Teacher Sign In',
+    portalTitle: 'Faculty & Teacher Portal',
     identifierLabel: 'Registered Faculty Phone Number',
     identifierPlaceholder: '+15550131000',
     heroSummary:
-      'Daily attendance marking, homework publishing, grading assessments, student report PDFs, and faculty payslip access.',
+      'Mark daily classroom attendance, assign homework, record term grades, export student report cards, and view monthly payslips.',
     steps: [
       'Enter the phone number added to your faculty profile by your School Administrator.',
-      'On your first sign-in, enter your temporary payroll password and set a private password immediately.',
-      'Contact your school office if your phone number or net payroll figure was updated.',
+      'On your first sign-in, enter your temporary payroll password shown below.',
+      'Immediately choose a personal password after signing in so your temporary password is retired.',
     ],
-    formatExample: {
-      label: 'First-Time Default Password',
-      formula: 'AmountofpayrollFirstname',
-      example: 'Net Pay 5630 + Dr. Elena Vance → 5630Elena',
+    formula: {
+      label: 'First-Time Temporary Password',
+      pattern: 'AmountofpayrollFirstname',
+      parts: [
+        { part: 'Net Pay', sample: '5630' },
+        { part: 'First Name', sample: 'Elena' },
+      ],
+      result: '5630Elena',
     },
-    policyNote: 'Teacher accounts cannot be self-created; they are provisioned by your Administrator.',
+    policyNote:
+      'Teacher accounts cannot be self-created. Contact your Principal or Admin if your phone number changed.',
     icon: BookOpen,
   },
   parent: {
     id: 'parent',
     label: 'Parent',
-    portalTitle: 'Parent & Guardian Sign In',
+    portalTitle: 'Parent & Guardian Portal',
     identifierLabel: 'Registered Guardian Phone Number',
     identifierPlaceholder: '+15550181000',
     heroSummary:
-      'Real-time attendance alerts, term gradebooks, homework tracking, fee invoices, and printable report cards for your child.',
+      'Follow your child’s daily attendance alerts, exam marks, homework deadlines, tuition fee invoices, and printable report cards.',
     steps: [
-      'Enter the guardian phone number saved on your child’s student enrollment record.',
-      'Use your first-time default password below, then create your personal password right away.',
-      'Once changed, use your new password on all future logins across mobile and desktop.',
+      'Enter the guardian phone number saved on your child’s enrollment profile.',
+      'For first-time access, combine your child’s numeric class, roll number, and your first name.',
+      'You will be prompted right away to set a private password for all future logins.',
     ],
-    formatExample: {
-      label: 'First-Time Default Password',
-      formula: 'ClassRollNoParentFirstName',
-      example: 'Grade 10, Roll 01 + Grace Lin → 1001Grace',
+    formula: {
+      label: 'First-Time Temporary Password',
+      pattern: 'ClassRollNoParentFirstName',
+      parts: [
+        { part: 'Class', sample: '10' },
+        { part: 'Roll No', sample: '01' },
+        { part: 'Parent First Name', sample: 'Grace' },
+      ],
+      result: '1001Grace',
     },
-    policyNote: 'Parent access is activated automatically when your child is enrolled by the school.',
+    policyNote:
+      'Guardian access is provisioned automatically when the school enrolls your child.',
     icon: Users,
   },
   student: {
     id: 'student',
     label: 'Student',
-    portalTitle: 'Student Portal Sign In',
+    portalTitle: 'Student Portal',
     identifierLabel: 'Registered Student Phone Number',
     identifierPlaceholder: '+15550191000',
     heroSummary:
-      'View daily attendance, class timetable notices, homework assignments, digital Student ID card, and exam results.',
+      'Check daily attendance records, homework assignments, upcoming school notices, exam report cards, and your digital Student ID card.',
     steps: [
-      'Enter the student phone number listed on your school directory profile.',
-      'Sign in with your temporary class-roll password, then set your personal password on first login.',
-      'Keep your personal password private; ask your school admin if you ever need a reset.',
+      'Enter the student phone number listed on your campus directory record.',
+      'On your first login, build your temporary password from your numeric class, roll number, and first name.',
+      'Replace the temporary password with your own private password as soon as you enter.',
     ],
-    formatExample: {
-      label: 'First-Time Default Password',
-      formula: 'ClassRollNoFirstName',
-      example: 'Grade 10, Roll 01 + Maya Lin → 1001Maya',
+    formula: {
+      label: 'First-Time Temporary Password',
+      pattern: 'ClassRollNoFirstName',
+      parts: [
+        { part: 'Class', sample: '10' },
+        { part: 'Roll No', sample: '01' },
+        { part: 'First Name', sample: 'Maya' },
+      ],
+      result: '1001Maya',
     },
-    policyNote: 'Student accounts cannot be self-registered; your Principal issues your credentials.',
+    policyNote:
+      'Student accounts cannot be self-registered. Ask your school office if you need a password reset.',
     icon: GraduationCap,
   },
 };
+
+const ADMIN_SETUP_STEPS = [
+  'Create an isolated workspace for your School, Academy, College, or Coaching Center.',
+  'Optionally verify your administrator email with Google for one-tap Firebase login later.',
+  'Set a phone number and password so you can also sign in offline or from any device.',
+];
 
 const ROLE_ORDER: UserRole[] = ['admin', 'teacher', 'parent', 'student'];
 
@@ -184,19 +228,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const isOnline = useOnlineStatus();
   const [institutes, setInstitutes] = useState<PublicInstituteSummary[]>([]);
   const [institutesLoaded, setInstitutesLoaded] = useState(false);
-  const [selectedInstituteId, setSelectedInstituteId] = useState<string>('all');
   const [mode, setMode] = useState<'login' | 'create'>('login');
   const [loginRole, setLoginRole] = useState<UserRole>('admin');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [googleProfile, setGoogleProfile] = useState<GoogleVerifiedProfile | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<PendingInstituteSelection | null>(null);
+  const [selectingInstituteId, setSelectingInstituteId] = useState<string | null>(null);
+  const userInteractedRef = useRef(false);
 
-  // Login state
+  // Login form state
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
-  // Admin Create School / Account state
+  // Admin account & institute setup state
   const [instType, setInstType] = useState('School');
   const [customInstType, setCustomInstType] = useState('');
   const [newInstName, setNewInstName] = useState('');
@@ -207,6 +254,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [newAdminPhone, setNewAdminPhone] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
 
   useEffect(() => {
     fetch('/api/auth/institutes')
@@ -214,7 +263,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       .then((data) => {
         const list: PublicInstituteSummary[] = Array.isArray(data?.institutes) ? data.institutes : [];
         setInstitutes(list);
-        if (list.length === 0) {
+        if (list.length === 0 && !userInteractedRef.current) {
           setMode('create');
         }
       })
@@ -227,14 +276,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   }, []);
 
   const activeGuide = ROLE_GUIDES[loginRole];
+  const ActiveRoleIcon = activeGuide.icon;
 
   const switchMode = (nextMode: 'login' | 'create') => {
+    userInteractedRef.current = true;
     setMode(nextMode);
+    setPendingSelection(null);
     setError(null);
   };
 
   const selectRole = (role: UserRole) => {
+    userInteractedRef.current = true;
     setLoginRole(role);
+    setPendingSelection(null);
     setError(null);
   };
 
@@ -247,19 +301,49 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          instituteId: selectedInstituteId,
-          identifier,
+          identifier: identifier.trim(),
           password,
           role: loginRole,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Invalid credentials');
+      if (data.requiresInstituteSelection && data.selectionToken && Array.isArray(data.institutes)) {
+        setPendingSelection({
+          selectionToken: data.selectionToken,
+          institutes: data.institutes,
+        });
+        return;
+      }
       onAuthenticated({ ...data, authMode: 'server' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSelectInstitute = async (instituteId: string) => {
+    if (!pendingSelection) return;
+    setError(null);
+    setSelectingInstituteId(instituteId);
+    try {
+      const res = await fetch('/api/auth/select-institute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          selectionToken: pendingSelection.selectionToken,
+          instituteId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not open selected campus');
+      onAuthenticated({ ...data, authMode: 'server' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Campus selection failed');
+      setPendingSelection(null);
+    } finally {
+      setSelectingInstituteId(null);
     }
   };
 
@@ -272,10 +356,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       const res = await fetch('/api/auth/firebase-google', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          idToken,
-          instituteId: selectedInstituteId,
-        }),
+        body: JSON.stringify({ idToken }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -283,6 +364,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       }
 
       if (data.matched && intent === 'login') {
+        if (data.requiresInstituteSelection && data.selectionToken && Array.isArray(data.institutes)) {
+          setPendingSelection({
+            selectionToken: data.selectionToken,
+            institutes: data.institutes,
+          });
+          return;
+        }
         onAuthenticated({
           token: data.token,
           user: data.user,
@@ -292,36 +380,40 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         return;
       }
 
-      const verifiedEmail = data.matched
-        ? data.user.email
-        : data.googleProfile?.email || cred.user.email || '';
-      const verifiedName = data.matched
-        ? data.user.displayName
-        : data.googleProfile?.displayName || cred.user.displayName || '';
+      const verifiedEmail =
+        data.matched && !data.requiresInstituteSelection
+          ? data.user.email
+          : data.googleProfile?.email || cred.user.email || '';
+      const verifiedName =
+        data.matched && !data.requiresInstituteSelection
+          ? data.user.displayName
+          : data.googleProfile?.displayName || cred.user.displayName || '';
 
       setGoogleProfile({
         idToken,
         email: verifiedEmail,
         displayName: verifiedName,
-        existingMatch: data.matched
-          ? { token: data.token, user: data.user, institute: data.institute }
-          : undefined,
+        existingMatch:
+          data.matched && !data.requiresInstituteSelection
+            ? { token: data.token, user: data.user, institute: data.institute }
+            : undefined,
       });
       setNewAdminEmail(verifiedEmail);
       if (!newAdminName.trim() && verifiedName) {
         setNewAdminName(verifiedName);
       }
+      userInteractedRef.current = true;
       setMode('create');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       const rawMessage = err instanceof Error ? err.message : '';
       if (code === 'auth/configuration-not-found' || rawMessage.includes('configuration-not-found')) {
         setError(
-          'Firebase Authentication is not enabled yet for project "edunex-d4c6f". Open Firebase Console → Build → Authentication → click "Get started", enable the Google sign-in provider, and add this domain under Settings → Authorized domains. You can still register or sign in below using Phone / Email & Password right now.'
+          'Firebase Authentication is not configured yet for this domain. Sign in or register directly with Phone / Email & Password below.'
         );
       } else if (code === 'auth/operation-not-allowed') {
         setError(
-          'Google sign-in provider is disabled in Firebase project "edunex-d4c6f". Enable Google under Firebase Console → Authentication → Sign-in method, or use Phone / Email & Password below.'
+          'Google sign-in provider is disabled in Firebase Authentication. Enable Google in Firebase Console or use Phone / Email & Password below.'
         );
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setError('Google sign-in popup was closed before completing verification.');
@@ -330,7 +422,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       } else if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setError(
-          `Domain "${host}" is not yet in Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains.`
+          `Domain "${host}" is not listed in Firebase Authorized Domains. Add it in Firebase Console or use Phone / Email & Password below.`
         );
       } else {
         setError(rawMessage || 'Google sign-in failed.');
@@ -343,6 +435,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const handleCreateInstitute = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (newAdminPassword !== confirmAdminPassword) {
+      setError('Passwords do not match. Confirm the exact password for your admin account.');
+      return;
+    }
+
     setLoading(true);
     const resolvedType = instType === 'Other' ? customInstType.trim() || 'Institute' : instType;
     try {
@@ -350,14 +448,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          instituteName: newInstName,
+          instituteName: newInstName.trim(),
           instituteType: resolvedType,
-          instituteCode: newInstCode,
-          academicYear,
-          adminName: newAdminName,
-          adminTitle: newAdminTitle,
-          phone: newAdminPhone,
-          email: googleProfile ? googleProfile.email : newAdminEmail,
+          instituteCode: newInstCode.trim(),
+          academicYear: academicYear.trim(),
+          adminName: newAdminName.trim(),
+          adminTitle: newAdminTitle.trim(),
+          phone: newAdminPhone.trim(),
+          email: googleProfile ? googleProfile.email : newAdminEmail.trim(),
           password: newAdminPassword,
           firebaseIdToken: googleProfile?.idToken,
         }),
@@ -371,6 +469,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       setLoading(false);
     }
   };
+
+  const passwordsMatch =
+    confirmAdminPassword.length > 0 && newAdminPassword === confirmAdminPassword;
+  const passwordLengthOk = newAdminPassword.length >= 6;
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col">
@@ -401,7 +503,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                 : 'border-transparent hover:text-[#1E293B]'
             }`}
           >
-            Admin Account Setup
+            Create Admin Account
           </button>
         </nav>
 
@@ -416,53 +518,111 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-10 py-8 lg:py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        {/* Left Institutional Context Column */}
-        <section className="lg:col-span-5 relative rounded-2xl overflow-hidden border border-[#E5DFD3] min-h-[300px] lg:min-h-[640px] flex flex-col justify-end bg-gradient-to-br from-[#1B4332] to-slate-900">
-          <img
-            src="/src/assets/images/campus_hero_banner_1797767946228.jpg"
-            alt="Sunlit school campus courtyard"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-slate-950/15" />
-
-          <div className="relative z-10 p-6 sm:p-8 text-[#FAF8F4] space-y-5">
-            <div>
+      {/* Main Split Workspace (Desktop 12-Col Balanced Height) */}
+      <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+        {/* Left Panel: Architectural Campus Visual + Contextual Role / Onboarding Guide */}
+        <aside className="lg:col-span-5 order-2 lg:order-1 rounded-2xl overflow-hidden border border-[#E5DFD3] bg-[#142E22] text-[#FAF8F4] flex flex-col">
+          {/* Campus Photo Header */}
+          <div className="relative h-48 sm:h-56 lg:h-64 shrink-0 bg-slate-900">
+            <img
+              src="/src/assets/images/campus_hero_banner_1797767946228.jpg"
+              alt="Sunlit school campus courtyard"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#142E22] via-[#142E22]/55 to-transparent" />
+            <div className="absolute inset-x-0 bottom-0 p-6 pb-4">
               <p className="text-xs font-medium text-[#D4A373]">
-                Multi-Institute Academic Platform · Offline Ready
+                {mode === 'create'
+                  ? 'Institution Onboarding · Principals & Administrators'
+                  : `${activeGuide.label} Access Guide · Role-Scoped Security`}
               </p>
-              <h1 className="mt-2.5 font-display text-3xl font-semibold leading-tight text-balance">
+              <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-semibold leading-tight text-balance text-[#FAF8F4]">
                 {mode === 'create'
                   ? 'Launch your school or academy workspace.'
                   : activeGuide.portalTitle}
               </h1>
-              <p className="mt-3 text-sm text-slate-200 leading-relaxed">
-                {mode === 'create'
-                  ? 'Create an isolated campus environment as Principal or Administrator. Provision classes, sections, faculty, students, fees, and staff payroll from one console.'
-                  : activeGuide.heroSummary}
-              </p>
-            </div>
-
-            <div className="pt-5 border-t border-white/15 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300">
-              <span>Role-Scoped Access</span>
-              <span aria-hidden="true">·</span>
-              <span>Automated PDF Reports</span>
-              <span aria-hidden="true">·</span>
-              <span>Installable PWA</span>
             </div>
           </div>
-        </section>
 
-        {/* Right Interactive Auth & Admin Setup Panel */}
-        <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
+          {/* Contextual Guide Body (Seamless Dark Forest Surface, No Nested Cards) */}
+          <div className="p-6 sm:p-8 pt-3 flex-1 flex flex-col justify-between gap-6">
+            <div className="space-y-5">
+              <p className="text-sm text-slate-200 leading-relaxed">
+                {mode === 'create'
+                  ? 'Provision an isolated campus environment with classes, sections, attendance tracking, automated PDF report cards, tuition fees, and payroll.'
+                  : activeGuide.heroSummary}
+              </p>
+
+              {/* Step-by-Step Instructions */}
+              <div className="border-t border-white/15 pt-5 space-y-3">
+                <p className="text-xs font-semibold text-[#D4A373]">
+                  {mode === 'create'
+                    ? 'How Workspace Setup Works'
+                    : `${activeGuide.label} Sign-In Instructions`}
+                </p>
+                <ol className="space-y-2.5 text-xs sm:text-[13px] text-slate-200 leading-relaxed">
+                  {(mode === 'create' ? ADMIN_SETUP_STEPS : activeGuide.steps).map((step, idx) => (
+                    <li key={step} className="flex items-start gap-3">
+                      <span className="font-mono tabular-nums text-[#D4A373] font-semibold shrink-0 pt-0.5">
+                        0{idx + 1}.
+                      </span>
+                      <span>{step}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              {/* Temporary Password Formula Breakdown (Shown Exclusively for Teacher, Parent, Student) */}
+              {mode === 'login' && activeGuide.formula && (
+                <div className="border-t border-white/15 pt-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#D4A373]">
+                      {activeGuide.formula.label}
+                    </span>
+                    <span className="font-mono text-xs text-white font-semibold">
+                      {activeGuide.formula.pattern}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                    {activeGuide.formula.parts.map((item) => (
+                      <div key={item.part} className="border-t border-white/15 pt-2">
+                        <div className="text-slate-300 text-[11px]">{item.part}</div>
+                        <div className="font-mono text-white font-semibold mt-0.5">
+                          {item.sample}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs pt-1 text-slate-200">
+                    <span>Example first login password</span>
+                    <span className="font-mono font-semibold text-[#D4A373]">
+                      {activeGuide.formula.result}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-4 border-t border-white/15 text-xs text-slate-300 leading-relaxed">
+              {mode === 'create'
+                ? 'Teachers, parents, and students do not register here. Once your workspace is active, add them inside Manage Campus.'
+                : activeGuide.policyNote}
+            </div>
+          </div>
+        </aside>
+
+        {/* Right Panel: Focused Sign-In or Admin Registration Form */}
+        <section className="lg:col-span-7 order-1 lg:order-2 bg-white rounded-2xl border border-[#E5DFD3] p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
           <div>
-            {/* Primary Workspace Mode Switch */}
+            {/* Workspace Switcher */}
             <div className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl mb-7">
               <button
                 type="button"
                 onClick={() => switchMode('login')}
-                className={`py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[40px] ${
+                className={`py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
                   mode === 'login'
                     ? 'bg-white text-[#1B4332] shadow-sm'
                     : 'text-[#526071] hover:text-[#1E293B]'
@@ -473,7 +633,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               <button
                 type="button"
                 onClick={() => switchMode('create')}
-                className={`py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[40px] ${
+                className={`py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
                   mode === 'create'
                     ? 'bg-white text-[#1B4332] shadow-sm'
                     : 'text-[#526071] hover:text-[#1E293B]'
@@ -486,21 +646,106 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
             {error && (
               <div
                 role="alert"
-                className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+                className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed"
               >
                 {error}
               </div>
             )}
 
-            {/* LOGIN PORTAL WITH SEPARATE ROLE OPTIONS & INSTRUCTIONS */}
-            {mode === 'login' && (
+            {/* ==================== PORTAL SIGN IN VIEW ==================== */}
+            {mode === 'login' && pendingSelection && (
               <div className="space-y-6">
-                {/* Role Selection Bar: Admin | Teacher | Parent | Student */}
+                <div className="border-b border-[#E5DFD3] pb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1B4332]">
+                      Multiple Campuses Linked
+                    </p>
+                    <h2 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
+                      Choose Your School / Academy
+                    </h2>
+                    <p className="mt-1 text-xs text-[#526071]">
+                      Your {activeGuide.label.toLowerCase()} account is registered across multiple institutions. Select which workspace to open.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingSelection(null);
+                      setError(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#526071] hover:text-[#1E293B] whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to Sign In</span>
+                  </button>
+                </div>
+
+                <div className="divide-y divide-[#E5DFD3] border-t border-b border-[#E5DFD3]">
+                  {pendingSelection.institutes.map((inst) => {
+                    const isOpening = selectingInstituteId === inst.instituteId;
+                    return (
+                      <button
+                        key={inst.instituteId}
+                        type="button"
+                        disabled={Boolean(selectingInstituteId)}
+                        onClick={() => handleSelectInstitute(inst.instituteId)}
+                        className="w-full py-4 px-2 flex items-center justify-between gap-4 text-left hover:bg-[#FAF8F4] transition-colors disabled:opacity-60"
+                      >
+                        <div className="flex items-start gap-3.5 min-w-0">
+                          <Building2 className="w-5 h-5 text-[#1B4332] shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#1E293B] truncate">
+                              {inst.name}
+                            </p>
+                            <p className="text-xs text-[#526071] mt-0.5 flex flex-wrap items-center gap-x-2">
+                              <span>{inst.instituteType}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono">{inst.code}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">{inst.academicYear}</span>
+                            </p>
+                            <p className="text-xs text-[#526071] mt-1">
+                              Signed in as <span className="font-medium text-[#1E293B]">{inst.displayName}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] whitespace-nowrap shrink-0">
+                          <span>{isOpening ? 'Opening...' : 'Open'}</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {mode === 'login' && !pendingSelection && (
+              <div className="space-y-6">
+                {/* 4-Role Selector */}
                 <div>
-                  <label className="block text-xs font-semibold text-[#526071] mb-2">
-                    Select Portal Role
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1 bg-[#F3EFE6] rounded-xl">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-semibold text-[#526071]">
+                      Select Your Portal Role
+                    </span>
+                    {loginRole === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => switchMode('create')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
+                      >
+                        <span>New school? Set up as Admin</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    role="tablist"
+                    aria-label="Portal roles"
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#F3EFE6] rounded-xl"
+                  >
                     {ROLE_ORDER.map((roleKey) => {
                       const guide = ROLE_GUIDES[roleKey];
                       const Icon = guide.icon;
@@ -508,12 +753,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       return (
                         <button
                           key={roleKey}
+                          role="tab"
+                          aria-selected={isActive}
                           type="button"
                           onClick={() => selectRole(roleKey)}
-                          className={`inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[40px] ${
+                          className={`inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
                             isActive
                               ? 'bg-[#1B4332] text-[#FAF8F4]'
-                              : 'text-[#526071] hover:text-[#1E293B] hover:bg-white/60'
+                              : 'text-[#526071] hover:text-[#1E293B] hover:bg-white/70'
                           }`}
                         >
                           <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -524,134 +771,110 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                   </div>
                 </div>
 
-                {/* Role-Specific Instructions (Clean Hairline Section, No Nested Clutter) */}
-                <div className="border-t border-b border-[#E5DFD3] py-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-display text-xl font-semibold text-[#1E293B]">
-                      {activeGuide.portalTitle}
+                {/* Role Context Header */}
+                <div className="flex items-start justify-between gap-4 border-b border-[#E5DFD3] pb-4">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-2xl font-semibold text-[#1E293B] flex items-center gap-2.5">
+                      <ActiveRoleIcon className="w-5 h-5 text-[#1B4332] shrink-0" />
+                      <span>{activeGuide.portalTitle}</span>
                     </h2>
-                    {loginRole === 'admin' && (
-                      <button
-                        type="button"
-                        onClick={() => switchMode('create')}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
-                      >
-                        <span>Register new school</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <p className="text-xs text-[#526071]">
+                      {activeGuide.formula
+                        ? `First login temporary password: ${activeGuide.formula.pattern} (example: ${activeGuide.formula.result})`
+                        : 'Sign in using your registered phone number, administrator email, or Google account.'}
+                    </p>
                   </div>
-
-                  <ol className="space-y-1.5 text-xs text-[#526071] leading-relaxed list-decimal pl-4">
-                    {activeGuide.steps.map((step) => (
-                      <li key={step}>{step}</li>
-                    ))}
-                  </ol>
-
-                  {activeGuide.formatExample && (
-                    <div className="pt-2 border-t border-[#E5DFD3]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
-                      <span className="font-semibold text-[#1E293B]">
-                        {activeGuide.formatExample.label}:{' '}
-                        <span className="font-mono text-[#1B4332]">
-                          {activeGuide.formatExample.formula}
-                        </span>
-                      </span>
-                      <span className="font-mono text-[11px] text-[#526071]">
-                        {activeGuide.formatExample.example}
-                      </span>
-                    </div>
-                  )}
-
-                  <p className="text-[11px] text-[#526071]">{activeGuide.policyNote}</p>
                 </div>
 
                 {institutesLoaded && institutes.length === 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                    <span>No schools or academies have been registered yet.</span>
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4 text-xs text-amber-900">
+                    <span>No schools or academies are registered yet on this server.</span>
                     <button
                       type="button"
                       onClick={() => switchMode('create')}
-                      className="font-semibold text-[#1B4332] underline"
+                      className="font-semibold text-[#1B4332] underline whitespace-nowrap"
                     >
-                      Set up first school as Admin
+                      Register first campus as Admin
                     </button>
                   </div>
                 )}
 
-                {/* Sign In Credentials Form */}
+                {/* Credentials Form */}
                 <form onSubmit={handlePasswordLogin} className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#526071] mb-1.5">
-                        School / Academy Workspace
-                      </label>
-                      <select
-                        value={selectedInstituteId}
-                        onChange={(e) => setSelectedInstituteId(e.target.value)}
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
-                      >
-                        <option value="all">Auto-detect by Phone / Email</option>
-                        {institutes.map((inst) => (
-                          <option key={inst.id} value={inst.id}>
-                            {inst.name} ({inst.instituteType || 'School'} · {inst.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#526071] mb-1.5">
-                        {activeGuide.identifierLabel}
-                      </label>
-                      <div className="relative">
-                        <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          required
-                          value={identifier}
-                          onChange={(e) => setIdentifier(e.target.value)}
-                          placeholder={activeGuide.identifierPlaceholder}
-                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[42px]"
-                        />
-                      </div>
+                  <div>
+                    <label
+                      htmlFor="login-identifier"
+                      className="block text-xs font-semibold text-[#526071] mb-1.5"
+                    >
+                      {activeGuide.identifierLabel}
+                    </label>
+                    <div className="relative">
+                      <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="login-identifier"
+                        type="text"
+                        required
+                        autoComplete="username"
+                        value={identifier}
+                        onChange={(e) => setIdentifier(e.target.value)}
+                        placeholder={activeGuide.identifierPlaceholder}
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[44px]"
+                      />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[#526071] mb-1.5">
+                    <label
+                      htmlFor="login-password"
+                      className="block text-xs font-semibold text-[#526071] mb-1.5"
+                    >
                       {loginRole === 'admin'
                         ? 'Password'
-                        : 'Password (or First-Time Default Password)'}
+                        : 'Password (or First-Time Temporary Password)'}
                     </label>
                     <div className="relative">
-                      <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        type="password"
+                        id="login-password"
+                        type={showLoginPassword ? 'text' : 'password'}
                         required
+                        autoComplete="current-password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
+                        placeholder="Enter your password"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-11 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPassword((prev) => !prev)}
+                        aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#526071] hover:text-[#1E293B] focus:outline-none"
+                      >
+                        {showLoginPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
                     </div>
                   </div>
 
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[44px]"
+                    className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
                   >
-                    {loading ? 'Verifying Credentials...' : `Sign In as ${activeGuide.label}`}
+                    {loading ? 'Signing In...' : `Sign In to ${activeGuide.label} Portal`}
                   </button>
                 </form>
 
-                {/* Google Sign-In shown exclusively on the Admin tab */}
+                {/* Google Sign-In strictly for Administrators */}
                 {loginRole === 'admin' && (
-                  <div className="space-y-3 pt-1">
+                  <div className="space-y-3 pt-2">
                     <div className="relative flex items-center">
                       <div className="flex-grow border-t border-[#E5DFD3]" />
-                      <span className="mx-3 text-[11px] font-medium text-[#526071]">
-                        Or continue with verified Google account
+                      <span className="mx-3 text-xs text-[#526071]">
+                        Or continue with verified Google email
                       </span>
                       <div className="flex-grow border-t border-[#E5DFD3]" />
                     </div>
@@ -674,44 +897,51 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               </div>
             )}
 
-            {/* ADMIN-ONLY CREATE ACCOUNT & CAMPUS SETUP PAGE */}
+            {/* ==================== CREATE ADMIN ACCOUNT VIEW ==================== */}
             {mode === 'create' && (
-              <form onSubmit={handleCreateInstitute} className="space-y-5">
-                <div className="border-b border-[#E5DFD3] pb-4 flex flex-wrap items-start justify-between gap-3">
+              <form onSubmit={handleCreateInstitute} className="space-y-6">
+                <div className="border-b border-[#E5DFD3] pb-4 flex flex-wrap items-end justify-between gap-4">
                   <div>
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332]">
-                      <UserCheck className="w-4 h-4" />
-                      <span>Administrators & Principals Only</span>
-                    </div>
-                    <h2 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-                      Create Admin Account & School Workspace
-                    </h2>
-                    <p className="mt-1 text-xs text-[#526071] leading-relaxed">
-                      Teachers, parents, and students do not create accounts here. Verify your administrator email with Google or register directly with your phone number and password.
+                    <p className="text-xs font-semibold text-[#1B4332]">
+                      Principals & Administrators Only
                     </p>
+                    <h2 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
+                      Create Admin Account
+                    </h2>
                   </div>
+
+                  {!googleProfile && (
+                    <button
+                      type="button"
+                      disabled={googleLoading || !isOnline}
+                      onClick={() => handleFirebaseGoogleAdmin('create')}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-[#1E293B] py-2 px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[40px] disabled:opacity-50"
+                    >
+                      <GoogleMark />
+                      <span>{googleLoading ? 'Verifying...' : 'Verify Email with Google'}</span>
+                    </button>
+                  )}
                 </div>
 
-                {/* 01. Admin Email Verification via Firebase Google */}
-                {googleProfile ? (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 space-y-2">
+                {googleProfile && (
+                  <div className="border-b border-emerald-200 bg-emerald-50/70 rounded-xl px-4 py-3 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
                         <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                        <span>Verified Google Admin Email: {googleProfile.email}</span>
+                        <span>Google verified: {googleProfile.email}</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setGoogleProfile(null)}
-                        className="text-[11px] font-semibold text-emerald-800 underline"
+                        className="text-xs font-semibold text-emerald-800 underline"
                       >
-                        Use another account
+                        Change email
                       </button>
                     </div>
                     {googleProfile.existingMatch && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800 pt-1.5 border-t border-emerald-200/70">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 pt-1.5 border-t border-emerald-200">
                         <span>
-                          Existing workspace found:{' '}
+                          Already linked to{' '}
                           <strong>{googleProfile.existingMatch.institute.name}</strong>
                         </span>
                         <button
@@ -722,46 +952,34 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                               authMode: 'server',
                             })
                           }
-                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                          className="rounded-lg bg-[#1B4332] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2D6A4F]"
                         >
-                          Sign in to existing campus
+                          Open existing workspace
                         </button>
                       </div>
                     )}
                   </div>
-                ) : (
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] px-4 py-3">
-                    <span className="text-xs text-[#526071]">
-                      Verify your admin email instantly with Firebase Google Sign-In (optional).
-                    </span>
-                    <button
-                      type="button"
-                      disabled={googleLoading || !isOnline}
-                      onClick={() => handleFirebaseGoogleAdmin('create')}
-                      className="inline-flex items-center justify-center gap-2 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[#1E293B] py-2 px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[38px] disabled:opacity-50"
-                    >
-                      <GoogleMark />
-                      <span>{googleLoading ? 'Verifying...' : 'Verify with Google'}</span>
-                    </button>
-                  </div>
                 )}
 
-                {/* 02. Institution Profile */}
-                <div className="space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#1E293B]">
-                    <Building2 className="w-3.5 h-3.5 text-[#1B4332]" />
-                    <span>01. Institution Details</span>
-                  </div>
+                {/* Section 01: Institution Details */}
+                <div className="space-y-3.5">
+                  <h3 className="text-xs font-semibold text-[#1E293B]">
+                    01. School or Academy Details
+                  </h3>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="inst-type"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Institution Type
                       </label>
                       <select
+                        id="inst-type"
                         value={instType}
                         onChange={(e) => setInstType(e.target.value)}
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       >
                         {INSTITUTE_TYPES.map((t) => (
                           <option key={t} value={t}>
@@ -770,153 +988,257 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                         ))}
                       </select>
                     </div>
+
                     <div className="sm:col-span-2">
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
-                        School / Academy Name
+                      <label
+                        htmlFor="inst-name"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
+                        Institution Name
                       </label>
                       <input
+                        id="inst-name"
                         type="text"
                         required
+                        minLength={2}
                         value={newInstName}
                         onChange={(e) => setNewInstName(e.target.value)}
-                        placeholder="Enter institution name"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                        placeholder="e.g. Oakridge International Academy"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>
                   </div>
 
                   {instType === 'Other' && (
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="custom-inst-type"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Custom Institution Type
                       </label>
                       <input
+                        id="custom-inst-type"
                         type="text"
                         required
                         value={customInstType}
                         onChange={(e) => setCustomInstType(e.target.value)}
                         placeholder="e.g. Conservatory, Coding Bootcamp, Seminary"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="inst-code"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Campus Code (Optional)
                       </label>
                       <input
+                        id="inst-code"
                         type="text"
                         value={newInstCode}
-                        onChange={(e) => setNewInstCode(e.target.value)}
-                        placeholder="Auto-generated if blank"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm font-mono uppercase focus:outline-none focus:border-[#1B4332]"
+                        onChange={(e) => setNewInstCode(e.target.value.toUpperCase())}
+                        placeholder="Auto-generated if left blank"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono uppercase focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="academic-year"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Academic Year
                       </label>
                       <input
+                        id="academic-year"
                         type="text"
                         required
                         value={academicYear}
                         onChange={(e) => setAcademicYear(e.target.value)}
                         placeholder="2026–2027"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>
                   </div>
                 </div>
 
-                {/* 03. Principal / Admin Credentials */}
-                <div className="pt-4 border-t border-[#E5DFD3] space-y-3">
-                  <p className="text-xs font-semibold text-[#1E293B]">
-                    02. Administrator Account & Phone Sign-In Credentials
-                  </p>
+                {/* Section 02: Administrator Credentials */}
+                <div className="pt-5 border-t border-[#E5DFD3] space-y-3.5">
+                  <h3 className="text-xs font-semibold text-[#1E293B]">
+                    02. Administrator Credentials
+                  </h3>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="admin-name"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Administrator Full Name
                       </label>
                       <input
+                        id="admin-name"
                         type="text"
                         required
+                        minLength={2}
                         value={newAdminName}
                         onChange={(e) => setNewAdminName(e.target.value)}
                         placeholder="Full name"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="admin-title"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Designation
                       </label>
                       <input
+                        id="admin-title"
                         type="text"
                         value={newAdminTitle}
                         onChange={(e) => setNewAdminTitle(e.target.value)}
                         placeholder="Principal"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="admin-phone"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Admin Phone Number
                       </label>
-                      <input
-                        type="text"
-                        required
-                        value={newAdminPhone}
-                        onChange={(e) => setNewAdminPhone(e.target.value)}
-                        placeholder="+15550101234"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
-                      />
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="admin-phone"
+                          type="tel"
+                          required
+                          value={newAdminPhone}
+                          onChange={(e) => setNewAdminPhone(e.target.value)}
+                          placeholder="+15550101234"
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[42px]"
+                        />
+                      </div>
                     </div>
+
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                      <label
+                        htmlFor="admin-email"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
                         Admin Email
                       </label>
-                      <input
-                        type="email"
-                        required
-                        readOnly={Boolean(googleProfile)}
-                        value={googleProfile ? googleProfile.email : newAdminEmail}
-                        onChange={(e) => setNewAdminEmail(e.target.value)}
-                        placeholder="principal@school.edu"
-                        className={`w-full rounded-xl border border-[#E5DFD3] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] ${
-                          googleProfile
-                            ? 'bg-emerald-50/70 text-emerald-950 font-medium'
-                            : 'bg-[#FAF8F4]'
-                        }`}
-                      />
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="admin-email"
+                          type="email"
+                          required
+                          readOnly={Boolean(googleProfile)}
+                          value={googleProfile ? googleProfile.email : newAdminEmail}
+                          onChange={(e) => setNewAdminEmail(e.target.value)}
+                          placeholder="principal@school.edu"
+                          className={`w-full rounded-xl border border-[#E5DFD3] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px] ${
+                            googleProfile
+                              ? 'bg-emerald-50/70 text-emerald-950 font-medium'
+                              : 'bg-[#FAF8F4]'
+                          }`}
+                        />
+                      </div>
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
-                        Password (for Phone Login)
+                      <label
+                        htmlFor="admin-password"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
+                        Password
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="admin-password"
+                          type={showAdminPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          autoComplete="new-password"
+                          value={newAdminPassword}
+                          onChange={(e) => setNewAdminPassword(e.target.value)}
+                          placeholder="Minimum 6 characters"
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-11 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminPassword((prev) => !prev)}
+                          aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#526071] hover:text-[#1E293B] focus:outline-none"
+                        >
+                          {showAdminPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="admin-confirm-password"
+                        className="block text-xs font-medium text-[#526071] mb-1.5"
+                      >
+                        Confirm Password
                       </label>
                       <input
-                        type="password"
+                        id="admin-confirm-password"
+                        type={showAdminPassword ? 'text' : 'password'}
                         required
                         minLength={6}
-                        value={newAdminPassword}
-                        onChange={(e) => setNewAdminPassword(e.target.value)}
-                        placeholder="Min 6 chars"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                        autoComplete="new-password"
+                        value={confirmAdminPassword}
+                        onChange={(e) => setConfirmAdminPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-[#526071]">
+                    <span
+                      className={`inline-flex items-center gap-1.5 ${
+                        passwordLengthOk ? 'text-[#1B4332] font-medium' : ''
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      At least 6 characters
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 ${
+                        passwordsMatch ? 'text-[#1B4332] font-medium' : ''
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Passwords match
+                    </span>
                   </div>
                 </div>
 
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[44px]"
+                  className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
                 >
                   {loading ? 'Provisioning Campus...' : 'Create Admin Account & Launch Workspace'}
                 </button>
@@ -925,8 +1247,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           </div>
 
           <div className="mt-8 pt-4 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-xs text-[#526071]">
-            <span>Isolated multi-institute campus workspaces</span>
-            <span>Offline Sync · R2 Storage</span>
+            <span>Isolated multi-institute workspaces</span>
+            <span>Offline Sync · Cloudflare R2 Storage</span>
           </div>
         </section>
       </main>

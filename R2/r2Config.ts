@@ -1,11 +1,23 @@
 import os from 'os';
 import path from 'path';
 
+export const ALLOWED_R2_SHARDS = [
+  'roster',
+  'attendance',
+  'grades',
+  'finance',
+  'notices',
+  'accounts',
+] as const;
+
+export type R2ShardName = (typeof ALLOWED_R2_SHARDS)[number];
+
 export interface R2EnvironmentConfig {
   r2Url: string;
   r2SyncToken: string;
   isConfigured: boolean;
   maxFileSizeBytes: number;
+  maxShardSizeBytes: number;
   allowedMimeTypes: readonly string[];
   localFallbackDir: string;
 }
@@ -29,7 +41,8 @@ export function getR2Config(): R2EnvironmentConfig {
     r2Url,
     r2SyncToken,
     isConfigured,
-    maxFileSizeBytes: 5 * 1024 * 1024, // 5 MB cap per upload
+    maxFileSizeBytes: 5 * 1024 * 1024, // 5 MB cap per media upload
+    maxShardSizeBytes: 15 * 1024 * 1024, // 15 MB cap per JSON data shard
     allowedMimeTypes: [
       'image/jpeg',
       'image/png',

@@ -141,3 +141,65 @@ export async function fetchInstituteObject(params: {
     mimeType,
   };
 }
+
+export async function putInstituteShard(params: {
+  instituteId: string;
+  shardName: import('./r2Config.ts').R2ShardName;
+  data: unknown;
+}): Promise<{ storedInR2: boolean; key?: string }> {
+  const cfg = getR2Config();
+  if (!cfg.isConfigured) {
+    return { storedInR2: false };
+  }
+
+  const bodyStr = JSON.stringify(params.data);
+  const res = await fetch(
+    `${cfg.r2Url}/shard?name=${encodeURIComponent(params.shardName)}`,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-R2-Sync-Token': cfg.r2SyncToken,
+        'X-Institute-Id': params.instituteId,
+        'X-User-Role': 'system',
+      },
+      body: bodyStr,
+    }
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `R2 shard write failed (${res.status})`);
+  }
+  const json = (await res.json().catch(() => ({}))) as { key?: string };
+  return { storedInR2: true, key: json.key };
+}
+
+export async function fetchInstituteShard<T>(params: {
+  instituteId: string;
+  shardName: import('./r2Config.ts').R2ShardName;
+}): Promise<T | null> {
+  const cfg = getR2Config();
+  if (!cfg.isConfigured) {
+    return null;
+  }
+
+  const res = await fetch(
+    `${cfg.r2Url}/shard?name=${encodeURIComponent(params.shardName)}`,
+    {
+      method: 'GET',
+      headers: {
+        'X-R2-Sync-Token': cfg.r2SyncToken,
+        'X-Institute-Id': params.instituteId,
+        'X-User-Role': 'system',
+      },
+    }
+  );
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `R2 shard fetch failed (${res.status})`);
+  }
+  return (await res.json()) as T;
+}

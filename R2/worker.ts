@@ -33,8 +33,10 @@ export interface WorkerEnv {
 
 const ALLOWED_CATEGORIES = ['logos', 'students', 'homework', 'reports', 'receipts'] as const;
 type R2Category = (typeof ALLOWED_CATEGORIES)[number];
+const ALLOWED_SHARDS = new Set(['roster', 'attendance', 'grades', 'finance', 'notices', 'accounts']);
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB rule
+const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB rule for user media
+const MAX_SHARD_BYTES = 15 * 1024 * 1024; // 15 MB rule for campus JSON data shards
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -42,7 +44,7 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
 ]);
 const UPLOAD_ROLES = new Set(['admin', 'teacher']);
-const ALL_ROLES = new Set(['admin', 'teacher', 'parent', 'student']);
+const ALL_ROLES = new Set(['admin', 'teacher', 'parent', 'student', 'system']);
 
 function getCorsHeaders(request: Request, env: WorkerEnv): Record<string, string> {
   const configuredOrigin = (env.ALLOWED_ORIGIN || '*').trim();
@@ -320,6 +322,67 @@ export default {
       }
       await env.R2_BUCKET.delete(key);
       return jsonResponse({ deleted: true, key }, 200, cors);
+    }
+
+    // Server-only JSON data shard routes ({instituteId}/data/{shardName}.json)
+    if (pathname === '/shard' || pathname === '/api/storage/shard') {
+      if (auth.role !== 'system') {
+        return jsonResponse(
+          { error: 'Rule violation: data shard access requires server system role.' },
+          403,
+          cors
+        );
+      }
+      const shardName = (url.searchParams.get('name') || '').trim();
+      if (!ALLOWED_SHARDS.has(shardName)) {
+        return jsonResponse({ error: `Invalid shard name "${shardName}".` }, 400, cors);
+      }
+      const safeInst = sanitizeSegment(auth.instituteId);
+      const shardKey = `${safeInst}/data/${shardName}.json`;
+
+      if (request.method === 'GET') {
+        const obj = await env.R2_BUCKET.get(shardKey);
+        if (!obj) {
+          return jsonResponse({ error: 'Shard not found.' }, 404, cors);
+        }
+        const buf = await obj.arrayBuffer();
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ...cors,
+          },
+        });
+      }
+
+      if (request.method === 'PUT' || request.method === 'POST') {
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        if (bytes.byteLength === 0 || bytes.byteLength > MAX_SHARD_BYTES) {
+          return jsonResponse(
+            { error: `Shard size must be between 1 byte and ${MAX_SHARD_BYTES} bytes.` },
+            400,
+            cors
+          );
+        }
+        await env.R2_BUCKET.put(shardKey, bytes, {
+          httpMetadata: { contentType: 'application/json; charset=utf-8' },
+          customMetadata: {
+            instituteId: safeInst,
+            shardName,
+          },
+        });
+        return jsonResponse(
+          { key: shardKey, size: bytes.byteLength, storageBackend: 'r2-worker' },
+          200,
+          cors
+        );
+      }
+
+      if (request.method === 'DELETE') {
+        await env.R2_BUCKET.delete(shardKey);
+        return jsonResponse({ deleted: true, key: shardKey }, 200, cors);
+      }
     }
 
     return jsonResponse({ error: 'R2 Worker route not found.' }, 404, cors);

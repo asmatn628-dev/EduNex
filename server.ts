@@ -9,24 +9,33 @@ import {
   isValidCategory,
   uploadInstituteObject,
 } from './R2/r2Client.ts';
-import { getR2Config } from './R2/r2Config.ts';
+import { getR2Config, type R2ShardName } from './R2/r2Config.ts';
 import {
   resetAccountToTempPassword,
   syncInstituteAccounts,
 } from './server/accountSync.ts';
 import {
+  createInstituteSnapshot,
+  findInstituteUserById,
+  getCloudStorageStatus,
+  getInstituteMetaOnly,
+  isInstituteCodeTaken,
+  listPublicInstitutes,
+  loadInstituteSnapshot,
+  lookupAdminAccountsByGoogle,
+  lookupAuthAccountsByIdentifier,
+  saveInstituteSnapshot,
+} from './server/cloudStore.ts';
+import {
   applyInstituteMutation,
   buildRoleScopedBundle,
   toSessionUser,
 } from './server/mutations.ts';
-import {
-  hashPassword,
-  loadStore,
-  saveStore,
-  verifyPassword,
-  type StoredUser,
-} from './server/store.ts';
+import type { PersistedStore, StoredUser } from './server/seedData.ts';
+import { hashPassword, verifyPassword } from './server/store.ts';
 import type {
+  Announcement,
+  ClassSection,
   Institute,
   PendingSyncMutation,
   UserRole,
@@ -49,6 +58,12 @@ interface TokenPayload {
   isFirebaseBridge?: boolean;
   email?: string;
   displayName?: string;
+}
+
+interface SelectionTokenPayload {
+  kind: 'institute-select';
+  choices: Array<{ userId: string; instituteId: string }>;
+  exp: number;
 }
 
 interface AuthedRequest extends Request {
@@ -79,7 +94,66 @@ function verifyToken(token: string): TokenPayload | null {
   }
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+function signSelectionToken(choices: Array<{ userId: string; instituteId: string }>): string {
+  const payload: SelectionTokenPayload = {
+    kind: 'institute-select',
+    choices,
+    exp: Date.now() + 1000 * 60 * 5,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySelectionToken(token: string): SelectionTokenPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SelectionTokenPayload;
+    if (
+      !decoded ||
+      decoded.kind !== 'institute-select' ||
+      !Array.isArray(decoded.choices) ||
+      typeof decoded.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (Date.now() > decoded.exp) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+function mapMutationToShard(type: PendingSyncMutation['type']): R2ShardName {
+  switch (type) {
+    case 'UPSERT_ATTENDANCE':
+    case 'UPSERT_TEACHER_ATTENDANCE':
+      return 'attendance';
+    case 'UPSERT_GRADE':
+    case 'DELETE_GRADE':
+    case 'UPSERT_HOMEWORK':
+    case 'TOGGLE_HOMEWORK_SUBMISSION':
+      return 'grades';
+    case 'UPSERT_FEE':
+    case 'RECORD_FEE_PAYMENT':
+    case 'UPSERT_PAYROLL':
+      return 'finance';
+    case 'UPSERT_CALENDAR_EVENT':
+    case 'DELETE_CALENDAR_EVENT':
+    case 'CREATE_ANNOUNCEMENT':
+      return 'notices';
+    default:
+      return 'roster';
+  }
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) {
@@ -91,27 +165,30 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
     res.status(401).json({ error: 'Invalid or expired session token' });
     return;
   }
-  const store = loadStore();
-  const user = store.users.find((u) => u.id === payload.uid && u.instituteId === payload.instituteId);
-  if (user) {
-    req.authUser = user;
-    next();
-    return;
+  try {
+    const user = await findInstituteUserById(payload.instituteId, payload.uid);
+    if (user) {
+      req.authUser = user;
+      next();
+      return;
+    }
+    if (payload.isFirebaseBridge) {
+      req.authUser = {
+        id: payload.uid,
+        instituteId: payload.instituteId,
+        displayName: payload.displayName || 'Firebase User',
+        email: payload.email || '',
+        passwordHash: '',
+        role: payload.role,
+        linkedStudentIds: [],
+      };
+      next();
+      return;
+    }
+    res.status(401).json({ error: 'User session no longer valid' });
+  } catch {
+    res.status(500).json({ error: 'Unable to validate user session' });
   }
-  if (payload.isFirebaseBridge) {
-    req.authUser = {
-      id: payload.uid,
-      instituteId: payload.instituteId,
-      displayName: payload.displayName || 'Firebase User',
-      email: payload.email || '',
-      passwordHash: '',
-      role: payload.role,
-      linkedStudentIds: [],
-    };
-    next();
-    return;
-  }
-  res.status(401).json({ error: 'User session no longer valid' });
 }
 
 export function createApiApp() {
@@ -123,29 +200,33 @@ export function createApiApp() {
     limits: { fileSize: getR2Config().maxFileSizeBytes },
   });
 
-  app.get('/api/health', (_req, res) => {
-    const cfg = getR2Config();
+  app.get('/api/health', async (_req, res) => {
+    const status = await getCloudStorageStatus();
     res.json({
       ok: true,
-      r2Configured: cfg.isConfigured,
-      r2Mode: cfg.isConfigured ? 'r2-worker' : 'local-fallback',
+      r2Configured: status.r2Configured,
+      r2Mode: status.r2Configured ? 'r2-worker' : 'local-fallback',
+      persistenceMode: status.persistenceMode,
+      firestoreReachable: status.firestoreReachable,
+      iamGrantPending: status.iamGrantPending,
     });
   });
 
-  // Public institute directory (names & join codes only, zero PII)
-  app.get('/api/auth/institutes', (_req, res) => {
-    const store = loadStore();
-    const list = Object.values(store.institutes).map((b) => ({
-      id: b.institute.id,
-      name: b.institute.name,
-      instituteType: b.institute.instituteType || 'School',
-      code: b.institute.code,
-      tagline: b.institute.tagline,
-      academicYear: b.institute.academicYear,
-      logoUrl: b.institute.logoUrl,
-      studentCount: b.students.length,
-    }));
-    res.json({ institutes: list });
+  // Public institute directory (capped query, names & join codes only, zero PII)
+  app.get('/api/auth/institutes', async (_req, res) => {
+    const list = await listPublicInstitutes(25);
+    res.json({
+      institutes: list.map((b) => ({
+        id: b.institute.id,
+        name: b.institute.name,
+        instituteType: b.institute.instituteType || 'School',
+        code: b.institute.code,
+        tagline: b.institute.tagline,
+        academicYear: b.institute.academicYear,
+        logoUrl: b.institute.logoUrl,
+        studentCount: b.counts?.students ?? 0,
+      })),
+    });
   });
 
   async function verifyFirebaseIdToken(idToken: string): Promise<{
@@ -208,12 +289,18 @@ export function createApiApp() {
     if (typeof firebaseIdToken === 'string' && firebaseIdToken.trim()) {
       verifiedGoogle = await verifyFirebaseIdToken(firebaseIdToken.trim());
       if (!verifiedGoogle) {
-        res.status(401).json({ error: 'Invalid or expired Google sign-in token. Please sign in with Google again.' });
+        res.status(401).json({
+          error: 'Invalid or expired Google sign-in token. Please sign in with Google again.',
+        });
         return;
       }
     }
 
-    const resolvedEmail = verifiedGoogle ? verifiedGoogle.email : typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const resolvedEmail = verifiedGoogle
+      ? verifiedGoogle.email
+      : typeof email === 'string'
+      ? email.trim().toLowerCase()
+      : '';
     const resolvedPhone = typeof phone === 'string' ? phone.trim().slice(0, 40) : '';
 
     if (
@@ -227,23 +314,24 @@ export function createApiApp() {
       password.length < 6
     ) {
       res.status(400).json({
-        error: 'Provide institute name, admin name, phone number, valid email, and password (min 6 chars) for phone login.',
+        error:
+          'Provide institute name, admin name, phone number, valid email, and password (min 6 chars) for phone login.',
       });
       return;
     }
 
-    const store = loadStore();
-    const normEmail = resolvedEmail;
-    const code = (typeof instituteCode === 'string' && instituteCode.trim()
-      ? instituteCode.trim().toUpperCase()
-      : `${instituteName.trim().slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`
+    const code = (
+      typeof instituteCode === 'string' && instituteCode.trim()
+        ? instituteCode.trim().toUpperCase()
+        : `${instituteName.trim().slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`
     ).replace(/[^A-Z0-9-]/g, '');
 
-    if (Object.values(store.institutes).some((b) => b.institute.code === code)) {
+    if (await isInstituteCodeTaken(code)) {
       res.status(409).json({ error: `Institute code ${code} already exists.` });
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const instituteId = `inst-${Date.now()}`;
     const newInstitute: Institute = {
       id: instituteId,
@@ -255,14 +343,14 @@ export function createApiApp() {
       code,
       tagline: 'Academic Excellence & Community',
       address: 'Campus Main Building',
-      phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
-      email: normEmail,
+      phone: resolvedPhone,
+      email: resolvedEmail,
       academicYear:
         typeof academicYear === 'string' && academicYear.trim()
           ? academicYear.trim()
           : '2026–2027',
       logoUrl: '/src/assets/images/school_crest_emblem_1797767946279.jpg',
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
 
     const userId = `usr-${Date.now()}`;
@@ -274,7 +362,7 @@ export function createApiApp() {
         typeof adminTitle === 'string' && adminTitle.trim()
           ? adminTitle.trim().slice(0, 40)
           : 'Principal',
-      email: normEmail,
+      email: resolvedEmail,
       phone: resolvedPhone,
       passwordHash: hashPassword(password),
       role: 'admin',
@@ -282,49 +370,38 @@ export function createApiApp() {
       avatarUrl: verifiedGoogle?.photoUrl || undefined,
       firebaseUid: verifiedGoogle?.uid || undefined,
       mustChangePassword: false,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
 
-    store.institutes[instituteId] = {
-      institute: newInstitute,
-      classes: [
-        {
-          id: `cls-${Date.now()}`,
-          instituteId,
-          name: 'Grade 10 - Section A',
-          gradeLevel: 'Grade 10',
-          section: 'A',
-          classTeacherId: '',
-          room: 'Room 101',
-          subjects: ['Mathematics', 'Science', 'English', 'History'],
-          academicYear: newInstitute.academicYear,
-        },
-      ],
-      students: [],
-      attendance: [],
-      grades: [],
-      homework: [],
-      fees: [],
-      teachers: [],
-      payroll: [],
-      teacherAttendance: [],
-      calendarEvents: [],
-      announcements: [
-        {
-          id: `ann-${Date.now()}`,
-          instituteId,
-          title: `Welcome to ${newInstitute.name}`,
-          body: `Your ${newInstitute.instituteType || 'campus'} workspace is active. Manage classes, sections, teachers, students, and staff accounts from the Manage Campus panel.`,
-          priority: 'normal',
-          targetRole: 'all',
-          authorName: newUser.displayName,
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      processedMutationIds: [],
+    const starterClass: ClassSection = {
+      id: `cls-${Date.now()}`,
+      instituteId,
+      name: 'Grade 10 - Section A',
+      gradeLevel: 'Grade 10',
+      section: 'A',
+      classTeacherId: '',
+      room: 'Room 101',
+      subjects: ['Mathematics', 'Science', 'English', 'History'],
+      academicYear: newInstitute.academicYear,
     };
-    store.users.push(newUser);
-    saveStore(store);
+
+    const welcomeAnnouncement: Announcement = {
+      id: `ann-${Date.now()}`,
+      instituteId,
+      title: `Welcome to ${newInstitute.name}`,
+      body: `Your ${newInstitute.instituteType || 'campus'} workspace is active. Manage classes, sections, teachers, students, and staff accounts from the Manage Campus panel.`,
+      priority: 'normal',
+      targetRole: 'all',
+      authorName: newUser.displayName,
+      createdAt: nowIso,
+    };
+
+    await createInstituteSnapshot({
+      institute: newInstitute,
+      adminUser: newUser,
+      starterClass,
+      welcomeAnnouncement,
+    });
 
     const token = signToken({
       uid: newUser.id,
@@ -343,8 +420,8 @@ export function createApiApp() {
     });
   });
 
-  // Phone number OR email + password login (supports role scoping & temporary password enforcement)
-  app.post('/api/auth/login', (req, res) => {
+  // O(1) Phone OR email + password login (1 authIndex read + post-login multi-institute picker)
+  app.post('/api/auth/login', async (req, res) => {
     const { instituteId, identifier, email, password, role } = req.body || {};
     const rawIdentifier = String(identifier ?? email ?? '').trim();
     if (!rawIdentifier || typeof password !== 'string' || !password) {
@@ -352,8 +429,6 @@ export function createApiApp() {
       return;
     }
 
-    const store = loadStore();
-    const normEmail = rawIdentifier.toLowerCase();
     const scopeByInstitute =
       typeof instituteId === 'string' && instituteId.trim() && instituteId !== 'all';
     const scopeByRole =
@@ -361,16 +436,14 @@ export function createApiApp() {
         ? (role as UserRole)
         : null;
 
-    const candidates = store.users.filter((u) => {
+    const candidates = await lookupAuthAccountsByIdentifier(rawIdentifier);
+    const matchedUsers = candidates.filter((u) => {
       if (scopeByRole && u.role !== scopeByRole) return false;
       if (scopeByInstitute && u.instituteId !== instituteId) return false;
-      const emailMatches = Boolean(u.email && u.email.toLowerCase() === normEmail);
-      const phoneMatches = Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
-      return emailMatches || phoneMatches;
+      return verifyPassword(password, u.passwordHash);
     });
 
-    const matchedUser = candidates.find((u) => verifyPassword(password, u.passwordHash));
-    if (!matchedUser) {
+    if (matchedUsers.length === 0) {
       res.status(401).json({
         error: scopeByRole
           ? `Invalid credentials for the ${scopeByRole} portal. Verify your phone number, password, and selected role.`
@@ -379,9 +452,85 @@ export function createApiApp() {
       return;
     }
 
-    const bucket = store.institutes[matchedUser.instituteId];
-    if (!bucket) {
+    const uniqueChoices: Array<{ user: StoredUser; institute: Institute }> = [];
+    const seenInst = new Set<string>();
+    for (const u of matchedUsers) {
+      if (seenInst.has(u.instituteId)) continue;
+      const inst = await getInstituteMetaOnly(u.instituteId);
+      if (inst) {
+        seenInst.add(u.instituteId);
+        uniqueChoices.push({ user: u, institute: inst });
+      }
+    }
+
+    if (uniqueChoices.length === 0) {
       res.status(404).json({ error: 'Institute workspace not found.' });
+      return;
+    }
+
+    if (uniqueChoices.length > 1 && !scopeByInstitute) {
+      const selectionToken = signSelectionToken(
+        uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
+      );
+      res.json({
+        requiresInstituteSelection: true,
+        selectionToken,
+        institutes: uniqueChoices.map((c) => ({
+          instituteId: c.institute.id,
+          name: c.institute.name,
+          instituteType: c.institute.instituteType || 'School',
+          code: c.institute.code,
+          academicYear: c.institute.academicYear,
+          role: c.user.role,
+          displayName: c.user.displayName,
+        })),
+      });
+      return;
+    }
+
+    const chosen = uniqueChoices[0];
+    const token = signToken({
+      uid: chosen.user.id,
+      instituteId: chosen.user.instituteId,
+      role: chosen.user.role,
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+    });
+    res.json({
+      token,
+      user: toSessionUser(chosen.user),
+      institute: chosen.institute,
+    });
+  });
+
+  // Complete sign-in after selecting a campus for multi-institute accounts
+  app.post('/api/auth/select-institute', async (req, res) => {
+    const { selectionToken, instituteId } = req.body || {};
+    if (
+      typeof selectionToken !== 'string' ||
+      typeof instituteId !== 'string' ||
+      !instituteId.trim()
+    ) {
+      res.status(400).json({ error: 'Selection token and campus ID are required.' });
+      return;
+    }
+    const payload = verifySelectionToken(selectionToken.trim());
+    if (!payload) {
+      res.status(401).json({ error: 'Campus selection session expired. Please sign in again.' });
+      return;
+    }
+    const chosen = payload.choices.find((c) => c.instituteId === instituteId.trim());
+    if (!chosen) {
+      res.status(403).json({ error: 'Selected campus is not authorized for this account.' });
+      return;
+    }
+
+    const [matchedUser, institute] = await Promise.all([
+      findInstituteUserById(chosen.instituteId, chosen.userId),
+      getInstituteMetaOnly(chosen.instituteId),
+    ]);
+
+    if (!matchedUser || !institute) {
+      res.status(404).json({ error: 'Institute workspace or user account not found.' });
       return;
     }
 
@@ -394,12 +543,12 @@ export function createApiApp() {
     res.json({
       token,
       user: toSessionUser(matchedUser),
-      institute: bucket.institute,
+      institute,
     });
   });
 
   // Mandatory password update after temporary password login (or voluntary password change)
-  app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
     const sessionUser = req.authUser!;
     if (sessionUser.passwordHash === '') {
       res.status(400).json({ error: 'Password changes are managed by Firebase for this account.' });
@@ -412,9 +561,14 @@ export function createApiApp() {
       return;
     }
 
-    const trimmedNew = newPassword.trim();
-    const store = loadStore();
-    const user = store.users.find(
+    const snap = await loadInstituteSnapshot(sessionUser.instituteId);
+    if (!snap) {
+      res.status(404).json({ error: 'Account workspace not found.' });
+      return;
+    }
+
+    const prevUsers = structuredClone(snap.users);
+    const user = snap.users.find(
       (u) => u.id === sessionUser.id && u.instituteId === sessionUser.instituteId
     );
     if (!user) {
@@ -422,6 +576,7 @@ export function createApiApp() {
       return;
     }
 
+    const trimmedNew = newPassword.trim();
     if (!user.mustChangePassword) {
       if (typeof currentPassword !== 'string' || !verifyPassword(currentPassword, user.passwordHash)) {
         res.status(401).json({ error: 'Current password is incorrect.' });
@@ -443,7 +598,19 @@ export function createApiApp() {
 
     user.passwordHash = hashPassword(trimmedNew);
     user.mustChangePassword = false;
-    saveStore(store);
+
+    await saveInstituteSnapshot({
+      instituteId: sessionUser.instituteId,
+      nextBucket: snap.bucket,
+      prevUsers,
+      nextUsers: snap.users,
+      changedShards: ['accounts'],
+      auditEvent: {
+        action: 'PASSWORD_CHANGED',
+        actorId: user.id,
+        summary: `Password updated for ${user.displayName} (${user.role})`,
+      },
+    });
 
     res.json({ user: toSessionUser(user) });
   });
@@ -466,48 +633,85 @@ export function createApiApp() {
       return;
     }
 
-    const store = loadStore();
     const scopeByInstitute =
       typeof instituteId === 'string' && instituteId.trim() && instituteId !== 'all';
 
-    const matchedAdmin = store.users.find((u) => {
-      if (u.role !== 'admin') return false;
-      if (scopeByInstitute && u.instituteId !== instituteId) return false;
-      return u.firebaseUid === fb.uid || (u.email && u.email.toLowerCase() === fb.email);
-    });
+    const matchedAdmins = (await lookupAdminAccountsByGoogle(fb.uid, fb.email)).filter(
+      (u) => !scopeByInstitute || u.instituteId === instituteId
+    );
 
-    if (matchedAdmin) {
-      let dirty = false;
-      if (!matchedAdmin.firebaseUid) {
-        matchedAdmin.firebaseUid = fb.uid;
-        dirty = true;
-      }
-      if (!matchedAdmin.avatarUrl && fb.photoUrl) {
-        matchedAdmin.avatarUrl = fb.photoUrl;
-        dirty = true;
-      }
-      if (dirty) saveStore(store);
+    if (matchedAdmins.length > 0) {
+      const uniqueChoices: Array<{ user: StoredUser; institute: Institute }> = [];
+      const seenInst = new Set<string>();
 
-      const bucket = store.institutes[matchedAdmin.instituteId];
-      if (!bucket) {
-        res.status(404).json({ error: 'Institute workspace not found.' });
+      for (const candidate of matchedAdmins) {
+        if (seenInst.has(candidate.instituteId)) continue;
+        const inst = await getInstituteMetaOnly(candidate.instituteId);
+        if (!inst) continue;
+
+        seenInst.add(candidate.instituteId);
+        // Link firebaseUid / avatarUrl if first Google login for this admin
+        if (!candidate.firebaseUid || (!candidate.avatarUrl && fb.photoUrl)) {
+          const snap = await loadInstituteSnapshot(candidate.instituteId);
+          if (snap) {
+            const prevUsers = structuredClone(snap.users);
+            const target = snap.users.find((u) => u.id === candidate.id);
+            if (target) {
+              target.firebaseUid = target.firebaseUid || fb.uid;
+              if (!target.avatarUrl && fb.photoUrl) target.avatarUrl = fb.photoUrl;
+              await saveInstituteSnapshot({
+                instituteId: candidate.instituteId,
+                nextBucket: snap.bucket,
+                prevUsers,
+                nextUsers: snap.users,
+                changedShards: ['accounts'],
+              });
+              uniqueChoices.push({ user: target, institute: inst });
+              continue;
+            }
+          }
+        }
+        uniqueChoices.push({ user: candidate, institute: inst });
+      }
+
+      if (uniqueChoices.length > 1 && !scopeByInstitute) {
+        const selectionToken = signSelectionToken(
+          uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
+        );
+        res.json({
+          matched: true,
+          requiresInstituteSelection: true,
+          selectionToken,
+          institutes: uniqueChoices.map((c) => ({
+            instituteId: c.institute.id,
+            name: c.institute.name,
+            instituteType: c.institute.instituteType || 'School',
+            code: c.institute.code,
+            academicYear: c.institute.academicYear,
+            role: c.user.role,
+            displayName: c.user.displayName,
+          })),
+        });
         return;
       }
 
-      const token = signToken({
-        uid: matchedAdmin.id,
-        instituteId: matchedAdmin.instituteId,
-        role: matchedAdmin.role,
-        exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
-      });
+      if (uniqueChoices.length >= 1) {
+        const chosen = uniqueChoices[0];
+        const token = signToken({
+          uid: chosen.user.id,
+          instituteId: chosen.user.instituteId,
+          role: chosen.user.role,
+          exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+        });
 
-      res.json({
-        matched: true,
-        token,
-        user: toSessionUser(matchedAdmin),
-        institute: bucket.institute,
-      });
-      return;
+        res.json({
+          matched: true,
+          token,
+          user: toSessionUser(chosen.user),
+          institute: chosen.institute,
+        });
+        return;
+      }
     }
 
     res.json({
@@ -550,61 +754,89 @@ export function createApiApp() {
     res.json({ token });
   });
 
-  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const store = loadStore();
-    const bucket = store.institutes[user.instituteId];
-    res.json({ user: toSessionUser(user), institute: bucket?.institute });
+    const institute = await getInstituteMetaOnly(user.instituteId);
+    res.json({ user: toSessionUser(user), institute: institute || undefined });
   });
 
   // Role-scoped multi-institute workspace data bundle
-  app.get('/api/institute/bundle', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/institute/bundle', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const store = loadStore();
-    const bucket = store.institutes[user.instituteId];
-    if (!bucket) {
+    const snap = await loadInstituteSnapshot(user.instituteId);
+    if (!snap) {
       res.status(404).json({ error: 'Institute workspace not found' });
       return;
     }
-    res.json(buildRoleScopedBundle(bucket, user, getR2Config().isConfigured, store));
+    const scopedStore: PersistedStore = {
+      schemaVersion: 3,
+      institutes: { [user.instituteId]: snap.bucket },
+      users: snap.users,
+    };
+    res.json(buildRoleScopedBundle(snap.bucket, user, getR2Config().isConfigured, scopedStore));
   });
 
-  // Offline-first mutation sync batch endpoint
-  app.post('/api/institute/sync', requireAuth, (req: AuthedRequest, res) => {
+  // Offline-first mutation sync batch endpoint (updates ONLY changed R2/Firestore shards)
+  app.post('/api/institute/sync', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const { mutations } = (req.body || {}) as { mutations?: PendingSyncMutation[] };
     if (!Array.isArray(mutations)) {
       res.status(400).json({ error: 'mutations array required' });
       return;
     }
-    const store = loadStore();
-    const bucket = store.institutes[user.instituteId];
-    if (!bucket) {
+
+    const snap = await loadInstituteSnapshot(user.instituteId);
+    if (!snap) {
       res.status(404).json({ error: 'Institute workspace not found' });
       return;
     }
 
+    const nextBucket = structuredClone(snap.bucket);
+    const prevUsers = structuredClone(snap.users);
+    const nextUsers = structuredClone(snap.users);
+    const scopedStore: PersistedStore = {
+      schemaVersion: 3,
+      institutes: { [user.instituteId]: nextBucket },
+      users: nextUsers,
+    };
+
     const ackedIds: string[] = [];
+    const touchedShards = new Set<R2ShardName>();
+
     try {
       for (const m of mutations.slice(0, 100)) {
         if (!m || typeof m.mutationId !== 'string') continue;
-        if (bucket.processedMutationIds.includes(m.mutationId)) {
+        if (nextBucket.processedMutationIds.includes(m.mutationId)) {
           ackedIds.push(m.mutationId);
           continue;
         }
-        applyInstituteMutation(bucket, user, m);
-        bucket.processedMutationIds.push(m.mutationId);
-        if (bucket.processedMutationIds.length > 500) {
-          bucket.processedMutationIds = bucket.processedMutationIds.slice(-300);
+        applyInstituteMutation(nextBucket, user, m);
+        touchedShards.add(mapMutationToShard(m.type));
+        nextBucket.processedMutationIds.push(m.mutationId);
+        if (nextBucket.processedMutationIds.length > 500) {
+          nextBucket.processedMutationIds = nextBucket.processedMutationIds.slice(-300);
         }
         ackedIds.push(m.mutationId);
       }
-      // Keep Student, Parent, and Teacher login accounts synced with directory & payroll
-      syncInstituteAccounts(store, bucket, hashPassword);
-      saveStore(store);
+
+      syncInstituteAccounts(scopedStore, nextBucket, hashPassword);
+
+      await saveInstituteSnapshot({
+        instituteId: user.instituteId,
+        nextBucket,
+        prevUsers,
+        nextUsers: scopedStore.users,
+        changedShards: Array.from(touchedShards),
+      });
+
       res.json({
         ackedIds,
-        bundle: buildRoleScopedBundle(bucket, user, getR2Config().isConfigured, store),
+        bundle: buildRoleScopedBundle(
+          nextBucket,
+          user,
+          getR2Config().isConfigured,
+          scopedStore
+        ),
       });
     } catch (err) {
       res.status(403).json({
@@ -614,7 +846,7 @@ export function createApiApp() {
   });
 
   // Admin: Add or update an Administrator / Principal account
-  app.post('/api/admin/admins', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/admin/admins', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
@@ -632,15 +864,17 @@ export function createApiApp() {
       return;
     }
 
-    const store = loadStore();
-    const bucket = store.institutes[actor.instituteId];
-    if (!bucket) {
+    const snap = await loadInstituteSnapshot(actor.instituteId);
+    if (!snap) {
       res.status(404).json({ error: 'Institute workspace not found.' });
       return;
     }
 
+    const prevUsers = structuredClone(snap.users);
+    const nextUsers = structuredClone(snap.users);
+
     if (typeof id === 'string' && id.trim()) {
-      const existing = store.users.find(
+      const existing = nextUsers.find(
         (u) => u.id === id && u.instituteId === actor.instituteId && u.role === 'admin'
       );
       if (!existing) {
@@ -656,32 +890,50 @@ export function createApiApp() {
         existing.passwordHash = hashPassword(password.trim());
         existing.mustChangePassword = existing.id !== actor.id;
       }
-      saveStore(store);
+
+      await saveInstituteSnapshot({
+        instituteId: actor.instituteId,
+        nextBucket: snap.bucket,
+        prevUsers,
+        nextUsers,
+        changedShards: ['accounts'],
+      });
+
+      const scopedStore: PersistedStore = {
+        schemaVersion: 3,
+        institutes: { [actor.instituteId]: snap.bucket },
+        users: nextUsers,
+      };
       res.json({
-        bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+        bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
       });
       return;
     }
 
     if (typeof password !== 'string' || password.trim().length < 6) {
-      res.status(400).json({ error: 'Initial password (min 6 characters) is required for a new admin.' });
+      res.status(400).json({
+        error: 'Initial password (min 6 characters) is required for a new admin.',
+      });
       return;
     }
 
-    const duplicate = store.users.find(
+    const duplicate = nextUsers.find(
       (u) =>
         u.instituteId === actor.instituteId &&
         ((normEmail && u.email === normEmail) || (normPhone && phonesMatch(u.phone, normPhone)))
     );
     if (duplicate) {
-      res.status(409).json({ error: 'An account with this email or phone already exists in this institute.' });
+      res.status(409).json({
+        error: 'An account with this email or phone already exists in this institute.',
+      });
       return;
     }
 
-    store.users.push({
+    const newAdminName = displayName.trim().slice(0, 80);
+    nextUsers.push({
       id: `usr-adm-${Date.now()}`,
       instituteId: actor.instituteId,
-      displayName: displayName.trim().slice(0, 80),
+      displayName: newAdminName,
       title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : 'Administrator',
       email: normEmail,
       phone: normPhone,
@@ -691,14 +943,32 @@ export function createApiApp() {
       mustChangePassword: true,
       createdAt: new Date().toISOString(),
     });
-    saveStore(store);
+
+    await saveInstituteSnapshot({
+      instituteId: actor.instituteId,
+      nextBucket: snap.bucket,
+      prevUsers,
+      nextUsers,
+      changedShards: ['accounts'],
+      auditEvent: {
+        action: 'ADMIN_ADDED',
+        actorId: actor.id,
+        summary: `Added administrator ${newAdminName}`,
+      },
+    });
+
+    const scopedStore: PersistedStore = {
+      schemaVersion: 3,
+      institutes: { [actor.instituteId]: snap.bucket },
+      users: nextUsers,
+    };
     res.json({
-      bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+      bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
     });
   });
 
   // Admin: Remove another Administrator account
-  app.delete('/api/admin/admins/:adminId', requireAuth, (req: AuthedRequest, res) => {
+  app.delete('/api/admin/admins/:adminId', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
@@ -709,30 +979,51 @@ export function createApiApp() {
       res.status(400).json({ error: 'You cannot remove your own currently signed-in admin account.' });
       return;
     }
-    const store = loadStore();
-    const bucket = store.institutes[actor.instituteId];
-    if (!bucket) {
+
+    const snap = await loadInstituteSnapshot(actor.instituteId);
+    if (!snap) {
       res.status(404).json({ error: 'Institute workspace not found.' });
       return;
     }
-    const instituteAdmins = store.users.filter(
+
+    const prevUsers = structuredClone(snap.users);
+    const instituteAdmins = prevUsers.filter(
       (u) => u.instituteId === actor.instituteId && u.role === 'admin'
     );
     if (instituteAdmins.length <= 1) {
       res.status(400).json({ error: 'Institute must retain at least one administrator account.' });
       return;
     }
-    store.users = store.users.filter(
+
+    const nextUsers = prevUsers.filter(
       (u) => !(u.id === adminId && u.instituteId === actor.instituteId && u.role === 'admin')
     );
-    saveStore(store);
+
+    await saveInstituteSnapshot({
+      instituteId: actor.instituteId,
+      nextBucket: snap.bucket,
+      prevUsers,
+      nextUsers,
+      changedShards: ['accounts'],
+      auditEvent: {
+        action: 'ADMIN_REMOVED',
+        actorId: actor.id,
+        summary: `Removed administrator ${adminId}`,
+      },
+    });
+
+    const scopedStore: PersistedStore = {
+      schemaVersion: 3,
+      institutes: { [actor.instituteId]: snap.bucket },
+      users: nextUsers,
+    };
     res.json({
-      bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+      bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
     });
   });
 
   // Admin: Reset a student, parent, or teacher password back to their temporary formula password
-  app.post('/api/admin/reset-temp-password', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/admin/reset-temp-password', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
@@ -743,15 +1034,24 @@ export function createApiApp() {
       res.status(400).json({ error: 'Valid targetRole and targetId are required.' });
       return;
     }
-    const store = loadStore();
-    const bucket = store.institutes[actor.instituteId];
-    if (!bucket) {
+
+    const snap = await loadInstituteSnapshot(actor.instituteId);
+    if (!snap) {
       res.status(404).json({ error: 'Institute workspace not found.' });
       return;
     }
+
+    const prevUsers = structuredClone(snap.users);
+    const nextUsers = structuredClone(snap.users);
+    const scopedStore: PersistedStore = {
+      schemaVersion: 3,
+      institutes: { [actor.instituteId]: snap.bucket },
+      users: nextUsers,
+    };
+
     const result = resetAccountToTempPassword(
-      store,
-      bucket,
+      scopedStore,
+      snap.bucket,
       targetRole as 'student' | 'parent' | 'teacher',
       targetId,
       hashPassword
@@ -760,22 +1060,38 @@ export function createApiApp() {
       res.status(404).json({ error: 'Target account not found.' });
       return;
     }
-    saveStore(store);
+
+    await saveInstituteSnapshot({
+      instituteId: actor.instituteId,
+      nextBucket: snap.bucket,
+      prevUsers,
+      nextUsers: scopedStore.users,
+      changedShards: ['accounts'],
+      auditEvent: {
+        action: 'PASSWORD_RESET',
+        actorId: actor.id,
+        summary: `Reset temporary password for ${targetRole} ${targetId}`,
+      },
+    });
+
     res.json({
       tempPassword: result.tempPassword,
       phone: result.user.phone || '',
-      bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+      bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
     });
   });
 
   // Cloudflare R2 Storage Proxy Endpoints (configured in /R2)
-  app.get('/api/storage/status', requireAuth, (_req, res) => {
+  app.get('/api/storage/status', requireAuth, async (_req, res) => {
     const cfg = getR2Config();
+    const status = await getCloudStorageStatus();
     res.json({
       r2Configured: cfg.isConfigured,
       bucket: cfg.isConfigured ? 'Cloudflare Worker R2 Gateway' : null,
       endpoint: cfg.isConfigured ? cfg.r2Url : null,
       fallbackMode: cfg.isConfigured ? 'cloudflare_r2_worker' : 'local_disk_fallback',
+      persistenceMode: status.persistenceMode,
+      firestoreReachable: status.firestoreReachable,
     });
   });
 
@@ -844,7 +1160,6 @@ export function createApiApp() {
 async function startServer() {
   const app = createApiApp();
 
-  // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -869,4 +1184,3 @@ async function startServer() {
 if (!process.env.VERCEL) {
   void startServer();
 }
-
