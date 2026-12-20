@@ -214,7 +214,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    if (authMode === 'firebase') {
+    if (authMode === 'firebase' || auth.currentUser) {
       void signOut(auth).catch(() => {});
     }
     setAuthMode('server');

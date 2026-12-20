@@ -1,30 +1,6 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import fs from 'fs';
 import path from 'path';
-import { Readable } from 'stream';
 import { ALLOWED_R2_CATEGORIES, getR2Config, type R2Category } from './r2Config.ts';
-
-let cachedClient: S3Client | null = null;
-let cachedEndpoint = '';
-
-function getS3Client(): S3Client | null {
-  const cfg = getR2Config();
-  if (!cfg.hasDirectS3) {
-    return null;
-  }
-  if (!cachedClient || cachedEndpoint !== cfg.endpoint) {
-    cachedEndpoint = cfg.endpoint;
-    cachedClient = new S3Client({
-      region: 'auto',
-      endpoint: cfg.endpoint,
-      credentials: {
-        accessKeyId: cfg.accessKeyId,
-        secretAccessKey: cfg.secretAccessKey,
-      },
-    });
-  }
-  return cachedClient;
-}
 
 export function sanitizeSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
@@ -69,7 +45,7 @@ export async function uploadInstituteObject(params: {
   originalName: string;
   mimeType: string;
   buffer: Buffer;
-}): Promise<{ key: string; storageBackend: 'r2-worker' | 'r2' | 'local'; size: number }> {
+}): Promise<{ key: string; storageBackend: 'r2-worker' | 'local'; size: number }> {
   const cfg = getR2Config();
 
   if (!cfg.allowedMimeTypes.includes(params.mimeType)) {
@@ -79,53 +55,30 @@ export async function uploadInstituteObject(params: {
     throw new Error('File must be between 1 byte and 5 MB.');
   }
 
-  // Priority 1: Cloudflare Worker R2 Gateway (enforces R2 worker rules at edge)
-  if (cfg.hasWorkerGateway) {
+  // Connect to Cloudflare R2 Worker via R2_URL + R2_SYNC_TOKEN
+  if (cfg.isConfigured) {
     const safeName = sanitizeSegment(path.basename(params.originalName || 'file'));
-    const headers: Record<string, string> = {
-      'Content-Type': params.mimeType,
-      'X-Institute-Id': params.instituteId,
-      'X-User-Role': params.userRole || 'admin',
-      'X-Category': params.category,
-      'X-File-Name': safeName,
-    };
-    if (cfg.workerSecret) {
-      headers['X-Worker-Secret'] = cfg.workerSecret;
-    }
-
-    const res = await fetch(`${cfg.workerUrl}/upload`, {
+    const res = await fetch(`${cfg.r2Url}/upload`, {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': params.mimeType,
+        'X-R2-Sync-Token': cfg.r2SyncToken,
+        'X-Institute-Id': params.instituteId,
+        'X-User-Role': params.userRole || 'admin',
+        'X-Category': params.category,
+        'X-File-Name': safeName,
+      },
       body: new Uint8Array(params.buffer),
     });
     const data = (await res.json().catch(() => ({}))) as { key?: string; error?: string };
     if (!res.ok || !data.key) {
-      throw new Error(data.error || `R2 Worker upload failed (${res.status})`);
+      throw new Error(data.error || `R2 upload failed (${res.status})`);
     }
     return { key: data.key, storageBackend: 'r2-worker', size: params.buffer.length };
   }
 
+  // Local disk fallback when R2_URL / R2_SYNC_TOKEN are not configured
   const key = buildTenantObjectKey(params.instituteId, params.category, params.originalName);
-  const client = getS3Client();
-
-  // Priority 2: Direct R2 S3 API
-  if (client && cfg.hasDirectS3) {
-    await client.send(
-      new PutObjectCommand({
-        Bucket: cfg.bucketName,
-        Key: key,
-        Body: params.buffer,
-        ContentType: params.mimeType,
-        Metadata: {
-          instituteId: sanitizeSegment(params.instituteId),
-          category: params.category,
-        },
-      })
-    );
-    return { key, storageBackend: 'r2', size: params.buffer.length };
-  }
-
-  // Priority 3: Local disk fallback when R2 is not configured yet
   const localPath = resolveSafeLocalPath(cfg.localFallbackDir, key);
   fs.mkdirSync(path.dirname(localPath), { recursive: true });
   fs.writeFileSync(localPath, params.buffer);
@@ -147,18 +100,17 @@ export async function fetchInstituteObject(params: {
 
   const cfg = getR2Config();
 
-  // Priority 1: Cloudflare Worker R2 Gateway
-  if (cfg.hasWorkerGateway) {
-    const headers: Record<string, string> = {
-      'X-Institute-Id': params.instituteId,
-      'X-User-Role': params.userRole || 'student',
-    };
-    if (cfg.workerSecret) {
-      headers['X-Worker-Secret'] = cfg.workerSecret;
-    }
+  if (cfg.isConfigured) {
     const res = await fetch(
-      `${cfg.workerUrl}/file?key=${encodeURIComponent(params.key)}`,
-      { method: 'GET', headers }
+      `${cfg.r2Url}/file?key=${encodeURIComponent(params.key)}`,
+      {
+        method: 'GET',
+        headers: {
+          'X-R2-Sync-Token': cfg.r2SyncToken,
+          'X-Institute-Id': params.instituteId,
+          'X-User-Role': params.userRole || 'student',
+        },
+      }
     );
     if (res.ok) {
       const arrayBuf = await res.arrayBuffer();
@@ -166,31 +118,6 @@ export async function fetchInstituteObject(params: {
         buffer: Buffer.from(arrayBuf),
         mimeType: res.headers.get('Content-Type') || 'application/octet-stream',
       };
-    }
-  }
-
-  // Priority 2: Direct R2 S3 API
-  const client = getS3Client();
-  if (client && cfg.hasDirectS3) {
-    try {
-      const response = await client.send(
-        new GetObjectCommand({
-          Bucket: cfg.bucketName,
-          Key: params.key,
-        })
-      );
-      if (!response.Body) return null;
-      const chunks: Buffer[] = [];
-      const stream = response.Body as Readable;
-      for await (const chunk of stream) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      }
-      return {
-        buffer: Buffer.concat(chunks),
-        mimeType: response.ContentType || 'application/octet-stream',
-      };
-    } catch {
-      // Fall through to local check
     }
   }
 

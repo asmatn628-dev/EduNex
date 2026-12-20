@@ -4,7 +4,6 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import {
   fetchInstituteObject,
   isValidCategory,
@@ -129,11 +128,7 @@ export function createApiApp() {
     res.json({
       ok: true,
       r2Configured: cfg.isConfigured,
-      r2Mode: cfg.hasWorkerGateway
-        ? 'r2-worker'
-        : cfg.hasDirectS3
-        ? 'r2-s3'
-        : 'local-fallback',
+      r2Mode: cfg.isConfigured ? 'r2-worker' : 'local-fallback',
     });
   });
 
@@ -153,8 +148,49 @@ export function createApiApp() {
     res.json({ institutes: list });
   });
 
+  async function verifyFirebaseIdToken(idToken: string): Promise<{
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+    displayName: string;
+    photoUrl: string;
+  } | null> {
+    const apiKey = process.env.FIREBASE_WEB_API_KEY || 'AIzaSyCUPmDnwXcSDDeMcYNmOC_KdSWAmp4Mpos';
+    try {
+      const verifyRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (!verifyRes.ok) return null;
+      const verifyData = (await verifyRes.json()) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          emailVerified?: boolean;
+          displayName?: string;
+          photoUrl?: string;
+        }>;
+      };
+      const fbUser = verifyData.users?.[0];
+      if (!fbUser?.localId || !fbUser.email) return null;
+      return {
+        uid: fbUser.localId,
+        email: fbUser.email.trim().toLowerCase(),
+        emailVerified: Boolean(fbUser.emailVerified),
+        displayName: (fbUser.displayName || '').trim(),
+        photoUrl: (fbUser.photoUrl || '').trim(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   // Register a brand-new school / academy / institute + founding Principal / Admin
-  app.post('/api/auth/register-institute', (req, res) => {
+  app.post('/api/auth/register-institute', async (req, res) => {
     const {
       instituteName,
       instituteType,
@@ -165,26 +201,39 @@ export function createApiApp() {
       email,
       phone,
       password,
+      firebaseIdToken,
     } = req.body || {};
+
+    let verifiedGoogle: Awaited<ReturnType<typeof verifyFirebaseIdToken>> = null;
+    if (typeof firebaseIdToken === 'string' && firebaseIdToken.trim()) {
+      verifiedGoogle = await verifyFirebaseIdToken(firebaseIdToken.trim());
+      if (!verifiedGoogle) {
+        res.status(401).json({ error: 'Invalid or expired Google sign-in token. Please sign in with Google again.' });
+        return;
+      }
+    }
+
+    const resolvedEmail = verifiedGoogle ? verifiedGoogle.email : typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const resolvedPhone = typeof phone === 'string' ? phone.trim().slice(0, 40) : '';
 
     if (
       typeof instituteName !== 'string' ||
       instituteName.trim().length < 2 ||
       typeof adminName !== 'string' ||
       adminName.trim().length < 2 ||
-      typeof email !== 'string' ||
-      !email.includes('@') ||
+      !resolvedEmail.includes('@') ||
+      !resolvedPhone ||
       typeof password !== 'string' ||
       password.length < 6
     ) {
       res.status(400).json({
-        error: 'Provide institute name, admin name, valid email, and password (min 6 chars).',
+        error: 'Provide institute name, admin name, phone number, valid email, and password (min 6 chars) for phone login.',
       });
       return;
     }
 
     const store = loadStore();
-    const normEmail = email.trim().toLowerCase();
+    const normEmail = resolvedEmail;
     const code = (typeof instituteCode === 'string' && instituteCode.trim()
       ? instituteCode.trim().toUpperCase()
       : `${instituteName.trim().slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`
@@ -226,10 +275,12 @@ export function createApiApp() {
           ? adminTitle.trim().slice(0, 40)
           : 'Principal',
       email: normEmail,
-      phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
+      phone: resolvedPhone,
       passwordHash: hashPassword(password),
       role: 'admin',
       linkedStudentIds: [],
+      avatarUrl: verifiedGoogle?.photoUrl || undefined,
+      firebaseUid: verifiedGoogle?.uid || undefined,
       mustChangePassword: false,
       createdAt: new Date().toISOString(),
     };
@@ -292,9 +343,9 @@ export function createApiApp() {
     });
   });
 
-  // Phone number OR email + password login (supports temporary password enforcement)
+  // Phone number OR email + password login (supports role scoping & temporary password enforcement)
   app.post('/api/auth/login', (req, res) => {
-    const { instituteId, identifier, email, password } = req.body || {};
+    const { instituteId, identifier, email, password, role } = req.body || {};
     const rawIdentifier = String(identifier ?? email ?? '').trim();
     if (!rawIdentifier || typeof password !== 'string' || !password) {
       res.status(400).json({ error: 'Phone number (or admin email) and password are required.' });
@@ -305,8 +356,13 @@ export function createApiApp() {
     const normEmail = rawIdentifier.toLowerCase();
     const scopeByInstitute =
       typeof instituteId === 'string' && instituteId.trim() && instituteId !== 'all';
+    const scopeByRole =
+      typeof role === 'string' && ['admin', 'teacher', 'parent', 'student'].includes(role)
+        ? (role as UserRole)
+        : null;
 
     const candidates = store.users.filter((u) => {
+      if (scopeByRole && u.role !== scopeByRole) return false;
       if (scopeByInstitute && u.instituteId !== instituteId) return false;
       const emailMatches = Boolean(u.email && u.email.toLowerCase() === normEmail);
       const phoneMatches = Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
@@ -316,7 +372,9 @@ export function createApiApp() {
     const matchedUser = candidates.find((u) => verifyPassword(password, u.passwordHash));
     if (!matchedUser) {
       res.status(401).json({
-        error: 'Invalid phone number/email or password. Check your temporary password format if signing in for the first time.',
+        error: scopeByRole
+          ? `Invalid credentials for the ${scopeByRole} portal. Verify your phone number, password, and selected role.`
+          : 'Invalid phone number/email or password. Check your temporary password format if signing in for the first time.',
       });
       return;
     }
@@ -390,6 +448,80 @@ export function createApiApp() {
     res.json({ user: toSessionUser(user) });
   });
 
+  // Firebase Google Sign-In for Principals & Administrators
+  app.post('/api/auth/firebase-google', async (req, res) => {
+    const { idToken, instituteId } = req.body || {};
+    if (typeof idToken !== 'string' || !idToken.trim()) {
+      res.status(400).json({ error: 'Firebase idToken is required.' });
+      return;
+    }
+
+    const fb = await verifyFirebaseIdToken(idToken.trim());
+    if (!fb) {
+      res.status(401).json({ error: 'Google verification failed or expired. Please try again.' });
+      return;
+    }
+    if (!fb.emailVerified) {
+      res.status(403).json({ error: 'Your Google account email must be verified.' });
+      return;
+    }
+
+    const store = loadStore();
+    const scopeByInstitute =
+      typeof instituteId === 'string' && instituteId.trim() && instituteId !== 'all';
+
+    const matchedAdmin = store.users.find((u) => {
+      if (u.role !== 'admin') return false;
+      if (scopeByInstitute && u.instituteId !== instituteId) return false;
+      return u.firebaseUid === fb.uid || (u.email && u.email.toLowerCase() === fb.email);
+    });
+
+    if (matchedAdmin) {
+      let dirty = false;
+      if (!matchedAdmin.firebaseUid) {
+        matchedAdmin.firebaseUid = fb.uid;
+        dirty = true;
+      }
+      if (!matchedAdmin.avatarUrl && fb.photoUrl) {
+        matchedAdmin.avatarUrl = fb.photoUrl;
+        dirty = true;
+      }
+      if (dirty) saveStore(store);
+
+      const bucket = store.institutes[matchedAdmin.instituteId];
+      if (!bucket) {
+        res.status(404).json({ error: 'Institute workspace not found.' });
+        return;
+      }
+
+      const token = signToken({
+        uid: matchedAdmin.id,
+        instituteId: matchedAdmin.instituteId,
+        role: matchedAdmin.role,
+        exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      });
+
+      res.json({
+        matched: true,
+        token,
+        user: toSessionUser(matchedAdmin),
+        institute: bucket.institute,
+      });
+      return;
+    }
+
+    res.json({
+      matched: false,
+      needsInstituteSetup: true,
+      googleProfile: {
+        uid: fb.uid,
+        email: fb.email,
+        displayName: fb.displayName || fb.email.split('@')[0],
+        photoUrl: fb.photoUrl,
+      },
+    });
+  });
+
   // Firebase ID token -> server storage bridge token (for R2 uploads/downloads)
   app.post('/api/auth/firebase-bridge', async (req, res) => {
     const { idToken, instituteId, role } = req.body || {};
@@ -401,41 +533,21 @@ export function createApiApp() {
       res.status(400).json({ error: 'idToken, instituteId, and valid role are required.' });
       return;
     }
-    try {
-      const apiKey = process.env.FIREBASE_WEB_API_KEY || 'AIzaSyCUPmDnwXcSDDeMcYNmOC_KdSWAmp4Mpos';
-      const verifyRes = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        }
-      );
-      if (!verifyRes.ok) {
-        res.status(401).json({ error: 'Invalid Firebase ID token' });
-        return;
-      }
-      const verifyData = (await verifyRes.json()) as {
-        users?: Array<{ localId?: string; email?: string; displayName?: string }>;
-      };
-      const fbUser = verifyData.users?.[0];
-      if (!fbUser?.localId) {
-        res.status(401).json({ error: 'Firebase user verification failed' });
-        return;
-      }
-      const token = signToken({
-        uid: fbUser.localId,
-        instituteId,
-        role: role as UserRole,
-        exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
-        isFirebaseBridge: true,
-        email: fbUser.email || '',
-        displayName: fbUser.displayName || fbUser.email || 'Campus User',
-      });
-      res.json({ token });
-    } catch {
-      res.status(500).json({ error: 'Unable to verify Firebase token' });
+    const fbUser = await verifyFirebaseIdToken(idToken);
+    if (!fbUser) {
+      res.status(401).json({ error: 'Invalid Firebase ID token' });
+      return;
     }
+    const token = signToken({
+      uid: fbUser.uid,
+      instituteId,
+      role: role as UserRole,
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      isFirebaseBridge: true,
+      email: fbUser.email || '',
+      displayName: fbUser.displayName || fbUser.email || 'Campus User',
+    });
+    res.json({ token });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
@@ -542,7 +654,7 @@ export function createApiApp() {
       if (normPhone !== undefined) existing.phone = normPhone;
       if (typeof password === 'string' && password.trim().length >= 6) {
         existing.passwordHash = hashPassword(password.trim());
-        existing.mustChangePassword = true;
+        existing.mustChangePassword = existing.id !== actor.id;
       }
       saveStore(store);
       res.json({
@@ -661,21 +773,9 @@ export function createApiApp() {
     const cfg = getR2Config();
     res.json({
       r2Configured: cfg.isConfigured,
-      bucket: cfg.hasWorkerGateway
-        ? 'Cloudflare Worker R2 Gateway'
-        : cfg.hasDirectS3
-        ? cfg.bucketName
-        : null,
-      endpoint: cfg.hasWorkerGateway
-        ? cfg.workerUrl
-        : cfg.hasDirectS3
-        ? cfg.endpoint
-        : null,
-      fallbackMode: cfg.hasWorkerGateway
-        ? 'cloudflare_r2_worker'
-        : cfg.hasDirectS3
-        ? 'cloudflare_r2'
-        : 'local_disk_fallback',
+      bucket: cfg.isConfigured ? 'Cloudflare Worker R2 Gateway' : null,
+      endpoint: cfg.isConfigured ? cfg.r2Url : null,
+      fallbackMode: cfg.isConfigured ? 'cloudflare_r2_worker' : 'local_disk_fallback',
     });
   });
 
@@ -746,6 +846,7 @@ async function startServer() {
 
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

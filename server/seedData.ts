@@ -27,6 +27,7 @@ export interface StoredUser {
   teacherId?: string;
   studentId?: string;
   avatarUrl?: string;
+  firebaseUid?: string;
   mustChangePassword?: boolean;
   createdAt?: string;
 }

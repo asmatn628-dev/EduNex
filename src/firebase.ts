@@ -11,21 +11,26 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 
-export const FIREBASE_DATABASE_ID = 'edunex';
+import firebaseAppletConfig from '../firebase-applet-config.json';
+
+export const FIREBASE_DATABASE_ID = firebaseAppletConfig.firestoreDatabaseId;
 
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCUPmDnwXcSDDeMcYNmOC_KdSWAmp4Mpos',
-  authDomain: 'edunex-d4c6f.firebaseapp.com',
-  projectId: 'edunex-d4c6f',
-  storageBucket: 'edunex-d4c6f.firebasestorage.app',
-  messagingSenderId: '94317402652',
-  appId: '1:94317402652:web:fbc0eded24a4504c601dd9',
-  measurementId: 'G-Q5Z8W9VKVL',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey,
+  authDomain: firebaseAppletConfig.authDomain,
+  projectId: firebaseAppletConfig.projectId,
+  storageBucket: firebaseAppletConfig.storageBucket,
+  messagingSenderId: firebaseAppletConfig.messagingSenderId,
+  appId: firebaseAppletConfig.appId,
+  ...(firebaseAppletConfig.measurementId
+    ? { measurementId: firebaseAppletConfig.measurementId }
+    : {}),
 };
 
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(firebaseApp);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 let dbInstance: Firestore;
 try {

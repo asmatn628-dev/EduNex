@@ -211,10 +211,8 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
               <div>
                 <strong className="text-[#1E293B]">Mode:</strong>{' '}
                 {r2Status?.r2Configured
-                  ? r2Status.fallbackMode === 'cloudflare_r2_worker'
-                    ? 'Connected via Cloudflare Worker R2 Gateway (Rules Active)'
-                    : `Connected to R2 bucket (${r2Status.bucket})`
-                  : 'Local Disk Fallback (Set R2_WORKER_URL + R2_WORKER_SECRET or R2 S3 keys in Secrets to activate Cloudflare R2)'}
+                  ? 'Connected via Cloudflare R2 Worker (R2 URL + R2 Sync Token active)'
+                  : 'Local Disk Fallback (Set R2_URL and R2_SYNC_TOKEN in environment variables to connect Cloudflare R2)'}
               </div>
               <div>
                 <strong className="text-[#1E293B]">Client Companion:</strong>{' '}
