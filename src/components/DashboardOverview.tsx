@@ -2,13 +2,16 @@ import React from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   CalendarDays,
+  CalendarX2,
   CheckCircle2,
+  Clock,
   FileText,
   MessageCircle,
   Wallet,
 } from 'lucide-react';
-import type { InstituteBundle, SessionUser, UserRole } from '../types/school';
+import type { DayOfWeek, InstituteBundle, SessionUser, UserRole } from '../types/school';
 import {
   buildWhatsAppLink,
   computeStudentAttendanceSummary,
@@ -24,8 +27,15 @@ interface DashboardOverviewProps {
   effectiveRole: UserRole;
   token: string | null;
   onNavigate: (tab: string) => void;
-  onToggleHomework?: (homeworkId: string, studentId: string, nextStatus: 'pending' | 'submitted') => void;
+  onToggleHomework?: (
+    homeworkId: string,
+    studentId: string,
+    nextStatus: 'pending' | 'submitted' | 'reviewed',
+    note?: string
+  ) => void;
 }
+
+const WEEKDAY_MAP: DayOfWeek[] = ['Mon', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   bundle,
@@ -41,9 +51,42 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       : new Date().toISOString().slice(0, 10);
 
   const todayAttendance = bundle.attendance.filter((a) => a.date === latestDate);
-  const presentToday = todayAttendance.filter((a) => a.status === 'present' || a.status === 'late').length;
+  const presentToday = todayAttendance.filter(
+    (a) => a.status === 'present' || a.status === 'late'
+  ).length;
   const attendancePct =
     todayAttendance.length > 0 ? Math.round((presentToday / todayAttendance.length) * 100) : 100;
+
+  const hour = new Date().getHours();
+  const greeting =
+    hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+
+  // Focused student for Parent / Student views
+  const focusStudent =
+    bundle.students.find((s) => s.id === user.studentId) ||
+    bundle.students.find((s) => user.linkedStudentIds.includes(s.id)) ||
+    bundle.students[0];
+
+  // Determine today's timetable slots (fall back to Monday on Sunday so weekday schedules stay visible)
+  const rawDayIdx = new Date().getDay();
+  const scheduleDayKey: DayOfWeek = WEEKDAY_MAP[rawDayIdx] || 'Mon';
+  const scheduleDayLabel =
+    rawDayIdx === 0
+      ? 'Monday Preview'
+      : new Date().toLocaleDateString('en-US', { weekday: 'long' });
+
+  const todaysSlots = (bundle.timetable || [])
+    .filter((slot) => {
+      if (slot.dayOfWeek !== scheduleDayKey) return false;
+      if ((effectiveRole === 'parent' || effectiveRole === 'student') && focusStudent) {
+        return slot.classId === focusStudent.classId;
+      }
+      if (effectiveRole === 'teacher' && user.teacherId) {
+        return slot.teacherId === user.teacherId;
+      }
+      return true;
+    })
+    .sort((a, b) => (a.periodNumber - b.periodNumber) || a.startTime.localeCompare(b.startTime));
 
   // Compute low-attendance alerts across students
   const alertStudents = bundle.students
@@ -54,16 +97,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     })
     .filter((item) => item.summary.alertReason !== null);
 
+  // Pending leave requests
+  const pendingLeaves = (bundle.leaveRequests || []).filter((l) => l.status === 'pending');
+
   // Fee totals
   const totalFeeDue = bundle.fees.reduce((a, f) => a + f.amountDue, 0);
   const totalFeePaid = bundle.fees.reduce((a, f) => a + f.amountPaid, 0);
   const pendingPayrollCount = bundle.payroll.filter((p) => p.paymentStatus === 'pending').length;
-
-  // Focused student for Parent / Student views
-  const focusStudent =
-    bundle.students.find((s) => s.id === user.studentId) ||
-    bundle.students.find((s) => user.linkedStudentIds.includes(s.id)) ||
-    bundle.students[0];
 
   const focusStudentGrades = focusStudent
     ? bundle.grades.filter((g) => g.studentId === focusStudent.id)
@@ -83,11 +123,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-6">
         <div>
           <p className="text-xs font-medium text-[#526071]">
-            {bundle.institute.name} · {bundle.institute.academicYear} · Code {bundle.institute.code}
+            {bundle.institute.name} · {bundle.institute.academicYear} · Code {bundle.institute.code} · One Platform. Every Institution.
           </p>
           <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-semibold text-[#1E293B]">
-            {effectiveRole === 'admin' && 'Administration & Campus Overview'}
-            {effectiveRole === 'teacher' && `Welcome back, ${user.displayName}`}
+            {effectiveRole === 'admin' && `${greeting}, ${user.displayName}`}
+            {effectiveRole === 'teacher' && `${greeting}, ${user.displayName}`}
             {effectiveRole === 'parent' && `Family Portal · ${focusStudent?.fullName || 'Student Progress'}`}
             {effectiveRole === 'student' && `Student Workspace · ${focusStudent?.fullName || user.displayName}`}
           </h1>
@@ -95,13 +135,23 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           {effectiveRole === 'admin' && (
-            <button
-              type="button"
-              onClick={() => onNavigate('manage')}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
-            >
-              <span>Manage Campus</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('subjects')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#1B4332]" />
+                <span>Subjects</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('manage')}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
+              >
+                <span>Manage Campus</span>
+              </button>
+            </>
           )}
           {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
             <button
@@ -138,42 +188,48 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       {/* KPI Grid (Single-Elevation Cards) */}
       {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
             <div className="text-xs text-[#526071]">Enrolled Students</div>
             <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
               {bundle.students.length}
             </div>
             <div className="mt-1 text-xs text-[#526071]">
-              Across {bundle.classes.length} sections
+              Across {bundle.classes.length} sections · {(bundle.subjects || []).filter((s) => s.status === 'active').length} subjects
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
             <div className="text-xs text-[#526071]">Daily Attendance</div>
             <div className="mt-2 font-mono text-2xl font-semibold text-[#1B4332] tabular-nums">
               {attendancePct}%
             </div>
-            <div className="mt-1 text-xs text-[#526071] tabular-nums">
+            <div className="mt-2 h-1.5 rounded-full bg-[#F3EFE6] overflow-hidden">
+              <div
+                className="h-full bg-[#1B4332] rounded-full transition-all duration-300"
+                style={{ width: `${attendancePct}%` }}
+              />
+            </div>
+            <div className="mt-1.5 text-xs text-[#526071] tabular-nums">
               {presentToday} of {todayAttendance.length || bundle.students.length} present · {latestDate}
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
-            <div className="text-xs text-[#526071]">Attendance Alerts</div>
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
+            <div className="text-xs text-[#526071]">Attendance & Leave Queue</div>
             <div
               className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${
-                alertStudents.length > 0 ? 'text-amber-700' : 'text-[#16A34A]'
+                alertStudents.length + pendingLeaves.length > 0 ? 'text-amber-700' : 'text-[#16A34A]'
               }`}
             >
-              {alertStudents.length}
+              {alertStudents.length + pendingLeaves.length}
             </div>
             <div className="mt-1 text-xs text-[#526071]">
-              {alertStudents.length > 0 ? 'Students needing parent notice' : 'All students nominal'}
+              {alertStudents.length} alerts · {pendingLeaves.length} pending leaves
             </div>
           </div>
 
           {effectiveRole === 'admin' ? (
-            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
               <div className="text-xs text-[#526071]">Fee Collection</div>
               <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
                 {formatCurrency(totalFeePaid)}
@@ -183,7 +239,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </div>
             </div>
           ) : (
-            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
               <div className="text-xs text-[#526071]">Active Homework</div>
               <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
                 {bundle.homework.length}
@@ -198,7 +254,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
       {(effectiveRole === 'parent' || effectiveRole === 'student') && focusStudent && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
             <div className="text-xs text-[#526071]">Cumulative GPA</div>
             <div className="mt-2 font-mono text-2xl font-semibold text-[#1B4332] tabular-nums">
               {focusGpa.gpa.toFixed(2)}
@@ -208,7 +264,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
             <div className="text-xs text-[#526071]">Attendance Rate</div>
             <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
               {focusAttSummary?.rate ?? 100}%
@@ -218,7 +274,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
             <div className="text-xs text-[#526071]">Homework Tasks</div>
             <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
               {bundle.homework.length}
@@ -233,7 +289,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
             <div className="text-xs text-[#526071]">Fee Balance</div>
             <div
               className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${
@@ -352,7 +408,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 {bundle.homework.slice(0, 4).map((hw) => {
                   const status = hw.submissions[focusStudent.id]?.status || 'pending';
                   return (
-                    <div key={hw.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div
+                      key={hw.id}
+                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
                       <div className="min-w-0">
                         <div className="text-xs text-[#526071]">
                           {hw.subject} · Due <span className="font-mono tabular-nums">{hw.dueDate}</span>
@@ -383,7 +442,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                             status === 'pending' ? 'text-amber-700' : 'text-[#16A34A]'
                           }`}
                         >
-                          {status === 'pending' ? 'Pending' : status === 'submitted' ? 'Submitted' : 'Reviewed'}
+                          {status === 'pending'
+                            ? 'Pending'
+                            : status === 'submitted'
+                            ? 'Submitted'
+                            : 'Reviewed'}
                         </span>
                       )}
                     </div>
@@ -393,7 +456,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           )}
 
-          {/* Class & Section Snapshot */}
+          {/* Recent Academic Grades */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
             <div className="flex items-center justify-between gap-4">
               <h2 className="font-display text-lg font-semibold text-[#1E293B]">
@@ -444,8 +507,72 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </section>
 
-        {/* Right Column: Announcements & School Calendar */}
+        {/* Right Column: Today's Schedule, Leaves, Announcements & Calendar */}
         <section className="lg:col-span-5 space-y-6">
+          {/* Today's Schedule */}
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                  Today&apos;s Schedule
+                </h2>
+                <p className="text-xs text-[#526071]">{scheduleDayLabel}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('calendar')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Full Timetable</span>
+              </button>
+            </div>
+
+            {todaysSlots.length === 0 ? (
+              <div className="mt-4 py-4 text-xs text-[#526071]">
+                No classes scheduled for {scheduleDayLabel}. Configure periods under Calendar & Timetable.
+              </div>
+            ) : (
+              <div className="mt-4 divide-y divide-[#E5DFD3]">
+                {todaysSlots.slice(0, 5).map((slot) => {
+                  const cls = bundle.classes.find((c) => c.id === slot.classId);
+                  return (
+                    <div key={slot.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[#1E293B] truncate">
+                          {slot.subject}
+                        </div>
+                        <div className="text-xs text-[#526071] truncate">
+                          {cls?.name || 'Class'}
+                          {slot.room ? ` · ${slot.room}` : ''}
+                        </div>
+                      </div>
+                      <span className="font-mono text-xs font-semibold text-[#1B4332] tabular-nums shrink-0">
+                        {slot.startTime}–{slot.endTime}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {pendingLeaves.length > 0 && (effectiveRole === 'admin' || effectiveRole === 'teacher') && (
+              <div className="mt-4 pt-3 border-t border-[#E5DFD3] flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 text-amber-800 font-medium">
+                  <CalendarX2 className="w-3.5 h-3.5" />
+                  <span>{pendingLeaves.length} pending leave request(s)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('attendance')}
+                  className="font-semibold text-[#1B4332] hover:underline"
+                >
+                  Review
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
             <div className="flex items-center justify-between gap-4">
               <h2 className="font-display text-lg font-semibold text-[#1E293B]">

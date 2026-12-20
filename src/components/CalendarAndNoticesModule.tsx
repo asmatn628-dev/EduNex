@@ -5,6 +5,8 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Edit3,
   MessageCircle,
   Plus,
   Trash2,
@@ -14,7 +16,9 @@ import type {
   AnnouncementPriority,
   CalendarCategory,
   CalendarEvent,
+  DayOfWeek,
   InstituteBundle,
+  TimetableSlot,
   UserRole,
 } from '../types/school';
 import {
@@ -30,7 +34,18 @@ interface CalendarAndNoticesModuleProps {
   onSaveEvent: (evt: Partial<CalendarEvent>) => void;
   onDeleteEvent: (id: string) => void;
   onPublishAnnouncement: (ann: Partial<Announcement>) => void;
+  onSaveTimetableSlot?: (slot: Partial<TimetableSlot>) => void;
+  onDeleteTimetableSlot?: (id: string) => void;
 }
+
+const WEEKDAYS: Array<{ key: DayOfWeek; label: string }> = [
+  { key: 'Mon', label: 'Monday' },
+  { key: 'Tue', label: 'Tuesday' },
+  { key: 'Wed', label: 'Wednesday' },
+  { key: 'Thu', label: 'Thursday' },
+  { key: 'Fri', label: 'Friday' },
+  { key: 'Sat', label: 'Saturday' },
+];
 
 export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> = ({
   bundle,
@@ -38,8 +53,11 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   onSaveEvent,
   onDeleteEvent,
   onPublishAnnouncement,
+  onSaveTimetableSlot,
+  onDeleteTimetableSlot,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
+  const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
   const [viewMonth, setViewMonth] = useState(() => new Date('2026-12-01T00:00:00Z'));
   const [pushPerm, setPushPerm] = useState(getNotificationPermission);
 
@@ -57,6 +75,39 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   const [annBody, setAnnBody] = useState('');
   const [annPriority, setAnnPriority] = useState<AnnouncementPriority>('normal');
   const [annTarget, setAnnTarget] = useState<'all' | UserRole>('all');
+
+  // Weekly Timetable state
+  const [ttClassId, setTtClassId] = useState<string>(bundle.classes[0]?.id || 'all');
+  const [showTtForm, setShowTtForm] = useState(false);
+  const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
+  const [slotClassId, setSlotClassId] = useState<string>(bundle.classes[0]?.id || '');
+  const [slotDay, setSlotDay] = useState<DayOfWeek>('Mon');
+  const [slotPeriod, setSlotPeriod] = useState('1');
+  const [slotStart, setSlotStart] = useState('08:30');
+  const [slotEnd, setSlotEnd] = useState('09:15');
+  const [slotSubject, setSlotSubject] = useState(
+    bundle.subjects?.[0]?.name || bundle.classes[0]?.subjects?.[0] || 'Mathematics'
+  );
+  const [slotTeacherId, setSlotTeacherId] = useState(bundle.teachers[0]?.id || '');
+  const [slotRoom, setSlotRoom] = useState(bundle.classes[0]?.room || 'Room 101');
+
+  const availableSubjectNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const s of bundle.subjects || []) {
+      if (s.status === 'active') names.add(s.name);
+    }
+    for (const c of bundle.classes) {
+      for (const s of c.subjects || []) {
+        if (s.trim()) names.add(s.trim());
+      }
+    }
+    if (names.size === 0) {
+      names.add('Mathematics');
+      names.add('Science');
+      names.add('English');
+    }
+    return Array.from(names).sort();
+  }, [bundle.subjects, bundle.classes]);
 
   const year = viewMonth.getUTCFullYear();
   const month = viewMonth.getUTCMonth();
@@ -78,6 +129,12 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     }
     return cells;
   }, [year, month, monthPrefix]);
+
+  const filteredSlots = useMemo(() => {
+    return (bundle.timetable || [])
+      .filter((s) => ttClassId === 'all' || s.classId === ttClassId)
+      .sort((a, b) => (a.periodNumber - b.periodNumber) || a.startTime.localeCompare(b.startTime));
+  }, [bundle.timetable, ttClassId]);
 
   const handleEnablePush = async () => {
     const res = await requestPushPermission();
@@ -124,20 +181,87 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     setShowAddNotice(false);
   };
 
+  const openCreateSlot = () => {
+    const targetCls =
+      bundle.classes.find((c) => c.id === ttClassId) || bundle.classes[0];
+    setEditingSlotId(null);
+    setSlotClassId(targetCls?.id || '');
+    setSlotDay('Mon');
+    setSlotPeriod(String((filteredSlots.filter((s) => s.dayOfWeek === 'Mon').length || 0) + 1));
+    setSlotStart('08:30');
+    setSlotEnd('09:15');
+    setSlotSubject(availableSubjectNames[0] || 'Mathematics');
+    setSlotTeacherId(targetCls?.classTeacherId || bundle.teachers[0]?.id || '');
+    setSlotRoom(targetCls?.room || 'Room 101');
+    setShowTtForm(true);
+  };
+
+  const openEditSlot = (slot: TimetableSlot) => {
+    setEditingSlotId(slot.id);
+    setSlotClassId(slot.classId);
+    setSlotDay(slot.dayOfWeek);
+    setSlotPeriod(String(slot.periodNumber || 1));
+    setSlotStart(slot.startTime);
+    setSlotEnd(slot.endTime);
+    setSlotSubject(slot.subject);
+    setSlotTeacherId(slot.teacherId || '');
+    setSlotRoom(slot.room || '');
+    setShowTtForm(true);
+  };
+
+  const handleSaveSlot = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveTimetableSlot || !slotClassId || !slotSubject.trim()) return;
+    onSaveTimetableSlot({
+      id: editingSlotId || undefined,
+      classId: slotClassId,
+      dayOfWeek: slotDay,
+      periodNumber: Math.max(1, Math.min(12, Number(slotPeriod || 1))),
+      startTime: slotStart,
+      endTime: slotEnd,
+      subject: slotSubject.trim(),
+      teacherId: slotTeacherId || undefined,
+      room: slotRoom.trim() || undefined,
+    });
+    setShowTtForm(false);
+    setEditingSlotId(null);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Academic Calendar · Push Announcements · WhatsApp Parent Broadcasts
+            Academic Calendar · Weekly Class Timetable · Push Announcements
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            School Calendar & Notice Board
+            Calendar, Timetable & Notice Board
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {pushPerm !== 'unsupported' && (
+          <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+            <button
+              type="button"
+              onClick={() => setSubTab('calendar')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                subTab === 'calendar' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+              }`}
+            >
+              Calendar & Notices
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('timetable')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                subTab === 'timetable' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+              }`}
+            >
+              Weekly Timetable ({(bundle.timetable || []).length})
+            </button>
+          </div>
+
+          {subTab === 'calendar' && pushPerm !== 'unsupported' && (
             <button
               type="button"
               onClick={handleEnablePush}
@@ -153,7 +277,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               </span>
             </button>
           )}
-          {canEdit && (
+          {subTab === 'calendar' && canEdit && (
             <>
               <button
                 type="button"
@@ -173,318 +297,572 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               </button>
             </>
           )}
+          {subTab === 'timetable' && canEdit && onSaveTimetableSlot && (
+            <button
+              type="button"
+              onClick={openCreateSlot}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Class Period</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Add Calendar Event Form */}
-      {showAddEvent && canEdit && (
-        <form
-          onSubmit={handleCreateEvent}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-        >
-          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-            Schedule School Calendar Event
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-[#526071] mb-1">Event Title</label>
-              <input
-                type="text"
-                required
-                value={evtTitle}
-                onChange={(e) => setEvtTitle(e.target.value)}
-                placeholder="Science Fair Exhibition"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Date</label>
-              <input
-                type="date"
-                required
-                value={evtDate}
-                onChange={(e) => setEvtDate(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Category</label>
-              <select
-                value={evtCategory}
-                onChange={(e) => setEvtCategory(e.target.value as CalendarCategory)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              >
-                <option value="event">Event</option>
-                <option value="exam">Exam</option>
-                <option value="meeting">Meeting</option>
-                <option value="deadline">Fee / Form Deadline</option>
-                <option value="holiday">Holiday</option>
-              </select>
-            </div>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Location</label>
-              <input
-                type="text"
-                value={evtLocation}
-                onChange={(e) => setEvtLocation(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Notes</label>
-              <input
-                type="text"
-                value={evtDesc}
-                onChange={(e) => setEvtDesc(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowAddEvent(false)}
-              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+      {/* ==================== CALENDAR & NOTICES ==================== */}
+      {subTab === 'calendar' && (
+        <>
+          {showAddEvent && canEdit && (
+            <form
+              onSubmit={handleCreateEvent}
+              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
             >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
-            >
-              Save Event
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Broadcast Announcement Form */}
-      {showAddNotice && canEdit && (
-        <form
-          onSubmit={handleCreateAnnouncement}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-        >
-          <div className="flex items-center gap-2">
-            <Bell className="w-4 h-4 text-[#1B4332]" />
-            <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-              Publish Push Announcement
-            </h2>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-1">
-              <label className="block text-xs font-medium text-[#526071] mb-1">Title</label>
-              <input
-                type="text"
-                required
-                value={annTitle}
-                onChange={(e) => setAnnTitle(e.target.value)}
-                placeholder="Early Dismissal Notice"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Priority</label>
-              <select
-                value={annPriority}
-                onChange={(e) => setAnnPriority(e.target.value as AnnouncementPriority)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              >
-                <option value="normal">Standard Notice</option>
-                <option value="urgent">Urgent Alert</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Audience</label>
-              <select
-                value={annTarget}
-                onChange={(e) => setAnnTarget(e.target.value as 'all' | UserRole)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              >
-                <option value="all">All Campus Portals</option>
-                <option value="parent">Parents Only</option>
-                <option value="student">Students Only</option>
-                <option value="teacher">Teachers Only</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[#526071] mb-1">Message</label>
-            <textarea
-              rows={3}
-              required
-              value={annBody}
-              onChange={(e) => setAnnBody(e.target.value)}
-              placeholder="Write announcement details..."
-              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowAddNotice(false)}
-              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
-            >
-              Send Announcement & Push
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Calendar + Announcements Split */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Monthly Calendar Grid */}
-        <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-display text-lg font-semibold text-[#1E293B]">{monthLabel}</h2>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setViewMonth(new Date(Date.UTC(year, month - 1, 1)))}
-                className="p-2 rounded-lg border border-[#E5DFD3] hover:bg-[#FAF8F4]"
-                aria-label="Previous month"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMonth(new Date(Date.UTC(year, month + 1, 1)))}
-                className="p-2 rounded-lg border border-[#E5DFD3] hover:bg-[#FAF8F4]"
-                aria-label="Next month"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[#526071] mb-2">
-            {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
-              <div key={d} className="py-1">
-                {d}
+              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                Schedule School Calendar Event
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Event Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={evtTitle}
+                    onChange={(e) => setEvtTitle(e.target.value)}
+                    placeholder="Science Fair Exhibition"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={evtDate}
+                    onChange={(e) => setEvtDate(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Category</label>
+                  <select
+                    value={evtCategory}
+                    onChange={(e) => setEvtCategory(e.target.value as CalendarCategory)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="event">Event</option>
+                    <option value="exam">Exam</option>
+                    <option value="meeting">Meeting</option>
+                    <option value="deadline">Fee / Form Deadline</option>
+                    <option value="holiday">Holiday</option>
+                  </select>
+                </div>
               </div>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-7 gap-1">
-            {calendarCells.map((cell, idx) => {
-              if (!cell.day || !cell.iso) {
-                return <div key={`empty-${idx}`} className="h-20 rounded-xl bg-[#FAF8F4]/50" />;
-              }
-              const dayEvents = bundle.calendarEvents.filter((e) => e.date === cell.iso);
-              return (
-                <div
-                  key={cell.iso}
-                  className="min-h-[76px] rounded-xl border border-[#E5DFD3]/70 bg-[#FAF8F4]/40 p-1.5 flex flex-col"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Location</label>
+                  <input
+                    type="text"
+                    value={evtLocation}
+                    onChange={(e) => setEvtLocation(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Notes</label>
+                  <input
+                    type="text"
+                    value={evtDesc}
+                    onChange={(e) => setEvtDesc(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddEvent(false)}
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
                 >
-                  <span className="font-mono text-[11px] font-semibold text-[#526071] tabular-nums">
-                    {cell.day}
-                  </span>
-                  <div className="mt-1 space-y-1">
-                    {dayEvents.slice(0, 2).map((ev) => (
-                      <div
-                        key={ev.id}
-                        title={ev.title}
-                        className={`text-[10px] leading-tight font-semibold px-1.5 py-0.5 rounded truncate ${
-                          ev.category === 'exam'
-                            ? 'bg-red-100 text-red-800'
-                            : ev.category === 'holiday'
-                            ? 'bg-emerald-100 text-[#1B4332]'
-                            : 'bg-[#F3EFE6] text-[#1E293B]'
-                        }`}
-                      >
-                        {ev.title}
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+                >
+                  Save Event
+                </button>
+              </div>
+            </form>
+          )}
+
+          {showAddNotice && canEdit && (
+            <form
+              onSubmit={handleCreateAnnouncement}
+              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
+            >
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[#1B4332]" />
+                <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                  Publish Push Announcement
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-1">
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={annTitle}
+                    onChange={(e) => setAnnTitle(e.target.value)}
+                    placeholder="Early Dismissal Notice"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Priority</label>
+                  <select
+                    value={annPriority}
+                    onChange={(e) => setAnnPriority(e.target.value as AnnouncementPriority)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="normal">Standard Notice</option>
+                    <option value="urgent">Urgent Alert</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Audience</label>
+                  <select
+                    value={annTarget}
+                    onChange={(e) => setAnnTarget(e.target.value as 'all' | UserRole)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="all">All Campus Portals</option>
+                    <option value="parent">Parents Only</option>
+                    <option value="student">Students Only</option>
+                    <option value="teacher">Teachers Only</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">Message</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={annBody}
+                  onChange={(e) => setAnnBody(e.target.value)}
+                  placeholder="Write announcement details..."
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddNotice(false)}
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+                >
+                  Send Announcement & Push
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Calendar + Announcements Split */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-display text-lg font-semibold text-[#1E293B]">{monthLabel}</h2>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMonth(new Date(Date.UTC(year, month - 1, 1)))}
+                    className="p-2 rounded-lg border border-[#E5DFD3] hover:bg-[#FAF8F4]"
+                    aria-label="Previous month"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMonth(new Date(Date.UTC(year, month + 1, 1)))}
+                    className="p-2 rounded-lg border border-[#E5DFD3] hover:bg-[#FAF8F4]"
+                    aria-label="Next month"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[#526071] mb-2">
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                  <div key={d} className="py-1">
+                    {d}
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-7 gap-1">
+                {calendarCells.map((cell, idx) => {
+                  if (!cell.day || !cell.iso) {
+                    return <div key={`empty-${idx}`} className="h-20 rounded-xl bg-[#FAF8F4]/50" />;
+                  }
+                  const dayEvents = bundle.calendarEvents.filter((e) => e.date === cell.iso);
+                  return (
+                    <div
+                      key={cell.iso}
+                      className="min-h-[76px] rounded-xl border border-[#E5DFD3]/70 bg-[#FAF8F4]/40 p-1.5 flex flex-col"
+                    >
+                      <span className="font-mono text-[11px] font-semibold text-[#526071] tabular-nums">
+                        {cell.day}
+                      </span>
+                      <div className="mt-1 space-y-1">
+                        {dayEvents.slice(0, 2).map((ev) => (
+                          <div
+                            key={ev.id}
+                            title={ev.title}
+                            className={`text-[10px] leading-tight font-semibold px-1.5 py-0.5 rounded truncate ${
+                              ev.category === 'exam'
+                                ? 'bg-red-100 text-red-800'
+                                : ev.category === 'holiday'
+                                ? 'bg-emerald-100 text-[#1B4332]'
+                                : 'bg-[#F3EFE6] text-[#1E293B]'
+                            }`}
+                          >
+                            {ev.title}
+                          </div>
+                        ))}
                       </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Upcoming Agenda */}
+              <div className="mt-6 pt-5 border-t border-[#E5DFD3] space-y-3">
+                <h3 className="text-xs font-semibold text-[#526071]">Scheduled Events</h3>
+                {bundle.calendarEvents.map((evt) => (
+                  <div
+                    key={evt.id}
+                    className="flex items-start justify-between gap-3 py-2 border-b border-[#E5DFD3]/60 last:border-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#1E293B]">{evt.title}</div>
+                      <div className="text-xs text-[#526071]">
+                        <span className="font-mono tabular-nums">{evt.date}</span> · {evt.category} ·{' '}
+                        {evt.location || 'Campus'}
+                      </div>
+                      {evt.description && (
+                        <p className="text-xs text-[#526071] mt-0.5">{evt.description}</p>
+                      )}
+                    </div>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteEvent(evt.id)}
+                        className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50 shrink-0"
+                        aria-label="Delete event"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* Push Notification & Announcement Feed */}
+            <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
+              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                Announcements & Parent WhatsApp Dispatch
+              </h2>
+
+              <div className="divide-y divide-[#E5DFD3]">
+                {bundle.announcements.map((ann) => (
+                  <div key={ann.id} className="py-4 first:pt-0">
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">
+                      <span>
+                        {ann.priority === 'urgent' ? (
+                          <strong className="text-red-700">Urgent</strong>
+                        ) : (
+                          'Notice'
+                        )}{' '}
+                        · Audience: {ann.targetRole}
+                      </span>
+                      <span className="font-mono tabular-nums">{ann.createdAt.slice(0, 10)}</span>
+                    </div>
+                    <div className="mt-1 text-sm font-semibold text-[#1E293B]">{ann.title}</div>
+                    <p className="mt-1 text-xs text-[#526071] leading-relaxed">{ann.body}</p>
+                    <div className="mt-2.5 flex items-center justify-between text-xs">
+                      <span className="text-[#526071]">Posted by {ann.authorName}</span>
+                      {canEdit && (
+                        <a
+                          href={buildWhatsAppLink(
+                            '',
+                            `[${bundle.institute.name}] ${ann.title}: ${ann.body}`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[#1B4332] hover:underline"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Share on WhatsApp</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        </>
+      )}
+
+      {/* ==================== WEEKLY CLASS TIMETABLE ==================== */}
+      {subTab === 'timetable' && (
+        <div className="space-y-5 animate-view-enter">
+          {showTtForm && canEdit && onSaveTimetableSlot && (
+            <form
+              onSubmit={handleSaveSlot}
+              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
+            >
+              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                {editingSlotId ? 'Edit Timetable Period' : 'Schedule Class Period'}
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Class & Section
+                  </label>
+                  <select
+                    value={slotClassId}
+                    onChange={(e) => setSlotClassId(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    {bundle.classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
                     ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Day</label>
+                  <select
+                    value={slotDay}
+                    onChange={(e) => setSlotDay(e.target.value as DayOfWeek)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    {WEEKDAYS.map((d) => (
+                      <option key={d.key} value={d.key}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Subject</label>
+                  <select
+                    value={slotSubject}
+                    onChange={(e) => setSlotSubject(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    {availableSubjectNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Start</label>
+                  <input
+                    type="time"
+                    required
+                    value={slotStart}
+                    onChange={(e) => setSlotStart(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">End</label>
+                  <input
+                    type="time"
+                    required
+                    value={slotEnd}
+                    onChange={(e) => setSlotEnd(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Room</label>
+                  <input
+                    type="text"
+                    value={slotRoom}
+                    onChange={(e) => setSlotRoom(e.target.value)}
+                    placeholder="Room 101"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              {bundle.teachers.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Period # (1–12)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      required
+                      value={slotPeriod}
+                      onChange={(e) => setSlotPeriod(e.target.value)}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Assigned Teacher
+                    </label>
+                    <select
+                      value={slotTeacherId}
+                      onChange={(e) => setSlotTeacherId(e.target.value)}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    >
+                      <option value="">Unassigned</option>
+                      {bundle.teachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTtForm(false)}
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                >
+                  {editingSlotId ? 'Update Period' : 'Save Period'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Filter by Class */}
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#526071]">
+              <Clock className="w-4 h-4 text-[#1B4332]" />
+              <span>Filter Timetable Section:</span>
+            </div>
+            <select
+              value={ttClassId}
+              onChange={(e) => setTtClassId(e.target.value)}
+              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+            >
+              <option value="all">All Class Sections</option>
+              {bundle.classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Mon–Sat Schedule Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {WEEKDAYS.map((dayObj) => {
+              const daySlots = filteredSlots.filter((s) => s.dayOfWeek === dayObj.key);
+              return (
+                <section
+                  key={dayObj.key}
+                  className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col"
+                >
+                  <div className="flex items-center justify-between border-b border-[#E5DFD3] pb-3 mb-3">
+                    <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                      {dayObj.label}
+                    </h3>
+                    <span className="font-mono text-xs text-[#526071] tabular-nums">
+                      {daySlots.length} {daySlots.length === 1 ? 'period' : 'periods'}
+                    </span>
+                  </div>
+
+                  {daySlots.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-[#526071]">
+                      No classes scheduled
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#E5DFD3]">
+                      {daySlots.map((slot) => {
+                        const cls = bundle.classes.find((c) => c.id === slot.classId);
+                        const tch = bundle.teachers.find((t) => t.id === slot.teacherId);
+                        return (
+                          <div
+                            key={slot.id}
+                            className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono text-[11px] font-semibold text-[#1B4332] tabular-nums">
+                                P{slot.periodNumber} · {slot.startTime} – {slot.endTime}
+                              </div>
+                              <div className="text-sm font-semibold text-[#1E293B] truncate mt-0.5">
+                                {slot.subject}
+                              </div>
+                              <div className="text-xs text-[#526071] truncate">
+                                {cls?.name || 'Class'}
+                                {slot.room ? ` · ${slot.room}` : ''}
+                                {tch ? ` · ${tch.fullName}` : ''}
+                              </div>
+                            </div>
+
+                            {canEdit && onSaveTimetableSlot && onDeleteTimetableSlot && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditSlot(slot)}
+                                  className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                  title="Edit period"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteTimetableSlot(slot.id)}
+                                  className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                                  title="Remove period"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
               );
             })}
           </div>
-
-          {/* Upcoming Agenda */}
-          <div className="mt-6 pt-5 border-t border-[#E5DFD3] space-y-3">
-            <h3 className="text-xs font-semibold text-[#526071]">Scheduled Events</h3>
-            {bundle.calendarEvents.map((evt) => (
-              <div
-                key={evt.id}
-                className="flex items-start justify-between gap-3 py-2 border-b border-[#E5DFD3]/60 last:border-0"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[#1E293B]">{evt.title}</div>
-                  <div className="text-xs text-[#526071]">
-                    <span className="font-mono tabular-nums">{evt.date}</span> · {evt.category} ·{' '}
-                    {evt.location || 'Campus'}
-                  </div>
-                  {evt.description && (
-                    <p className="text-xs text-[#526071] mt-0.5">{evt.description}</p>
-                  )}
-                </div>
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => onDeleteEvent(evt.id)}
-                    className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50 shrink-0"
-                    aria-label="Delete event"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Push Notification & Announcement Feed */}
-        <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
-          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-            Announcements & Parent WhatsApp Dispatch
-          </h2>
-
-          <div className="divide-y divide-[#E5DFD3]">
-            {bundle.announcements.map((ann) => (
-              <div key={ann.id} className="py-4 first:pt-0">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">
-                  <span>
-                    {ann.priority === 'urgent' ? (
-                      <strong className="text-red-700">Urgent</strong>
-                    ) : (
-                      'Notice'
-                    )}{' '}
-                    · Audience: {ann.targetRole}
-                  </span>
-                  <span className="font-mono tabular-nums">{ann.createdAt.slice(0, 10)}</span>
-                </div>
-                <div className="mt-1 text-sm font-semibold text-[#1E293B]">{ann.title}</div>
-                <p className="mt-1 text-xs text-[#526071] leading-relaxed">{ann.body}</p>
-                <div className="mt-2.5 flex items-center justify-between text-xs">
-                  <span className="text-[#526071]">Posted by {ann.authorName}</span>
-                  {canEdit && (
-                    <a
-                      href={buildWhatsAppLink(
-                        '',
-                        `[${bundle.institute.name}] ${ann.title}: ${ann.body}`
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold text-[#1B4332] hover:underline"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>Share on WhatsApp</span>
-                    </a>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
+        </div>
+      )}
     </div>
   );
 };

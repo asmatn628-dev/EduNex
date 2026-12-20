@@ -1,0 +1,744 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { describe, it } from 'node:test';
+import { applyInstituteMutation, buildRoleScopedBundle } from '../server/mutations.ts';
+import type { InstituteDataBucket, PersistedStore, StoredUser } from '../server/seedData.ts';
+import { applyOptimisticMutation } from '../src/services/offlineSync.ts';
+import type { InstituteBundle, PendingSyncMutation } from '../src/types/school.ts';
+import { coalesceMutationQueue, compactRecord, packTable, unpackTable } from '../src/utils/compact.ts';
+import { computeLetterAndGpa, computeStudentGpaSummary } from '../src/utils/grading.ts';
+
+function makeMutation(
+  type: PendingSyncMutation['type'],
+  payload: Record<string, unknown>,
+  id = `m-${Math.random().toString(36).slice(2, 8)}`
+): PendingSyncMutation {
+  return {
+    mutationId: id,
+    type,
+    payload,
+    queuedAt: '2026-09-10T08:00:00.000Z',
+  };
+}
+
+function createFixtures(): {
+  bucket: InstituteDataBucket;
+  admin: StoredUser;
+  teacher: StoredUser;
+  studentUser: StoredUser;
+  parentUser: StoredUser;
+  store: PersistedStore;
+} {
+  const instituteId = 'inst-edunex-1';
+  const admin: StoredUser = {
+    id: 'usr-admin-1',
+    instituteId,
+    displayName: 'Dr. Clara Hayes',
+    email: 'admin@edunex.edu',
+    phone: '+15550001',
+    passwordHash: 'salt:hash',
+    role: 'admin',
+    linkedStudentIds: [],
+  };
+  const teacher: StoredUser = {
+    id: 'usr-tch-1',
+    instituteId,
+    displayName: 'Elena Rostova',
+    email: 'elena@edunex.edu',
+    phone: '+15550002',
+    passwordHash: 'salt:hash',
+    role: 'teacher',
+    linkedStudentIds: [],
+    teacherId: 'tch-1',
+  };
+  const studentUser: StoredUser = {
+    id: 'usr-stu-1',
+    instituteId,
+    displayName: 'Liam Mercer',
+    email: '',
+    phone: '+15550003',
+    passwordHash: 'salt:hash',
+    role: 'student',
+    linkedStudentIds: ['stu-1'],
+    studentId: 'stu-1',
+  };
+  const parentUser: StoredUser = {
+    id: 'usr-par-1',
+    instituteId,
+    displayName: 'Hannah Mercer',
+    email: '',
+    phone: '+15550004',
+    passwordHash: 'salt:hash',
+    role: 'parent',
+    linkedStudentIds: ['stu-1'],
+  };
+
+  const bucket: InstituteDataBucket = {
+    institute: {
+      id: instituteId,
+      name: 'EduNex Academy',
+      instituteType: 'School',
+      code: 'EDX-101',
+      tagline: 'One Platform. Every Institution.',
+      address: '100 Horizon Way',
+      phone: '+15550000',
+      email: 'office@edunex.edu',
+      academicYear: '2026–2027',
+      logoUrl: '/icon.svg',
+      createdAt: '2026-09-01T00:00:00.000Z',
+    },
+    classes: [
+      {
+        id: 'cls-10a',
+        instituteId,
+        name: 'Grade 10 - Section A',
+        gradeLevel: 'Grade 10',
+        section: 'A',
+        classTeacherId: 'tch-1',
+        room: 'Room 101',
+        subjects: ['Mathematics'],
+        academicYear: '2026–2027',
+      },
+      {
+        id: 'cls-10b',
+        instituteId,
+        name: 'Grade 10 - Section B',
+        gradeLevel: 'Grade 10',
+        section: 'B',
+        classTeacherId: 'tch-1',
+        room: 'Room 102',
+        subjects: [],
+        academicYear: '2026–2027',
+      },
+    ],
+    subjects: [
+      {
+        id: 'sub-math',
+        instituteId,
+        code: 'MATH-101',
+        name: 'Mathematics',
+        department: 'Mathematics & Logic',
+        description: 'Algebra and calculus foundations',
+        credits: 4,
+        weeklyPeriods: 5,
+        passingScore: 60,
+        maxScore: 100,
+        teacherIds: ['tch-1'],
+        classIds: ['cls-10a'],
+        status: 'active',
+        createdAt: '2026-09-01',
+      },
+    ],
+    timetable: [],
+    students: [
+      {
+        id: 'stu-1',
+        instituteId,
+        admissionNo: 'ADM-001',
+        fullName: 'Liam Mercer',
+        classId: 'cls-10a',
+        section: 'A',
+        rollNo: '01',
+        phone: '+15550003',
+        guardianName: 'Hannah Mercer',
+        guardianEmail: 'hannah@example.com',
+        guardianPhone: '+15550004',
+        bloodGroup: 'O+',
+        dob: '2010-05-10',
+        address: '12 Pine St',
+        status: 'active',
+      },
+      {
+        id: 'stu-2',
+        instituteId,
+        admissionNo: 'ADM-002',
+        fullName: 'Maya Chen',
+        classId: 'cls-10a',
+        section: 'A',
+        rollNo: '02',
+        phone: '+15550005',
+        guardianName: 'David Chen',
+        guardianEmail: 'david@example.com',
+        guardianPhone: '+15550006',
+        bloodGroup: 'A+',
+        dob: '2010-08-22',
+        address: '34 Cedar Ave',
+        status: 'active',
+      },
+    ],
+    attendance: [],
+    leaveRequests: [],
+    grades: [],
+    homework: [
+      {
+        id: 'hw-1',
+        instituteId,
+        classId: 'cls-10a',
+        subject: 'Mathematics',
+        title: 'Quadratic Equations Set',
+        description: 'Problems 1 to 15',
+        dueDate: '2026-09-18',
+        teacherId: 'tch-1',
+        teacherName: 'Elena Rostova',
+        submissions: {},
+        createdAt: '2026-09-10',
+      },
+    ],
+    fees: [
+      {
+        id: 'fee-1',
+        instituteId,
+        studentId: 'stu-1',
+        title: 'Term 1 Tuition',
+        term: 'Term 1',
+        amountDue: 1200,
+        amountPaid: 400,
+        dueDate: '2026-09-30',
+        status: 'partial',
+      },
+      {
+        id: 'fee-2',
+        instituteId,
+        studentId: 'stu-2',
+        title: 'Term 1 Tuition',
+        term: 'Term 1',
+        amountDue: 1200,
+        amountPaid: 0,
+        dueDate: '2026-09-30',
+        status: 'unpaid',
+      },
+    ],
+    teachers: [
+      {
+        id: 'tch-1',
+        instituteId,
+        employeeNo: 'FAC-101',
+        fullName: 'Elena Rostova',
+        email: 'elena@edunex.edu',
+        phone: '+15550002',
+        department: 'Mathematics & Logic',
+        subjects: ['Mathematics'],
+        baseSalary: 4500,
+        allowances: 300,
+        deductions: 150,
+        status: 'active',
+      },
+    ],
+    payroll: [],
+    teacherAttendance: [],
+    calendarEvents: [],
+    announcements: [
+      {
+        id: 'ann-1',
+        instituteId,
+        title: 'Welcome',
+        body: 'Term opens Monday.',
+        priority: 'normal',
+        targetRole: 'all',
+        authorName: 'Dr. Clara Hayes',
+        createdAt: '2026-09-01T08:00:00.000Z',
+      },
+      {
+        id: 'ann-2',
+        instituteId,
+        title: 'Faculty Meeting',
+        body: 'Staff room at 3pm.',
+        priority: 'normal',
+        targetRole: 'teacher',
+        authorName: 'Dr. Clara Hayes',
+        createdAt: '2026-09-02T08:00:00.000Z',
+      },
+    ],
+    processedMutationIds: [],
+  };
+
+  return {
+    bucket,
+    admin,
+    teacher,
+    studentUser,
+    parentUser,
+    store: {
+      schemaVersion: 3,
+      users: [admin, teacher, studentUser, parentUser],
+      institutes: { [instituteId]: bucket },
+    },
+  };
+}
+
+describe('Compact storage utilities', () => {
+  it('strips null, undefined, and empty strings while honoring keepEmptyStrings and omitKeys', () => {
+    const compacted = compactRecord(
+      {
+        id: 'att-1',
+        instituteId: 'inst-1',
+        note: '',
+        classId: '',
+        extra: undefined,
+        empty: null,
+        status: 'present',
+      },
+      { keepEmptyStrings: ['classId'], omitKeys: ['instituteId'] }
+    );
+    assert.deepEqual(compacted, {
+      id: 'att-1',
+      classId: '',
+      status: 'present',
+    });
+  });
+
+  it('packs homogeneous arrays without repeating JSON keys and unpacks with defaults', () => {
+    const items = [
+      { id: 's1', instituteId: 'inst-1', name: 'Math', note: '' },
+      { id: 's2', instituteId: 'inst-1', name: 'Physics', note: 'Lab required' },
+    ];
+    const packed = packTable(items, ['id', 'name', 'note']);
+    assert.ok(packed);
+    assert.deepEqual(packed.c, ['id', 'name', 'note']);
+    // Trailing null in first row is trimmed
+    assert.deepEqual(packed.r, [
+      ['s1', 'Math'],
+      ['s2', 'Physics', 'Lab required'],
+    ]);
+
+    const unpacked = unpackTable<{ id: string; instituteId: string; name: string; note?: string }>(
+      packed,
+      { instituteId: 'inst-1' }
+    );
+    assert.deepEqual(unpacked, [
+      { id: 's1', instituteId: 'inst-1', name: 'Math' },
+      { id: 's2', instituteId: 'inst-1', name: 'Physics', note: 'Lab required' },
+    ]);
+
+    // Legacy array format fallback also preserves defaults
+    const legacyUnpacked = unpackTable([{ id: 's3', name: 'Biology' }], { instituteId: 'inst-1' });
+    assert.deepEqual(legacyUnpacked, [{ id: 's3', instituteId: 'inst-1', name: 'Biology' }]);
+  });
+
+  it('coalesces repeated entity mutations and merges institute updates in queue', () => {
+    const queue: PendingSyncMutation[] = [
+      makeMutation('UPSERT_ATTENDANCE', { studentId: 'stu-1', date: '2026-09-10', status: 'absent' }, 'm1'),
+      makeMutation('UPDATE_INSTITUTE', { name: 'EduNex' }, 'm2'),
+      makeMutation('UPSERT_ATTENDANCE', { studentId: 'stu-1', date: '2026-09-10', status: 'present' }, 'm3'),
+      makeMutation('UPDATE_INSTITUTE', { tagline: 'One Platform. Every Institution.' }, 'm4'),
+    ];
+    const coalesced = coalesceMutationQueue(queue);
+    assert.equal(coalesced.length, 2);
+    assert.equal(coalesced[0].mutationId, 'm3');
+    assert.equal((coalesced[0].payload as Record<string, unknown>).status, 'present');
+    assert.deepEqual(coalesced[1].payload, {
+      name: 'EduNex',
+      tagline: 'One Platform. Every Institution.',
+    });
+  });
+});
+
+describe('Grading & GPA computation', () => {
+  it('computes accurate percentage, letter grade, and GPA points with bounds', () => {
+    assert.deepEqual(computeLetterAndGpa(95, 100), {
+      percentage: 95,
+      letterGrade: 'A',
+      gpaPoints: 4.0,
+      standing: 'Distinction',
+    });
+    assert.deepEqual(computeLetterAndGpa(37, 50), {
+      percentage: 74,
+      letterGrade: 'C',
+      gpaPoints: 2.0,
+      standing: 'Satisfactory',
+    });
+    assert.equal(computeLetterAndGpa(120, 100).percentage, 100);
+    assert.equal(computeLetterAndGpa(-5, 100).letterGrade, 'F');
+  });
+
+  it('aggregates student GPA summary across subjects', () => {
+    const empty = computeStudentGpaSummary([]);
+    assert.equal(empty.letterGrade, '—');
+
+    const summary = computeStudentGpaSummary([
+      {
+        id: 'g1',
+        instituteId: 'i1',
+        studentId: 'stu-1',
+        classId: 'cls-1',
+        subject: 'Math',
+        assessmentName: 'Test 1',
+        assessmentType: 'test',
+        term: 'Term 1',
+        score: 95,
+        maxScore: 100,
+        percentage: 95,
+        letterGrade: 'A',
+        gpaPoints: 4.0,
+        teacherId: 'tch-1',
+        gradedAt: '2026-09-10',
+      },
+      {
+        id: 'g2',
+        instituteId: 'i1',
+        studentId: 'stu-1',
+        classId: 'cls-1',
+        subject: 'English',
+        assessmentName: 'Test 1',
+        assessmentType: 'test',
+        term: 'Term 1',
+        score: 85,
+        maxScore: 100,
+        percentage: 85,
+        letterGrade: 'B',
+        gpaPoints: 3.0,
+        teacherId: 'tch-1',
+        gradedAt: '2026-09-10',
+      },
+    ]);
+    assert.equal(summary.averagePercentage, 90);
+    assert.equal(summary.gpa, 3.5);
+    assert.equal(summary.letterGrade, 'A-');
+  });
+});
+
+describe('Subjects, section testing, daily workflows & RBAC', () => {
+  it('manages subjects and syncs class & teacher subject catalogs', () => {
+    const { bucket, admin, teacher, studentUser } = createFixtures();
+
+    // Non-admin blocked from modifying subjects
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('UPSERT_SUBJECT', { id: 'sub-phy', name: 'Physics' })
+        ),
+      /Administrator privileges required/
+    );
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          studentUser,
+          makeMutation('UPSERT_SUBJECT', { id: 'sub-phy', name: 'Physics' })
+        ),
+      /Insufficient permissions/
+    );
+
+    // Admin adds Physics linked to cls-10a and tch-1
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_SUBJECT', {
+        id: 'sub-phy',
+        code: 'phy-201',
+        name: 'Physics',
+        department: 'Sciences',
+        credits: 4,
+        weeklyPeriods: 5,
+        passingScore: 65,
+        maxScore: 100,
+        teacherIds: ['tch-1'],
+        classIds: ['cls-10a'],
+        status: 'active',
+      })
+    );
+
+    const added = bucket.subjects.find((s) => s.id === 'sub-phy');
+    assert.ok(added);
+    assert.equal(added.code, 'PHY-201');
+    assert.ok(bucket.classes.find((c) => c.id === 'cls-10a')?.subjects.includes('Physics'));
+    assert.ok(bucket.teachers.find((t) => t.id === 'tch-1')?.subjects.includes('Physics'));
+
+    // Admin removes Physics -> cleans up class and teacher subject arrays
+    applyInstituteMutation(bucket, admin, makeMutation('DELETE_SUBJECT', { id: 'sub-phy' }));
+    assert.equal(bucket.subjects.some((s) => s.id === 'sub-phy'), false);
+    assert.equal(bucket.classes.find((c) => c.id === 'cls-10a')?.subjects.includes('Physics'), false);
+    assert.equal(bucket.teachers.find((t) => t.id === 'tch-1')?.subjects.includes('Physics'), false);
+  });
+
+  it('records batch section test grades and calculates letter grades', () => {
+    const { bucket, teacher } = createFixtures();
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('UPSERT_BATCH_GRADES', {
+        entries: [
+          {
+            id: 'grd-t1-s1',
+            studentId: 'stu-1',
+            classId: 'cls-10a',
+            subject: 'Mathematics',
+            assessmentName: 'Unit 1 Checkpoint',
+            assessmentType: 'test',
+            term: 'Term 1',
+            score: 47,
+            maxScore: 50,
+            remarks: 'Strong algebraic reasoning',
+          },
+          {
+            id: 'grd-t1-s2',
+            studentId: 'stu-2',
+            classId: 'cls-10a',
+            subject: 'Mathematics',
+            assessmentName: 'Unit 1 Checkpoint',
+            assessmentType: 'test',
+            term: 'Term 1',
+            score: 39,
+            maxScore: 50,
+          },
+        ],
+      })
+    );
+
+    assert.equal(bucket.grades.length, 2);
+    const s1Grade = bucket.grades.find((g) => g.studentId === 'stu-1');
+    const s2Grade = bucket.grades.find((g) => g.studentId === 'stu-2');
+    assert.equal(s1Grade?.percentage, 94);
+    assert.equal(s1Grade?.letterGrade, 'A');
+    assert.equal(s2Grade?.percentage, 78);
+    assert.equal(s2Grade?.letterGrade, 'C+');
+  });
+
+  it('supports batch daily roll call, timetable slots, leave workflow, and homework review', () => {
+    const { bucket, admin, teacher, studentUser, parentUser } = createFixtures();
+
+    // Batch roll call
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('UPSERT_BATCH_ATTENDANCE', {
+        entries: [
+          { studentId: 'stu-1', classId: 'cls-10a', date: '2026-09-14', status: 'present' },
+          {
+            studentId: 'stu-2',
+            classId: 'cls-10a',
+            date: '2026-09-14',
+            status: 'late',
+            note: 'Bus delayed 10m',
+          },
+        ],
+      })
+    );
+    assert.equal(bucket.attendance.length, 2);
+    assert.equal(bucket.attendance.find((a) => a.studentId === 'stu-2')?.note, 'Bus delayed 10m');
+
+    // Weekly timetable slot upsert & delete
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_TIMETABLE_SLOT', {
+        id: 'tt-cls-10a-Mon-1',
+        classId: 'cls-10a',
+        dayOfWeek: 'Mon',
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:20',
+        subject: 'Mathematics',
+        teacherId: 'tch-1',
+        room: 'Room 101',
+      })
+    );
+    assert.equal(bucket.timetable?.length, 1);
+
+    // Leave request submission & RBAC
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          parentUser,
+          makeMutation('SUBMIT_LEAVE_REQUEST', {
+            studentId: 'stu-2', // not linked to parentUser
+            startDate: '2026-09-15',
+            endDate: '2026-09-16',
+            reason: 'Unauthorized child',
+          })
+        ),
+      /linked students/
+    );
+
+    applyInstituteMutation(
+      bucket,
+      parentUser,
+      makeMutation('SUBMIT_LEAVE_REQUEST', {
+        id: 'lv-stu-1',
+        studentId: 'stu-1',
+        category: 'family',
+        startDate: '2026-09-15',
+        endDate: '2026-09-16',
+        reason: 'Family travel',
+      })
+    );
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('SUBMIT_LEAVE_REQUEST', {
+        id: 'lv-tch-1',
+        category: 'academic',
+        startDate: '2026-09-20',
+        endDate: '2026-09-20',
+        reason: 'Curriculum conference',
+      })
+    );
+
+    // Teachers can approve student leaves, but cannot approve teacher leaves
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('REVIEW_LEAVE_REQUEST', {
+        id: 'lv-stu-1',
+        status: 'approved',
+        reviewNote: 'Excused',
+      })
+    );
+    assert.equal(bucket.leaveRequests?.find((l) => l.id === 'lv-stu-1')?.status, 'approved');
+
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('REVIEW_LEAVE_REQUEST', { id: 'lv-tch-1', status: 'approved' })
+        ),
+      /Only administrators can review faculty leave requests/
+    );
+
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('REVIEW_LEAVE_REQUEST', { id: 'lv-tch-1', status: 'rejected', reviewNote: 'Coverage needed' })
+    );
+    assert.equal(bucket.leaveRequests?.find((l) => l.id === 'lv-tch-1')?.status, 'rejected');
+
+    // Homework submission & teacher review
+    applyInstituteMutation(
+      bucket,
+      studentUser,
+      makeMutation('TOGGLE_HOMEWORK_SUBMISSION', {
+        homeworkId: 'hw-1',
+        studentId: 'stu-1',
+        status: 'submitted',
+      })
+    );
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          studentUser,
+          makeMutation('TOGGLE_HOMEWORK_SUBMISSION', {
+            homeworkId: 'hw-1',
+            studentId: 'stu-1',
+            status: 'reviewed',
+          })
+        ),
+      /Only teachers or administrators/
+    );
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('TOGGLE_HOMEWORK_SUBMISSION', {
+        homeworkId: 'hw-1',
+        studentId: 'stu-1',
+        status: 'reviewed',
+        note: 'Clear step-by-step work',
+      })
+    );
+    assert.equal(bucket.homework[0].submissions['stu-1'].status, 'reviewed');
+    assert.equal(bucket.homework[0].submissions['stu-1'].note, 'Clear step-by-step work');
+
+    // Delete timetable slot cleanup
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('DELETE_TIMETABLE_SLOT', { id: 'tt-cls-10a-Mon-1' })
+    );
+    assert.equal(bucket.timetable?.length, 0);
+  });
+});
+
+describe('Role-scoped bundles & optimistic client updates', () => {
+  it('isolates student/parent views from peer fees, payroll, and staff notices', () => {
+    const { bucket, admin, studentUser, store } = createFixtures();
+    const adminBundleAdminView = buildRoleScopedBundle(bucket, admin, false, store, 'v1');
+    assert.equal(adminBundleAdminView.students.length, 2);
+    assert.equal(adminBundleAdminView.fees.length, 2);
+    assert.equal(adminBundleAdminView.syncVersion, 'v1');
+
+    const studentScoped = buildRoleScopedBundle(bucket, studentUser, false, store, 'v1');
+    assert.deepEqual(
+      studentScoped.students.map((s) => s.id),
+      ['stu-1']
+    );
+    assert.deepEqual(
+      studentScoped.fees.map((f) => f.studentId),
+      ['stu-1']
+    );
+    assert.deepEqual(
+      studentScoped.announcements.map((a) => a.id),
+      ['ann-1']
+    );
+    assert.equal(studentScoped.admins, undefined);
+  });
+
+  it('mirrors optimistic subject, batch grade, and leave updates client-side', () => {
+    const { bucket, admin, store } = createFixtures();
+    const initial: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    const afterSubject = applyOptimisticMutation(
+      initial,
+      makeMutation('UPSERT_SUBJECT', {
+        id: 'sub-bio',
+        code: 'BIO-101',
+        name: 'Biology',
+        classIds: ['cls-10a'],
+        teacherIds: ['tch-1'],
+        status: 'active',
+      }),
+      admin.displayName
+    );
+    assert.equal(afterSubject.subjects.length, 2);
+    assert.ok(afterSubject.classes[0].subjects.includes('Biology'));
+
+    const afterGrades = applyOptimisticMutation(
+      afterSubject,
+      makeMutation('UPSERT_BATCH_GRADES', {
+        entries: [
+          {
+            id: 'grd-opt-1',
+            studentId: 'stu-1',
+            classId: 'cls-10a',
+            subject: 'Biology',
+            assessmentName: 'Quiz 1',
+            assessmentType: 'quiz',
+            term: 'Term 1',
+            score: 18,
+            maxScore: 20,
+          },
+        ],
+      }),
+      admin.displayName
+    );
+    assert.equal(afterGrades.grades.length, 1);
+    assert.equal(afterGrades.grades[0].percentage, 90);
+    assert.equal(afterGrades.grades[0].letterGrade, 'A-');
+  });
+});
+
+describe('Express API surface', () => {
+  it('serves /api/health and enforces auth on protected endpoints', async () => {
+    process.env.DISABLE_SERVER_LISTEN = 'true';
+    const { createApiApp } = await import('../server.ts');
+    const app = createApiApp();
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const address = srv.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    try {
+      const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const healthJson = (await healthRes.json()) as { ok: boolean };
+      assert.equal(healthJson.ok, true);
+
+      const unauthedBundle = await fetch(`http://127.0.0.1:${port}/api/institute/bundle`);
+      assert.equal(unauthedBundle.status, 401);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+});

@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   FileDown,
   MessageCircle,
   Plus,
+  Search,
 } from 'lucide-react';
 import type { FeeInvoice, InstituteBundle, UserRole } from '../types/school';
 import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
+import { downloadCsv } from '../utils/csv';
 import { exportFeeReceiptPdf } from '../services/pdfGenerator';
 
 interface FeesModuleProps {
@@ -24,11 +27,12 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const [filterStatus, setFilterStatus] = useState<'all' | FeeInvoice['status']>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [showAddInvoice, setShowAddInvoice] = useState(false);
 
   const [studentId, setStudentId] = useState(bundle.students[0]?.id || '');
   const [title, setTitle] = useState('Term 3 Tuition & Lab Fee');
-  const [term, setTerm] = useState('Term 3');
+  const [term] = useState('Term 3');
   const [amountDue, setAmountDue] = useState('1450');
   const [dueDate, setDueDate] = useState('2026-12-28');
 
@@ -36,14 +40,41 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('Bank Transfer');
 
-  const filteredInvoices = bundle.fees.filter(
-    (f) => filterStatus === 'all' || f.status === filterStatus
-  );
+  const statusCounts = useMemo(() => {
+    const counts = {
+      all: bundle.fees.length,
+      paid: 0,
+      partial: 0,
+      unpaid: 0,
+      overdue: 0,
+    };
+    for (const f of bundle.fees) {
+      counts[f.status] = (counts[f.status] || 0) + 1;
+    }
+    return counts;
+  }, [bundle.fees]);
+
+  const filteredInvoices = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bundle.fees.filter((f) => {
+      if (filterStatus !== 'all' && f.status !== filterStatus) return false;
+      if (q) {
+        const stu = bundle.students.find((s) => s.id === f.studentId);
+        const match =
+          f.title.toLowerCase().includes(q) ||
+          f.term.toLowerCase().includes(q) ||
+          (stu?.fullName || '').toLowerCase().includes(q) ||
+          (stu?.admissionNo || '').toLowerCase().includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [bundle.fees, bundle.students, filterStatus, searchQuery]);
 
   const totalDue = bundle.fees.reduce((a, f) => a + f.amountDue, 0);
   const totalPaid = bundle.fees.reduce((a, f) => a + f.amountPaid, 0);
   const totalOutstanding = Math.max(0, totalDue - totalPaid);
-  const overdueCount = bundle.fees.filter((f) => f.status === 'overdue').length;
+  const overdueCount = statusCounts.overdue;
 
   const handleCreateInvoice = (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,6 +102,28 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
     setPayAmount('');
   };
 
+  const handleExportCsv = () => {
+    const rows = filteredInvoices.map((inv) => {
+      const stu = bundle.students.find((s) => s.id === inv.studentId);
+      return [
+        stu?.admissionNo || '',
+        stu?.fullName || 'Student',
+        inv.title,
+        inv.term,
+        inv.dueDate,
+        inv.amountDue,
+        inv.amountPaid,
+        Math.max(0, inv.amountDue - inv.amountPaid),
+        inv.status,
+      ];
+    });
+    downloadCsv(
+      `${bundle.institute.code.toLowerCase()}-fee-ledger`,
+      ['Admission No', 'Student', 'Invoice', 'Term', 'Due Date', 'Billed', 'Paid', 'Balance', 'Status'],
+      rows
+    );
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
@@ -83,39 +136,50 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           </h1>
         </div>
 
-        {isAdmin && (
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => setShowAddInvoice((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[42px]"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[42px]"
           >
-            <Plus className="w-4 h-4" />
-            <span>Issue Fee Invoice</span>
+            <Download className="w-3.5 h-3.5 text-[#1B4332]" />
+            <span>Export CSV</span>
           </button>
-        )}
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowAddInvoice((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[42px]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Issue Fee Invoice</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* KPI Summary */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Total Billed</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
             {formatCurrency(totalDue)}
           </div>
         </div>
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Collected</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-[#16A34A] tabular-nums">
             {formatCurrency(totalPaid)}
           </div>
         </div>
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Outstanding Balance</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
             {formatCurrency(totalOutstanding)}
           </div>
         </div>
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Overdue Accounts</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-red-700 tabular-nums">
             {overdueCount}
@@ -126,7 +190,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       {showAddInvoice && isAdmin && (
         <form
           onSubmit={handleCreateInvoice}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
+          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
         >
           <h2 className="font-display text-lg font-semibold text-[#1E293B]">
             Create New Fee Invoice
@@ -200,7 +264,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       {payingInvoiceId && isAdmin && (
         <form
           onSubmit={handleConfirmPayment}
-          className="bg-white rounded-2xl border border-[#1B4332] p-5 flex flex-col sm:flex-row sm:items-end gap-3"
+          className="bg-white rounded-2xl border border-[#1B4332] p-5 flex flex-col sm:flex-row sm:items-end gap-3 animate-view-enter"
         >
           <div className="flex-1">
             <label className="block text-xs font-medium text-[#526071] mb-1">
@@ -248,20 +312,33 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
         </form>
       )}
 
-      {/* Filter Tabs */}
-      <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
-        {(['all', 'paid', 'partial', 'unpaid', 'overdue'] as const).map((status) => (
-          <button
-            key={status}
-            type="button"
-            onClick={() => setFilterStatus(status)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
-              filterStatus === status ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
-            }`}
-          >
-            {status}
-          </button>
-        ))}
+      {/* Search & Status Filter Strip */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
+          {(['all', 'paid', 'partial', 'unpaid', 'overdue'] as const).map((status) => (
+            <button
+              key={status}
+              type="button"
+              onClick={() => setFilterStatus(status)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
+                filterStatus === status ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+              }`}
+            >
+              {status} ({statusCounts[status]})
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search student, ID, or invoice..."
+            className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+          />
+        </div>
       </div>
 
       {/* Invoices Table */}
@@ -280,89 +357,97 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5DFD3] text-sm">
-              {filteredInvoices.map((inv) => {
-                const stu = bundle.students.find((s) => s.id === inv.studentId);
-                const balance = Math.max(0, inv.amountDue - inv.amountPaid);
+              {filteredInvoices.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-xs text-[#526071]">
+                    No invoices match your filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredInvoices.map((inv) => {
+                  const stu = bundle.students.find((s) => s.id === inv.studentId);
+                  const balance = Math.max(0, inv.amountDue - inv.amountPaid);
 
-                return (
-                  <tr key={inv.id} className="hover:bg-[#FAF8F4]/70">
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-[#1E293B]">
-                        {stu?.fullName || 'Student'}
-                      </div>
-                      <div className="font-mono text-xs text-[#526071]">{stu?.admissionNo}</div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-[#1E293B]">{inv.title}</div>
-                      <div className="text-xs text-[#526071]">{inv.term}</div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-[#526071] tabular-nums">
-                      {inv.dueDate}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
-                      {formatCurrency(inv.amountDue)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-[#1B4332] tabular-nums">
-                      {formatCurrency(inv.amountPaid)}
-                    </td>
-                    <td className="py-3 px-4 text-xs font-semibold uppercase">
-                      {inv.status === 'paid' && <span className="text-[#16A34A]">Paid</span>}
-                      {inv.status === 'partial' && <span className="text-amber-700">Partial</span>}
-                      {inv.status === 'unpaid' && <span className="text-[#526071]">Unpaid</span>}
-                      {inv.status === 'overdue' && <span className="text-red-700">Overdue</span>}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        {inv.amountPaid > 0 && stu && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              exportFeeReceiptPdf({
-                                institute: bundle.institute,
-                                student: stu,
-                                invoice: inv,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4]"
-                          >
-                            <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
-                            <span>Receipt</span>
-                          </button>
-                        )}
-                        {isAdmin && balance > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPayingInvoiceId(inv.id);
-                              setPayAmount(String(balance));
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#FAF8F4] hover:bg-[#2D6A4F]"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Pay</span>
-                          </button>
-                        )}
-                        {isAdmin && balance > 0 && stu && (
-                          <a
-                            href={buildWhatsAppLink(
-                              stu.guardianPhone,
-                              `Hello ${stu.guardianName}, friendly fee reminder from ${bundle.institute.name} for ${stu.fullName}: ${inv.title} has an outstanding balance of ${formatCurrency(
-                                balance
-                              )} (due ${inv.dueDate}). Thank you!`
-                            )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4]"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>Remind</span>
-                          </a>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
+                  return (
+                    <tr key={inv.id} className="hover:bg-[#FAF8F4]/70">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#1E293B]">
+                          {stu?.fullName || 'Student'}
+                        </div>
+                        <div className="font-mono text-xs text-[#526071]">{stu?.admissionNo}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-[#1E293B]">{inv.title}</div>
+                        <div className="text-xs text-[#526071]">{inv.term}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-[#526071] tabular-nums">
+                        {inv.dueDate}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                        {formatCurrency(inv.amountDue)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-[#1B4332] tabular-nums">
+                        {formatCurrency(inv.amountPaid)}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-semibold uppercase">
+                        {inv.status === 'paid' && <span className="text-[#16A34A]">Paid</span>}
+                        {inv.status === 'partial' && <span className="text-amber-700">Partial</span>}
+                        {inv.status === 'unpaid' && <span className="text-[#526071]">Unpaid</span>}
+                        {inv.status === 'overdue' && <span className="text-red-700">Overdue</span>}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          {inv.amountPaid > 0 && stu && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                exportFeeReceiptPdf({
+                                  institute: bundle.institute,
+                                  student: stu,
+                                  invoice: inv,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4]"
+                            >
+                              <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
+                              <span>Receipt</span>
+                            </button>
+                          )}
+                          {isAdmin && balance > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayingInvoiceId(inv.id);
+                                setPayAmount(String(balance));
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#FAF8F4] hover:bg-[#2D6A4F]"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Pay</span>
+                            </button>
+                          )}
+                          {isAdmin && balance > 0 && stu && (
+                            <a
+                              href={buildWhatsAppLink(
+                                stu.guardianPhone,
+                                `Hello ${stu.guardianName}, friendly fee reminder from ${bundle.institute.name} for ${stu.fullName}: ${inv.title} has an outstanding balance of ${formatCurrency(
+                                  balance
+                                )} (due ${inv.dueDate}). Thank you!`
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4]"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Remind</span>
+                            </a>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

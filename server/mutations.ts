@@ -4,21 +4,28 @@ import type {
   AttendanceRecord,
   CalendarEvent,
   ClassSection,
+  DayOfWeek,
   FeeInvoice,
   GradeRecord,
   HomeworkAssignment,
   Institute,
   InstituteBundle,
+  LeaveRequest,
   PayrollRecord,
   PendingSyncMutation,
   SessionUser,
   StudentRecord,
+  SubjectRecord,
   TeacherAttendanceRecord,
   TeacherProfile,
+  TimetableSlot,
 } from '../src/types/school.ts';
+import { compactRecord } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
+
+const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export function toSessionUser(u: StoredUser): SessionUser {
   return {
@@ -41,9 +48,12 @@ export function buildRoleScopedBundle(
   bucket: InstituteDataBucket,
   user: StoredUser,
   r2Configured: boolean,
-  store?: PersistedStore
+  store?: PersistedStore,
+  syncVersion?: string
 ): InstituteBundle {
   const now = new Date().toISOString();
+  const allTimetable = bucket.timetable || [];
+  const allLeaves = bucket.leaveRequests || [];
 
   if (user.role === 'admin' || user.role === 'teacher') {
     const admins: AdminAccountSummary[] | undefined =
@@ -65,11 +75,21 @@ export function buildRoleScopedBundle(
     const credentialStatuses =
       user.role === 'admin' && store ? buildCredentialStatuses(store, bucket) : undefined;
 
+    const scopedLeaves =
+      user.role === 'admin'
+        ? allLeaves
+        : allLeaves.filter(
+            (l) => l.requesterRole !== 'teacher' || l.teacherId === user.teacherId
+          );
+
     return {
       institute: bucket.institute,
       classes: bucket.classes,
+      subjects: bucket.subjects || [],
+      timetable: allTimetable,
       students: bucket.students,
       attendance: bucket.attendance,
+      leaveRequests: scopedLeaves,
       grades: bucket.grades,
       homework: bucket.homework,
       fees: user.role === 'admin' ? bucket.fees : [],
@@ -86,26 +106,34 @@ export function buildRoleScopedBundle(
       announcements: bucket.announcements.filter(
         (a) => a.targetRole === 'all' || a.targetRole === user.role
       ),
-      admins,
-      credentialStatuses,
+      ...(admins ? { admins } : {}),
+      ...(credentialStatuses ? { credentialStatuses } : {}),
       r2Configured,
       lastSyncedAt: now,
+      ...(syncVersion ? { syncVersion } : {}),
     };
   }
 
   const allowedIds = new Set(
-    user.role === 'student' && user.studentId
-      ? [user.studentId]
-      : user.linkedStudentIds
+    user.role === 'student' && user.studentId ? [user.studentId] : user.linkedStudentIds
   );
   const myStudents = bucket.students.filter((s) => allowedIds.has(s.id));
   const myClassIds = new Set(myStudents.map((s) => s.classId));
+  const allSubjects = bucket.subjects || [];
+  const scopedSubjects = allSubjects.filter(
+    (sub) =>
+      sub.status === 'active' &&
+      (sub.classIds.length === 0 || sub.classIds.some((cid) => myClassIds.has(cid)))
+  );
 
   return {
     institute: bucket.institute,
     classes: bucket.classes.filter((c) => myClassIds.has(c.id)),
+    subjects: scopedSubjects,
+    timetable: allTimetable.filter((t) => myClassIds.has(t.classId)),
     students: myStudents,
     attendance: bucket.attendance.filter((a) => allowedIds.has(a.studentId)),
+    leaveRequests: allLeaves.filter((l) => Boolean(l.studentId && allowedIds.has(l.studentId))),
     grades: bucket.grades.filter((g) => allowedIds.has(g.studentId)),
     homework: bucket.homework.filter((h) => myClassIds.has(h.classId)),
     fees: bucket.fees.filter((f) => allowedIds.has(f.studentId)),
@@ -120,6 +148,7 @@ export function buildRoleScopedBundle(
     ),
     r2Configured,
     lastSyncedAt: now,
+    ...(syncVersion ? { syncVersion } : {}),
   };
 }
 
@@ -129,6 +158,9 @@ export function applyInstituteMutation(
   m: PendingSyncMutation
 ): void {
   const payload = (m.payload || {}) as Record<string, unknown>;
+  if (!Array.isArray(bucket.timetable)) bucket.timetable = [];
+  if (!Array.isArray(bucket.leaveRequests)) bucket.leaveRequests = [];
+  if (!Array.isArray(bucket.subjects)) bucket.subjects = [];
 
   if (m.type === 'TOGGLE_HOMEWORK_SUBMISSION') {
     const homeworkId = String(payload.homeworkId || '');
@@ -140,13 +172,84 @@ export function applyInstituteMutation(
     if (user.role === 'parent' && !user.linkedStudentIds.includes(studentId)) {
       throw new Error('Parents can only view or update linked children');
     }
+    if (status === 'reviewed' && user.role !== 'admin' && user.role !== 'teacher') {
+      throw new Error('Only teachers or administrators can mark homework reviewed');
+    }
     const hw = bucket.homework.find((h) => h.id === homeworkId);
     if (hw && (status === 'pending' || status === 'submitted' || status === 'reviewed')) {
+      const prev = hw.submissions[studentId];
+      const nextNote =
+        typeof payload.note === 'string' ? payload.note.trim().slice(0, 240) : prev?.note;
       hw.submissions[studentId] = {
         status,
-        submittedAt: status === 'submitted' ? new Date().toISOString().slice(0, 10) : undefined,
+        ...(status === 'submitted'
+          ? { submittedAt: new Date().toISOString().slice(0, 10) }
+          : prev?.submittedAt && status === 'reviewed'
+          ? { submittedAt: prev.submittedAt }
+          : {}),
+        ...(nextNote ? { note: nextNote } : {}),
       };
     }
+    return;
+  }
+
+  if (m.type === 'SUBMIT_LEAVE_REQUEST') {
+    const rec = payload as unknown as Partial<LeaveRequest>;
+    if (!rec.startDate || !rec.endDate || !rec.reason || !String(rec.reason).trim()) {
+      throw new Error('Leave start date, end date, and reason are required');
+    }
+    let requesterRole: LeaveRequest['requesterRole'] =
+      user.role === 'teacher' ? 'teacher' : user.role === 'parent' ? 'parent' : 'student';
+    let studentId = rec.studentId ? String(rec.studentId) : undefined;
+    let teacherId = rec.teacherId ? String(rec.teacherId) : undefined;
+
+    if (user.role === 'student') {
+      studentId = user.studentId || user.linkedStudentIds[0];
+      teacherId = undefined;
+      requesterRole = 'student';
+    } else if (user.role === 'parent') {
+      const targetStu = studentId || user.linkedStudentIds[0];
+      if (!targetStu || !user.linkedStudentIds.includes(targetStu)) {
+        throw new Error('Parents can only submit leave requests for linked students');
+      }
+      studentId = targetStu;
+      teacherId = undefined;
+      requesterRole = 'parent';
+    } else if (user.role === 'teacher') {
+      teacherId = user.teacherId || user.id;
+      studentId = undefined;
+      requesterRole = 'teacher';
+    } else if (user.role === 'admin') {
+      requesterRole = rec.requesterRole || (teacherId ? 'teacher' : 'student');
+    }
+
+    const stu = studentId ? bucket.students.find((s) => s.id === studentId) : undefined;
+    const tch = teacherId ? bucket.teachers.find((t) => t.id === teacherId) : undefined;
+    const applicantName =
+      String(rec.applicantName || stu?.fullName || tch?.fullName || user.displayName)
+        .trim()
+        .slice(0, 80);
+
+    const id = rec.id || `lv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const next = compactRecord({
+      id,
+      instituteId: bucket.institute.id,
+      requesterRole,
+      studentId,
+      teacherId,
+      applicantName,
+      category:
+        rec.category === 'family' || rec.category === 'academic' || rec.category === 'other'
+          ? rec.category
+          : 'sick',
+      startDate: String(rec.startDate).slice(0, 16),
+      endDate: String(rec.endDate).slice(0, 16),
+      reason: String(rec.reason).trim().slice(0, 320),
+      status: 'pending',
+      createdAt: new Date().toISOString().slice(0, 10),
+    }) as unknown as LeaveRequest;
+
+    bucket.leaveRequests.unshift(next);
     return;
   }
 
@@ -155,11 +258,28 @@ export function applyInstituteMutation(
   }
 
   switch (m.type) {
+    case 'REVIEW_LEAVE_REQUEST': {
+      const id = String(payload.id || '');
+      const status = payload.status === 'approved' ? 'approved' : 'rejected';
+      const target = bucket.leaveRequests.find((l) => l.id === id);
+      if (!target) return;
+      if (target.requesterRole === 'teacher' && user.role !== 'admin') {
+        throw new Error('Only administrators can review faculty leave requests');
+      }
+      target.status = status;
+      target.reviewedBy = user.displayName;
+      target.reviewedAt = new Date().toISOString().slice(0, 10);
+      if (typeof payload.reviewNote === 'string' && payload.reviewNote.trim()) {
+        target.reviewNote = payload.reviewNote.trim().slice(0, 200);
+      }
+      break;
+    }
+
     case 'UPSERT_ATTENDANCE': {
       const rec = payload as unknown as AttendanceRecord;
       if (!rec.studentId || !rec.date || !rec.classId) return;
       const id = rec.id || `att-${rec.studentId}-${rec.date}`;
-      const next: AttendanceRecord = {
+      const next = compactRecord({
         id,
         instituteId: bucket.institute.id,
         studentId: String(rec.studentId),
@@ -167,14 +287,42 @@ export function applyInstituteMutation(
         date: String(rec.date),
         status: rec.status,
         markedBy: user.teacherId || user.id,
-        note: rec.note ? String(rec.note).slice(0, 200) : undefined,
+        note: rec.note ? String(rec.note).trim().slice(0, 200) : undefined,
         updatedAt: new Date().toISOString(),
-      };
+      }) as unknown as AttendanceRecord;
       const idx = bucket.attendance.findIndex(
         (a) => a.studentId === next.studentId && a.date === next.date
       );
       if (idx >= 0) bucket.attendance[idx] = next;
       else bucket.attendance.push(next);
+      break;
+    }
+
+    case 'UPSERT_BATCH_ATTENDANCE': {
+      const entries = Array.isArray(payload.entries)
+        ? (payload.entries as Array<Partial<AttendanceRecord>>)
+        : [];
+      const nowIso = new Date().toISOString();
+      for (const rec of entries) {
+        if (!rec.studentId || !rec.date || !rec.classId || !rec.status) continue;
+        const id = rec.id || `att-${rec.studentId}-${rec.date}`;
+        const next = compactRecord({
+          id,
+          instituteId: bucket.institute.id,
+          studentId: String(rec.studentId),
+          classId: String(rec.classId),
+          date: String(rec.date),
+          status: rec.status,
+          markedBy: user.teacherId || user.id,
+          note: rec.note ? String(rec.note).trim().slice(0, 200) : undefined,
+          updatedAt: nowIso,
+        }) as unknown as AttendanceRecord;
+        const idx = bucket.attendance.findIndex(
+          (a) => a.studentId === next.studentId && a.date === next.date
+        );
+        if (idx >= 0) bucket.attendance[idx] = next;
+        else bucket.attendance.push(next);
+      }
       break;
     }
 
@@ -185,27 +333,70 @@ export function applyInstituteMutation(
       const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
       const comp = computeLetterAndGpa(score, maxScore);
       const id = rec.id || `grd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const next: GradeRecord = {
-        id,
-        instituteId: bucket.institute.id,
-        studentId: String(rec.studentId),
-        classId: String(rec.classId || ''),
-        subject: String(rec.subject),
-        assessmentName: String(rec.assessmentName).slice(0, 120),
-        assessmentType: rec.assessmentType || 'midterm',
-        term: String(rec.term || 'Term 3'),
-        score,
-        maxScore,
-        percentage: comp.percentage,
-        letterGrade: comp.letterGrade,
-        gpaPoints: comp.gpaPoints,
-        teacherId: user.teacherId || user.id,
-        remarks: rec.remarks ? String(rec.remarks).slice(0, 240) : '',
-        gradedAt: String(rec.gradedAt || new Date().toISOString().slice(0, 10)),
-      };
+      const next = compactRecord(
+        {
+          id,
+          instituteId: bucket.institute.id,
+          studentId: String(rec.studentId),
+          classId: String(rec.classId || ''),
+          subject: String(rec.subject),
+          assessmentName: String(rec.assessmentName).slice(0, 120),
+          assessmentType: rec.assessmentType || 'midterm',
+          term: String(rec.term || 'Term 3'),
+          score,
+          maxScore,
+          percentage: comp.percentage,
+          letterGrade: comp.letterGrade,
+          gpaPoints: comp.gpaPoints,
+          teacherId: user.teacherId || user.id,
+          remarks: rec.remarks ? String(rec.remarks).trim().slice(0, 240) : undefined,
+          gradedAt: String(rec.gradedAt || new Date().toISOString().slice(0, 10)),
+        },
+        { keepEmptyStrings: ['classId'] }
+      ) as unknown as GradeRecord;
       const idx = bucket.grades.findIndex((g) => g.id === next.id);
       if (idx >= 0) bucket.grades[idx] = next;
       else bucket.grades.unshift(next);
+      break;
+    }
+
+    case 'UPSERT_BATCH_GRADES': {
+      const entries = Array.isArray(payload.entries)
+        ? (payload.entries as Array<Partial<GradeRecord>>)
+        : [];
+      for (const rec of entries) {
+        if (!rec.studentId || !rec.subject || !rec.assessmentName) continue;
+        const score = Number(rec.score ?? 0);
+        const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
+        const comp = computeLetterAndGpa(score, maxScore);
+        const id =
+          rec.id ||
+          `grd-${rec.studentId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const next = compactRecord(
+          {
+            id,
+            instituteId: bucket.institute.id,
+            studentId: String(rec.studentId),
+            classId: String(rec.classId || ''),
+            subject: String(rec.subject),
+            assessmentName: String(rec.assessmentName).slice(0, 120),
+            assessmentType: rec.assessmentType || 'test',
+            term: String(rec.term || 'Term 3'),
+            score,
+            maxScore,
+            percentage: comp.percentage,
+            letterGrade: comp.letterGrade,
+            gpaPoints: comp.gpaPoints,
+            teacherId: user.teacherId || user.id,
+            remarks: rec.remarks ? String(rec.remarks).trim().slice(0, 240) : undefined,
+            gradedAt: String(rec.gradedAt || new Date().toISOString().slice(0, 10)),
+          },
+          { keepEmptyStrings: ['classId'] }
+        ) as unknown as GradeRecord;
+        const idx = bucket.grades.findIndex((g) => g.id === next.id);
+        if (idx >= 0) bucket.grades[idx] = next;
+        else bucket.grades.unshift(next);
+      }
       break;
     }
 
@@ -220,21 +411,24 @@ export function applyInstituteMutation(
       if (!rec.classId || !rec.subject || !rec.title) return;
       const id = rec.id || `hw-${Date.now()}`;
       const existing = bucket.homework.find((h) => h.id === id);
-      const next: HomeworkAssignment = {
-        id,
-        instituteId: bucket.institute.id,
-        classId: String(rec.classId),
-        subject: String(rec.subject),
-        title: String(rec.title).slice(0, 140),
-        description: String(rec.description || '').slice(0, 1000),
-        dueDate: String(rec.dueDate || new Date().toISOString().slice(0, 10)),
-        teacherId: user.teacherId || user.id,
-        teacherName: user.displayName,
-        attachmentKey: rec.attachmentKey ? String(rec.attachmentKey) : existing?.attachmentKey,
-        attachmentName: rec.attachmentName ? String(rec.attachmentName) : existing?.attachmentName,
-        submissions: existing?.submissions || {},
-        createdAt: existing?.createdAt || new Date().toISOString().slice(0, 10),
-      };
+      const next = compactRecord(
+        {
+          id,
+          instituteId: bucket.institute.id,
+          classId: String(rec.classId),
+          subject: String(rec.subject),
+          title: String(rec.title).slice(0, 140),
+          description: String(rec.description || '').slice(0, 1000),
+          dueDate: String(rec.dueDate || new Date().toISOString().slice(0, 10)),
+          teacherId: user.teacherId || user.id,
+          teacherName: user.displayName,
+          attachmentKey: rec.attachmentKey ? String(rec.attachmentKey) : existing?.attachmentKey,
+          attachmentName: rec.attachmentName ? String(rec.attachmentName) : existing?.attachmentName,
+          submissions: existing?.submissions || {},
+          createdAt: existing?.createdAt || new Date().toISOString().slice(0, 10),
+        },
+        { keepEmptyStrings: ['description'] }
+      ) as unknown as HomeworkAssignment;
       const idx = bucket.homework.findIndex((h) => h.id === id);
       if (idx >= 0) bucket.homework[idx] = next;
       else bucket.homework.unshift(next);
@@ -245,17 +439,20 @@ export function applyInstituteMutation(
       const rec = payload as unknown as Partial<CalendarEvent>;
       if (!rec.title || !rec.date) return;
       const id = rec.id || `evt-${Date.now()}`;
-      const next: CalendarEvent = {
-        id,
-        instituteId: bucket.institute.id,
-        title: String(rec.title).slice(0, 120),
-        date: String(rec.date),
-        endDate: rec.endDate ? String(rec.endDate) : undefined,
-        category: rec.category || 'event',
-        audience: rec.audience || 'all',
-        location: rec.location ? String(rec.location).slice(0, 120) : undefined,
-        description: String(rec.description || '').slice(0, 400),
-      };
+      const next = compactRecord(
+        {
+          id,
+          instituteId: bucket.institute.id,
+          title: String(rec.title).slice(0, 120),
+          date: String(rec.date),
+          endDate: rec.endDate ? String(rec.endDate) : undefined,
+          category: rec.category || 'event',
+          audience: rec.audience || 'all',
+          location: rec.location ? String(rec.location).slice(0, 120) : undefined,
+          description: String(rec.description || '').slice(0, 400),
+        },
+        { keepEmptyStrings: ['description'] }
+      ) as unknown as CalendarEvent;
       const idx = bucket.calendarEvents.findIndex((e) => e.id === id);
       if (idx >= 0) bucket.calendarEvents[idx] = next;
       else bucket.calendarEvents.push(next);
@@ -293,7 +490,7 @@ export function applyInstituteMutation(
       if (user.role !== 'admin' && teacherId !== user.teacherId) {
         throw new Error('Teachers can only mark their own attendance');
       }
-      const next: TeacherAttendanceRecord = {
+      const next = compactRecord({
         id: rec.id || `tatt-${teacherId}-${date}`,
         instituteId: bucket.institute.id,
         teacherId,
@@ -303,7 +500,7 @@ export function applyInstituteMutation(
           rec.checkInTime ||
           new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
         note: rec.note ? String(rec.note).slice(0, 160) : undefined,
-      };
+      }) as unknown as TeacherAttendanceRecord;
       const idx = bucket.teacherAttendance.findIndex(
         (t) => t.teacherId === teacherId && t.date === date
       );
@@ -312,6 +509,8 @@ export function applyInstituteMutation(
       break;
     }
 
+    case 'UPSERT_TIMETABLE_SLOT':
+    case 'DELETE_TIMETABLE_SLOT':
     case 'UPSERT_FEE':
     case 'RECORD_FEE_PAYMENT':
     case 'UPSERT_PAYROLL':
@@ -321,11 +520,37 @@ export function applyInstituteMutation(
     case 'DELETE_TEACHER':
     case 'UPSERT_CLASS':
     case 'DELETE_CLASS':
+    case 'UPSERT_SUBJECT':
+    case 'DELETE_SUBJECT':
     case 'UPDATE_INSTITUTE': {
       if (user.role !== 'admin') {
         throw new Error('Administrator privileges required');
       }
-      if (m.type === 'UPSERT_FEE') {
+      if (m.type === 'UPSERT_TIMETABLE_SLOT') {
+        const rec = payload as unknown as Partial<TimetableSlot>;
+        if (!rec.classId || !rec.subject || !rec.dayOfWeek) return;
+        const dayOfWeek = VALID_DAYS.includes(rec.dayOfWeek) ? rec.dayOfWeek : 'Mon';
+        const periodNumber = Math.max(1, Math.min(12, Number(rec.periodNumber ?? 1)));
+        const id = rec.id || `tt-${rec.classId}-${dayOfWeek}-${periodNumber}`;
+        const next = compactRecord({
+          id,
+          instituteId: bucket.institute.id,
+          classId: String(rec.classId),
+          dayOfWeek,
+          periodNumber,
+          startTime: String(rec.startTime || '08:30').slice(0, 10),
+          endTime: String(rec.endTime || '09:15').slice(0, 10),
+          subject: String(rec.subject).trim().slice(0, 80),
+          teacherId: rec.teacherId ? String(rec.teacherId) : undefined,
+          room: rec.room ? String(rec.room).trim().slice(0, 40) : undefined,
+        }) as unknown as TimetableSlot;
+        const idx = bucket.timetable.findIndex((t) => t.id === id);
+        if (idx >= 0) bucket.timetable[idx] = next;
+        else bucket.timetable.push(next);
+      } else if (m.type === 'DELETE_TIMETABLE_SLOT') {
+        const id = String(payload.id || '');
+        bucket.timetable = bucket.timetable.filter((t) => t.id !== id);
+      } else if (m.type === 'UPSERT_FEE') {
         const rec = payload as unknown as Partial<FeeInvoice>;
         if (!rec.studentId || !rec.title) return;
         const amountDue = Math.max(0, Number(rec.amountDue ?? 0));
@@ -333,7 +558,7 @@ export function applyInstituteMutation(
         const status: FeeInvoice['status'] =
           amountPaid >= amountDue ? 'paid' : amountPaid > 0 ? 'partial' : rec.status || 'unpaid';
         const id = rec.id || `fee-${Date.now()}`;
-        const next: FeeInvoice = {
+        const next = compactRecord({
           id,
           instituteId: bucket.institute.id,
           studentId: String(rec.studentId),
@@ -347,7 +572,7 @@ export function applyInstituteMutation(
             amountPaid > 0 ? rec.receiptNo || `RCP-${Date.now().toString().slice(-5)}` : undefined,
           paymentMethod: rec.paymentMethod,
           paidAt: amountPaid > 0 ? rec.paidAt || new Date().toISOString().slice(0, 10) : undefined,
-        };
+        }) as unknown as FeeInvoice;
         const idx = bucket.fees.findIndex((f) => f.id === id);
         if (idx >= 0) bucket.fees[idx] = next;
         else bucket.fees.unshift(next);
@@ -371,7 +596,7 @@ export function applyInstituteMutation(
         const deductions = Math.max(0, Number(rec.deductions ?? 0));
         const netPay = Math.max(0, baseSalary + allowances - deductions);
         const id = rec.id || `pay-${rec.teacherId}-${rec.month}`;
-        const next: PayrollRecord = {
+        const next = compactRecord({
           id,
           instituteId: bucket.institute.id,
           teacherId: String(rec.teacherId),
@@ -387,9 +612,10 @@ export function applyInstituteMutation(
               : undefined,
           referenceNo:
             rec.paymentStatus === 'paid'
-              ? rec.referenceNo || `PAY-${rec.month.replace('-', '')}-${Date.now().toString().slice(-3)}`
+              ? rec.referenceNo ||
+                `PAY-${rec.month.replace('-', '')}-${Date.now().toString().slice(-3)}`
               : undefined,
-        };
+        }) as unknown as PayrollRecord;
         const idx = bucket.payroll.findIndex((p) => p.id === id);
         if (idx >= 0) bucket.payroll[idx] = next;
         else bucket.payroll.unshift(next);
@@ -421,6 +647,132 @@ export function applyInstituteMutation(
       } else if (m.type === 'DELETE_CLASS') {
         const id = String(payload.id || '');
         bucket.classes = bucket.classes.filter((c) => c.id !== id);
+        bucket.timetable = bucket.timetable.filter((t) => t.classId !== id);
+        bucket.subjects = bucket.subjects.map((sub) => ({
+          ...sub,
+          classIds: sub.classIds.filter((cid) => cid !== id),
+        }));
+      } else if (m.type === 'UPSERT_SUBJECT') {
+        const rec = payload as unknown as Partial<SubjectRecord>;
+        if (!rec.name || !String(rec.name).trim()) return;
+        const id = rec.id || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const existing = bucket.subjects.find((s) => s.id === id);
+        const name = String(rec.name).trim().slice(0, 80);
+        const rawCode = String(
+          rec.code ||
+            existing?.code ||
+            `${name
+              .replace(/[^a-zA-Z0-9]/g, '')
+              .slice(0, 4)
+              .toUpperCase() || 'SUB'}-${Math.floor(100 + Math.random() * 900)}`
+        )
+          .trim()
+          .toUpperCase()
+          .slice(0, 24);
+        const teacherIds = Array.isArray(rec.teacherIds)
+          ? Array.from(new Set(rec.teacherIds.map((t) => String(t).trim()).filter(Boolean)))
+          : existing?.teacherIds || [];
+        const classIds = Array.isArray(rec.classIds)
+          ? Array.from(new Set(rec.classIds.map((c) => String(c).trim()).filter(Boolean)))
+          : existing?.classIds || [];
+        const next: SubjectRecord = {
+          id,
+          instituteId: bucket.institute.id,
+          code: rawCode,
+          name,
+          department: String(rec.department ?? existing?.department ?? 'Academic Core')
+            .trim()
+            .slice(0, 60),
+          description: String(rec.description ?? existing?.description ?? '')
+            .trim()
+            .slice(0, 400),
+          credits: Math.max(0, Math.min(20, Number(rec.credits ?? existing?.credits ?? 3))),
+          weeklyPeriods: Math.max(
+            1,
+            Math.min(40, Number(rec.weeklyPeriods ?? existing?.weeklyPeriods ?? 4))
+          ),
+          passingScore: Math.max(
+            1,
+            Math.min(100, Number(rec.passingScore ?? existing?.passingScore ?? 60))
+          ),
+          maxScore: Math.max(1, Math.min(1000, Number(rec.maxScore ?? existing?.maxScore ?? 100))),
+          teacherIds,
+          classIds,
+          status: rec.status === 'archived' ? 'archived' : 'active',
+          createdAt: existing?.createdAt || new Date().toISOString().slice(0, 10),
+        };
+        const idx = bucket.subjects.findIndex((s) => s.id === id);
+        if (idx >= 0) bucket.subjects[idx] = next;
+        else bucket.subjects.push(next);
+
+        const prevName = existing?.name;
+        bucket.classes = bucket.classes.map((cls) => {
+          let subList = [...cls.subjects];
+          if (prevName && prevName !== next.name) {
+            subList = subList.filter((s) => s !== prevName);
+          }
+          if (next.status === 'active' && next.classIds.includes(cls.id)) {
+            if (!subList.includes(next.name)) subList.push(next.name);
+          } else if (existing && existing.classIds.includes(cls.id)) {
+            const stillReferenced = bucket.subjects.some(
+              (other) =>
+                other.id !== next.id &&
+                other.status === 'active' &&
+                other.name === next.name &&
+                other.classIds.includes(cls.id)
+            );
+            if (!stillReferenced) subList = subList.filter((s) => s !== next.name);
+          }
+          return { ...cls, subjects: subList };
+        });
+
+        bucket.teachers = bucket.teachers.map((tch) => {
+          let subList = [...tch.subjects];
+          if (prevName && prevName !== next.name) {
+            subList = subList.filter((s) => s !== prevName);
+          }
+          if (next.status === 'active' && next.teacherIds.includes(tch.id)) {
+            if (!subList.includes(next.name)) subList.push(next.name);
+          } else if (existing && existing.teacherIds.includes(tch.id)) {
+            const stillReferenced = bucket.subjects.some(
+              (other) =>
+                other.id !== next.id &&
+                other.status === 'active' &&
+                other.name === next.name &&
+                other.teacherIds.includes(tch.id)
+            );
+            if (!stillReferenced) subList = subList.filter((s) => s !== next.name);
+          }
+          return { ...tch, subjects: subList };
+        });
+      } else if (m.type === 'DELETE_SUBJECT') {
+        const id = String(payload.id || '');
+        const target = bucket.subjects.find((s) => s.id === id);
+        bucket.subjects = bucket.subjects.filter((s) => s.id !== id);
+        if (target) {
+          bucket.classes = bucket.classes.map((cls) => {
+            const stillReferenced = bucket.subjects.some(
+              (other) =>
+                other.status === 'active' &&
+                other.name === target.name &&
+                other.classIds.includes(cls.id)
+            );
+            return stillReferenced
+              ? cls
+              : { ...cls, subjects: cls.subjects.filter((s) => s !== target.name) };
+          });
+          bucket.teachers = bucket.teachers.map((tch) => {
+            const stillReferenced = bucket.subjects.some(
+              (other) =>
+                other.status === 'active' &&
+                other.name === target.name &&
+                other.teacherIds.includes(tch.id)
+            );
+            return stillReferenced
+              ? tch
+              : { ...tch, subjects: tch.subjects.filter((s) => s !== target.name) };
+          });
+        }
       } else if (m.type === 'UPSERT_TEACHER') {
         const rec = payload as unknown as Partial<TeacherProfile>;
         if (!rec.fullName) return;
@@ -432,23 +784,26 @@ export function applyInstituteMutation(
         const subjects = Array.isArray(rec.subjects)
           ? rec.subjects.map((s) => String(s).trim()).filter(Boolean)
           : existing?.subjects || ['General'];
-        const next: TeacherProfile = {
-          id,
-          instituteId: bucket.institute.id,
-          employeeNo: String(
-            rec.employeeNo || existing?.employeeNo || `FAC-${Date.now().toString().slice(-4)}`
-          ),
-          fullName: String(rec.fullName).trim().slice(0, 100),
-          email: String(rec.email ?? existing?.email ?? '').trim().toLowerCase(),
-          phone: String(rec.phone ?? existing?.phone ?? '').trim(),
-          department: String(rec.department ?? existing?.department ?? 'Academic Faculty').trim(),
-          subjects,
-          avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
-          baseSalary,
-          allowances,
-          deductions,
-          status: rec.status === 'on_leave' ? 'on_leave' : 'active',
-        };
+        const next = compactRecord(
+          {
+            id,
+            instituteId: bucket.institute.id,
+            employeeNo: String(
+              rec.employeeNo || existing?.employeeNo || `FAC-${Date.now().toString().slice(-4)}`
+            ),
+            fullName: String(rec.fullName).trim().slice(0, 100),
+            email: String(rec.email ?? existing?.email ?? '').trim().toLowerCase(),
+            phone: String(rec.phone ?? existing?.phone ?? '').trim(),
+            department: String(rec.department ?? existing?.department ?? 'Academic Faculty').trim(),
+            subjects,
+            avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
+            baseSalary,
+            allowances,
+            deductions,
+            status: rec.status === 'on_leave' ? 'on_leave' : 'active',
+          },
+          { keepEmptyStrings: ['email', 'phone'] }
+        ) as unknown as TeacherProfile;
         const idx = bucket.teachers.findIndex((t) => t.id === id);
         if (idx >= 0) bucket.teachers[idx] = next;
         else bucket.teachers.push(next);
@@ -458,33 +813,43 @@ export function applyInstituteMutation(
         bucket.classes = bucket.classes.map((c) =>
           c.classTeacherId === id ? { ...c, classTeacherId: '' } : c
         );
+        bucket.timetable = bucket.timetable.map((t) =>
+          t.teacherId === id ? { ...t, teacherId: undefined } : t
+        );
+        bucket.subjects = bucket.subjects.map((sub) => ({
+          ...sub,
+          teacherIds: sub.teacherIds.filter((tid) => tid !== id),
+        }));
       } else if (m.type === 'UPSERT_STUDENT') {
         const rec = payload as unknown as Partial<StudentRecord>;
         if (!rec.fullName || !rec.classId) return;
         const id = rec.id || `stu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
         const existing = bucket.students.find((s) => s.id === id);
         const cls = bucket.classes.find((c) => c.id === rec.classId);
-        const next: StudentRecord = {
-          id,
-          instituteId: bucket.institute.id,
-          admissionNo: String(
-            rec.admissionNo || existing?.admissionNo || `ADM-${Date.now().toString().slice(-4)}`
-          ),
-          fullName: String(rec.fullName).trim().slice(0, 100),
-          classId: String(rec.classId),
-          section: String(rec.section || cls?.section || existing?.section || 'A'),
-          rollNo: String(rec.rollNo || existing?.rollNo || '01').trim(),
-          phone: String(rec.phone ?? existing?.phone ?? '').trim(),
-          guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
-          guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),
-          guardianPhone: String(rec.guardianPhone ?? existing?.guardianPhone ?? '').trim(),
-          bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'O+'),
-          dob: String(rec.dob || existing?.dob || '2010-01-01'),
-          address: String(rec.address ?? existing?.address ?? ''),
-          photoUrl: rec.photoUrl ? String(rec.photoUrl) : existing?.photoUrl,
-          photoKey: rec.photoKey ? String(rec.photoKey) : existing?.photoKey,
-          status: rec.status === 'inactive' ? 'inactive' : 'active',
-        };
+        const next = compactRecord(
+          {
+            id,
+            instituteId: bucket.institute.id,
+            admissionNo: String(
+              rec.admissionNo || existing?.admissionNo || `ADM-${Date.now().toString().slice(-4)}`
+            ),
+            fullName: String(rec.fullName).trim().slice(0, 100),
+            classId: String(rec.classId),
+            section: String(rec.section || cls?.section || existing?.section || 'A'),
+            rollNo: String(rec.rollNo || existing?.rollNo || '01').trim(),
+            phone: String(rec.phone ?? existing?.phone ?? '').trim(),
+            guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
+            guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),
+            guardianPhone: String(rec.guardianPhone ?? existing?.guardianPhone ?? '').trim(),
+            bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'O+'),
+            dob: String(rec.dob || existing?.dob || '2010-01-01'),
+            address: String(rec.address ?? existing?.address ?? ''),
+            photoUrl: rec.photoUrl ? String(rec.photoUrl) : existing?.photoUrl,
+            photoKey: rec.photoKey ? String(rec.photoKey) : existing?.photoKey,
+            status: rec.status === 'inactive' ? 'inactive' : 'active',
+          },
+          { keepEmptyStrings: ['guardianEmail', 'guardianPhone', 'address'] }
+        ) as unknown as StudentRecord;
         const idx = bucket.students.findIndex((s) => s.id === id);
         if (idx >= 0) bucket.students[idx] = next;
         else bucket.students.push(next);
@@ -492,6 +857,7 @@ export function applyInstituteMutation(
         const id = String(payload.id || '');
         bucket.students = bucket.students.filter((s) => s.id !== id);
         bucket.attendance = bucket.attendance.filter((a) => a.studentId !== id);
+        bucket.leaveRequests = bucket.leaveRequests.filter((l) => l.studentId !== id);
         bucket.grades = bucket.grades.filter((g) => g.studentId !== id);
         bucket.fees = bucket.fees.filter((f) => f.studentId !== id);
       } else if (m.type === 'UPDATE_INSTITUTE') {

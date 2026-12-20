@@ -18,6 +18,10 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
     function memberPath(instituteId) {
       return /databases/$(database)/documents/institutes/$(instituteId)/members/$(request.auth.uid);
     }
@@ -26,16 +30,81 @@ service cloud.firestore {
       return isSignedIn() && exists(memberPath(instituteId));
     }
 
-    function memberRole(instituteId) {
-      return get(memberPath(instituteId)).data.role;
+    function memberData(instituteId) {
+      return get(memberPath(instituteId)).data;
     }
 
     function isInstituteAdmin(instituteId) {
-      return isInstituteMember(instituteId) && memberRole(instituteId) == 'admin';
+      return isInstituteMember(instituteId) && memberData(instituteId).role == 'admin';
     }
 
     function isInstituteStaff(instituteId) {
-      return isInstituteMember(instituteId) && (memberRole(instituteId) == 'admin' || memberRole(instituteId) == 'teacher');
+      return isInstituteMember(instituteId) && memberData(instituteId).role in ['admin', 'teacher'];
+    }
+
+    function isValidSubject(data, instituteId, subjectId) {
+      return data.keys().hasAll(['id', 'instituteId', 'code', 'name', 'status'])
+        && data.keys().hasOnly([
+          'id', 'instituteId', 'code', 'name', 'department', 'description',
+          'credits', 'weeklyPeriods', 'passingScore', 'maxScore',
+          'teacherIds', 'classIds', 'status', 'createdAt'
+        ])
+        && data.id == subjectId
+        && data.instituteId == instituteId
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 24
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('department' in data) || (data.department is string && data.department.size() <= 60))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 400))
+        && (!('credits' in data) || (data.credits is number && data.credits >= 0 && data.credits <= 20))
+        && (!('weeklyPeriods' in data) || (data.weeklyPeriods is number && data.weeklyPeriods >= 1 && data.weeklyPeriods <= 40))
+        && (!('passingScore' in data) || (data.passingScore is number && data.passingScore >= 1 && data.passingScore <= 100))
+        && (!('maxScore' in data) || (data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 1000))
+        && (!('teacherIds' in data) || (data.teacherIds is list && data.teacherIds.size() <= 50))
+        && (!('classIds' in data) || (data.classIds is list && data.classIds.size() <= 50))
+        && data.status in ['active', 'archived']
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 32));
+    }
+
+    function isValidTimetableSlot(data, instituteId, slotId) {
+      return data.keys().hasAll(['id', 'instituteId', 'classId', 'dayOfWeek', 'periodNumber', 'subject'])
+        && data.keys().hasOnly([
+          'id', 'instituteId', 'classId', 'dayOfWeek', 'periodNumber',
+          'startTime', 'endTime', 'subject', 'teacherId', 'room'
+        ])
+        && data.id == slotId
+        && data.instituteId == instituteId
+        && isValidId(data.classId)
+        && data.dayOfWeek in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+        && data.periodNumber is number && data.periodNumber >= 1 && data.periodNumber <= 12
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 10))
+        && (!('endTime' in data) || (data.endTime is string && data.endTime.size() <= 10))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 128))
+        && (!('room' in data) || (data.room is string && data.room.size() <= 40));
+    }
+
+    function isValidLeaveRequest(data, instituteId, reqId) {
+      return data.keys().hasAll(['id', 'instituteId', 'requesterRole', 'applicantName', 'startDate', 'endDate', 'reason', 'status'])
+        && data.keys().hasOnly([
+          'id', 'instituteId', 'requesterRole', 'studentId', 'teacherId',
+          'applicantName', 'category', 'startDate', 'endDate', 'reason',
+          'status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt'
+        ])
+        && data.id == reqId
+        && data.instituteId == instituteId
+        && data.requesterRole in ['student', 'parent', 'teacher']
+        && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 80
+        && data.startDate is string && data.startDate.size() >= 8 && data.startDate.size() <= 16
+        && data.endDate is string && data.endDate.size() >= 8 && data.endDate.size() <= 16
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 320
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('category' in data) || data.category in ['sick', 'family', 'academic', 'other'])
+        && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 128))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 128))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 80))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 16))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 200))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 16));
     }
 
     // User active workspace pointer (strictly self-owned)
@@ -60,7 +129,6 @@ service cloud.firestore {
         allow get: if isValidId(instituteId) && isValidId(memberId)
           && (request.auth.uid == memberId || isInstituteAdmin(instituteId));
         allow list: if isInstituteAdmin(instituteId);
-        // Creator can register themselves as admin on institute creation, or non-admin self-join
         allow create: if isSignedIn() && request.auth.uid == memberId && isValidId(memberId)
           && incoming().uid == request.auth.uid
           && (
@@ -75,26 +143,74 @@ service cloud.firestore {
         allow write: if isValidId(classId) && isInstituteAdmin(instituteId);
       }
 
+      match /subjects/{subjectId} {
+        allow read: if isInstituteMember(instituteId);
+        allow create: if isValidId(subjectId)
+          && isInstituteAdmin(instituteId)
+          && isValidSubject(incoming(), instituteId, subjectId);
+        allow update: if isValidId(subjectId)
+          && isInstituteAdmin(instituteId)
+          && isValidSubject(incoming(), instituteId, subjectId)
+          && incoming().id == existing().id
+          && incoming().instituteId == existing().instituteId;
+        allow delete: if isValidId(subjectId) && isInstituteAdmin(instituteId);
+      }
+
+      match /timetable/{slotId} {
+        allow read: if isInstituteMember(instituteId);
+        allow create: if isValidId(slotId)
+          && isInstituteAdmin(instituteId)
+          && isValidTimetableSlot(incoming(), instituteId, slotId);
+        allow update: if isValidId(slotId)
+          && isInstituteAdmin(instituteId)
+          && isValidTimetableSlot(incoming(), instituteId, slotId)
+          && incoming().id == existing().id
+          && incoming().instituteId == existing().instituteId;
+        allow delete: if isValidId(slotId) && isInstituteAdmin(instituteId);
+      }
+
+      match /leaveRequests/{reqId} {
+        allow list, get: if isInstituteStaff(instituteId)
+          || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds);
+        allow create: if isValidId(reqId)
+          && isInstituteMember(instituteId)
+          && isValidLeaveRequest(incoming(), instituteId, reqId)
+          && incoming().status == 'pending'
+          && (
+            isInstituteAdmin(instituteId)
+            || (incoming().requesterRole == 'teacher' && memberData(instituteId).role == 'teacher')
+            || (incoming().requesterRole in ['student', 'parent'] && incoming().studentId in memberData(instituteId).linkedStudentIds)
+          );
+        allow update: if isValidId(reqId)
+          && isInstituteStaff(instituteId)
+          && isValidLeaveRequest(incoming(), instituteId, reqId)
+          && incoming().id == existing().id
+          && incoming().instituteId == existing().instituteId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'reviewNote'])
+          && (existing().requesterRole != 'teacher' || isInstituteAdmin(instituteId));
+        allow delete: if isValidId(reqId) && isInstituteAdmin(instituteId);
+      }
+
       match /students/{studentId} {
         allow get: if isValidId(studentId) && (
           isInstituteStaff(instituteId)
-          || (isInstituteMember(instituteId) && studentId in get(memberPath(instituteId)).data.linkedStudentIds)
+          || (isInstituteMember(instituteId) && studentId in memberData(instituteId).linkedStudentIds)
         );
         allow list: if isInstituteStaff(instituteId)
-          || (isInstituteMember(instituteId) && resource.data.id in get(memberPath(instituteId)).data.linkedStudentIds);
+          || (isInstituteMember(instituteId) && resource.data.id in memberData(instituteId).linkedStudentIds);
         allow create, update, delete: if isValidId(studentId) && isInstituteAdmin(instituteId);
       }
 
       match /attendance/{attId} {
         allow list, get: if isInstituteStaff(instituteId)
-          || (isInstituteMember(instituteId) && resource.data.studentId in get(memberPath(instituteId)).data.linkedStudentIds);
+          || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds);
         allow create, update: if isValidId(attId) && isInstituteStaff(instituteId);
         allow delete: if isValidId(attId) && isInstituteAdmin(instituteId);
       }
 
       match /grades/{gradeId} {
         allow list, get: if isInstituteStaff(instituteId)
-          || (isInstituteMember(instituteId) && resource.data.studentId in get(memberPath(instituteId)).data.linkedStudentIds);
+          || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds);
         allow create, update, delete: if isValidId(gradeId) && isInstituteStaff(instituteId);
       }
 
@@ -106,7 +222,7 @@ service cloud.firestore {
 
       match /fees/{feeId} {
         allow list, get: if isInstituteAdmin(instituteId)
-          || (isInstituteMember(instituteId) && resource.data.studentId in get(memberPath(instituteId)).data.linkedStudentIds);
+          || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds);
         allow create, update, delete: if isValidId(feeId) && isInstituteAdmin(instituteId);
       }
 
@@ -117,13 +233,13 @@ service cloud.firestore {
 
       match /payroll/{payId} {
         allow list, get: if isInstituteAdmin(instituteId)
-          || (isInstituteStaff(instituteId) && resource.data.teacherId == get(memberPath(instituteId)).data.teacherId);
+          || (isInstituteStaff(instituteId) && resource.data.teacherId == memberData(instituteId).teacherId);
         allow write: if isValidId(payId) && isInstituteAdmin(instituteId);
       }
 
       match /teacherAttendance/{tattId} {
         allow list, get: if isInstituteAdmin(instituteId)
-          || (isInstituteStaff(instituteId) && resource.data.teacherId == get(memberPath(instituteId)).data.teacherId);
+          || (isInstituteStaff(instituteId) && resource.data.teacherId == memberData(instituteId).teacherId);
         allow create, update: if isValidId(tattId) && isInstituteStaff(instituteId);
       }
 

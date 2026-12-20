@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "Institute": {
+      "title": "Institute",
+      "description": "Multi-tenant school or academy workspace metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "instituteType": { "type": "string", "maxLength": 40 },
+        "code": { "type": "string", "maxLength": 32 },
+        "tagline": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "academicYear": { "type": "string", "maxLength": 30 }
+      },
+      "required": ["id", "name", "code"]
+    },
+    "ClassSection": {
+      "title": "ClassSection",
+      "description": "Academic class and section grouping within an institute.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "gradeLevel": { "type": "string", "maxLength": 40 },
+        "section": { "type": "string", "maxLength": 20 },
+        "classTeacherId": { "type": "string", "maxLength": 128 },
+        "room": { "type": "string", "maxLength": 40 },
+        "academicYear": { "type": "string", "maxLength": 30 }
+      },
+      "required": ["id", "instituteId", "name", "gradeLevel", "section"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Curriculum subject with credits, weekly periods, passing threshold, and assigned teachers and classes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 24 },
+        "name": { "type": "string", "maxLength": 80 },
+        "department": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 400 },
+        "credits": { "type": "number" },
+        "weeklyPeriods": { "type": "number" },
+        "passingScore": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["id", "instituteId", "code", "name", "status"]
+    },
+    "TimetableSlot": {
+      "title": "TimetableSlot",
+      "description": "Weekly period slot linking a class section, weekday, time range, subject, teacher, and room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128 },
+        "dayOfWeek": { "type": "string", "enum": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] },
+        "periodNumber": { "type": "number" },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "room": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "instituteId", "classId", "dayOfWeek", "periodNumber", "subject"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Student, parent, or faculty leave application with review status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterRole": { "type": "string", "enum": ["student", "parent", "teacher"] },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "applicantName": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["sick", "family", "academic", "other"] },
+        "startDate": { "type": "string", "maxLength": 16 },
+        "endDate": { "type": "string", "maxLength": 16 },
+        "reason": { "type": "string", "maxLength": 320 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 80 },
+        "reviewedAt": { "type": "string", "maxLength": 16 },
+        "reviewNote": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 16 }
+      },
+      "required": ["id", "instituteId", "requesterRole", "applicantName", "startDate", "endDate", "reason", "status"]
+    },
+    "GradeRecord": {
+      "title": "GradeRecord",
+      "description": "Student assessment or test score record with computed percentage, letter grade, and GPA.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "assessmentName": { "type": "string", "maxLength": 120 },
+        "assessmentType": { "type": "string", "enum": ["test", "homework", "quiz", "midterm", "final"] },
+        "term": { "type": "string", "maxLength": 40 },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "number" },
+        "letterGrade": { "type": "string", "maxLength": 8 },
+        "gpaPoints": { "type": "number" },
+        "remarks": { "type": "string", "maxLength": 240 },
+        "gradedAt": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["id", "instituteId", "studentId", "subject", "assessmentName", "score", "maxScore"]
+    }
+  },
+  "firestore": {
+    "/institutes/{instituteId}": {
+      "schema": { "$ref": "#/entities/Institute" },
+      "description": "Root institute profile documents."
+    },
+    "/institutes/{instituteId}/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassSection" },
+      "description": "Classes and sections belonging to an institute."
+    },
+    "/institutes/{instituteId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Managed curriculum subjects belonging to an institute."
+    },
+    "/institutes/{instituteId}/timetable/{slotId}": {
+      "schema": { "$ref": "#/entities/TimetableSlot" },
+      "description": "Weekly class period schedules belonging to an institute."
+    },
+    "/institutes/{instituteId}/leaveRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Student, parent, and staff leave applications and approvals."
+    },
+    "/institutes/{instituteId}/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/GradeRecord" },
+      "description": "Recorded tests, quizzes, homework, and exam scores."
+    }
+  }
+}

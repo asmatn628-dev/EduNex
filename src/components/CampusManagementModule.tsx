@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  BookMarked,
   BookOpen,
   Building2,
   Check,
@@ -19,8 +20,10 @@ import type {
   InstituteBundle,
   SessionUser,
   StudentRecord,
+  SubjectRecord,
   TeacherProfile,
 } from '../types/school';
+import { SubjectsModule } from './SubjectsModule';
 import {
   buildParentTempPassword,
   buildStudentTempPassword,
@@ -34,14 +37,17 @@ interface CampusManagementModuleProps {
   token: string | null;
   onSaveClass: (cls: Partial<ClassSection>) => void;
   onDeleteClass: (id: string) => void;
+  onSaveSubject: (sub: Partial<SubjectRecord>) => void;
+  onDeleteSubject: (id: string) => void;
   onSaveStudent: (stu: Partial<StudentRecord>) => void;
   onDeleteStudent: (id: string) => void;
   onSaveTeacher: (tch: Partial<TeacherProfile>) => void;
   onDeleteTeacher: (id: string) => void;
   onBundleUpdated: (nextBundle: InstituteBundle) => void;
+  onOpenTestForSubject?: (subjectName: string) => void;
 }
 
-type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
+type MgmtTab = 'classes' | 'subjects' | 'students' | 'teachers' | 'admins';
 
 export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   bundle,
@@ -49,11 +55,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   token,
   onSaveClass,
   onDeleteClass,
+  onSaveSubject,
+  onDeleteSubject,
   onSaveStudent,
   onDeleteStudent,
   onSaveTeacher,
   onDeleteTeacher,
   onBundleUpdated,
+  onOpenTestForSubject,
 }) => {
   const [tab, setTab] = useState<MgmtTab>('classes');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -435,6 +444,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           {(
             [
               { id: 'classes', label: `Classes & Sections (${bundle.classes.length})`, icon: BookOpen },
+              { id: 'subjects', label: `Subjects (${(bundle.subjects || []).length})`, icon: BookMarked },
               { id: 'students', label: `Students & Parents (${bundle.students.length})`, icon: GraduationCap },
               { id: 'teachers', label: `Teachers (${bundle.teachers.length})`, icon: Users },
               { id: 'admins', label: `Admins & Principals (${bundle.admins?.length ?? 1})`, icon: ShieldCheck },
@@ -675,6 +685,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             })}
           </div>
         </div>
+      )}
+
+      {/* TAB 1B: SUBJECTS */}
+      {tab === 'subjects' && (
+        <SubjectsModule
+          bundle={bundle}
+          effectiveRole="admin"
+          embedded
+          onSaveSubject={onSaveSubject}
+          onDeleteSubject={onDeleteSubject}
+          onOpenTestForSubject={onOpenTestForSubject}
+        />
       )}
 
       {/* TAB 2: STUDENTS & PARENTS */}

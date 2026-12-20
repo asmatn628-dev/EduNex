@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Oakridge Campus',
-          short_name: 'Oakridge',
-          description: 'Multi-institute school management platform with offline sync, grading, attendance alerts, PDF report cards, fees, payroll, and R2 storage.',
+          name: 'EduNex',
+          short_name: 'EduNex',
+          description: 'EduNex — One Platform. Every Institution. Multi-institute school management with offline sync, timetables, attendance alerts, PDF report cards, fees, and payroll.',
           theme_color: '#1B4332',
           background_color: '#FAF8F4',
           display: 'standalone',

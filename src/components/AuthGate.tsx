@@ -476,9 +476,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col">
       {/* Three-Zone Top Bar */}
       <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
-        <span className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0">
-          Oakridge Campus
-        </span>
+        <div className="flex items-baseline gap-3 min-w-0">
+          <span className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0">
+            EduNex
+          </span>
+          <span className="hidden sm:inline text-xs font-medium text-[#526071] truncate">
+            One Platform. Every Institution.
+          </span>
+        </div>
 
         <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#526071]">
           <button
@@ -1001,7 +1006,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                         minLength={2}
                         value={newInstName}
                         onChange={(e) => setNewInstName(e.target.value)}
-                        placeholder="e.g. Oakridge International Academy"
+                        placeholder="e.g. Horizon International Academy"
                         className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                       />
                     </div>

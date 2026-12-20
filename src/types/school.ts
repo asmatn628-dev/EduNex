@@ -1,10 +1,42 @@
 export type UserRole = 'admin' | 'teacher' | 'parent' | 'student';
 
 export type AttendanceStatus = 'present' | 'absent' | 'late' | 'excused';
-export type AssessmentType = 'homework' | 'quiz' | 'midterm' | 'final';
+export type AssessmentType = 'test' | 'homework' | 'quiz' | 'midterm' | 'final';
 export type FeeStatus = 'paid' | 'partial' | 'unpaid' | 'overdue';
 export type CalendarCategory = 'exam' | 'holiday' | 'meeting' | 'deadline' | 'event';
 export type AnnouncementPriority = 'normal' | 'urgent';
+export type DayOfWeek = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat';
+
+export interface TimetableSlot {
+  id: string;
+  instituteId: string;
+  classId: string;
+  dayOfWeek: DayOfWeek;
+  periodNumber: number;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  teacherId?: string;
+  room?: string;
+}
+
+export interface LeaveRequest {
+  id: string;
+  instituteId: string;
+  requesterRole: 'student' | 'parent' | 'teacher';
+  studentId?: string;
+  teacherId?: string;
+  applicantName: string;
+  category: 'sick' | 'family' | 'academic' | 'other';
+  startDate: string;
+  endDate: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  createdAt: string;
+}
 
 export interface Institute {
   id: string;
@@ -63,6 +95,23 @@ export interface ClassSection {
   room: string;
   subjects: string[];
   academicYear: string;
+}
+
+export interface SubjectRecord {
+  id: string;
+  instituteId: string;
+  code: string; // e.g., "MATH-101"
+  name: string; // e.g., "Mathematics"
+  department: string; // e.g., "Mathematics & Logic"
+  description: string;
+  credits: number;
+  weeklyPeriods: number;
+  passingScore: number; // percentage threshold, e.g., 60
+  maxScore: number; // default assessment max score, e.g., 100
+  teacherIds: string[];
+  classIds: string[];
+  status: 'active' | 'archived';
+  createdAt: string;
 }
 
 export interface StudentRecord {
@@ -217,8 +266,11 @@ export interface Announcement {
 export interface InstituteBundle {
   institute: Institute;
   classes: ClassSection[];
+  subjects: SubjectRecord[];
+  timetable: TimetableSlot[];
   students: StudentRecord[];
   attendance: AttendanceRecord[];
+  leaveRequests: LeaveRequest[];
   grades: GradeRecord[];
   homework: HomeworkAssignment[];
   fees: FeeInvoice[];
@@ -231,13 +283,20 @@ export interface InstituteBundle {
   credentialStatuses?: Record<string, CredentialStatusSummary>;
   r2Configured: boolean;
   lastSyncedAt: string;
+  syncVersion?: string;
 }
 
 export interface PendingSyncMutation {
   mutationId: string;
   type:
     | 'UPSERT_ATTENDANCE'
+    | 'UPSERT_BATCH_ATTENDANCE'
+    | 'SUBMIT_LEAVE_REQUEST'
+    | 'REVIEW_LEAVE_REQUEST'
+    | 'UPSERT_TIMETABLE_SLOT'
+    | 'DELETE_TIMETABLE_SLOT'
     | 'UPSERT_GRADE'
+    | 'UPSERT_BATCH_GRADES'
     | 'DELETE_GRADE'
     | 'UPSERT_HOMEWORK'
     | 'TOGGLE_HOMEWORK_SUBMISSION'
@@ -254,6 +313,8 @@ export interface PendingSyncMutation {
     | 'DELETE_TEACHER'
     | 'UPSERT_CLASS'
     | 'DELETE_CLASS'
+    | 'UPSERT_SUBJECT'
+    | 'DELETE_SUBJECT'
     | 'UPDATE_INSTITUTE';
   payload: unknown;
   queuedAt: string;

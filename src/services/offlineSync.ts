@@ -2,26 +2,42 @@ import type {
   Announcement,
   AttendanceRecord,
   CalendarEvent,
+  DayOfWeek,
   FeeInvoice,
   GradeRecord,
   HomeworkAssignment,
   Institute,
   InstituteBundle,
+  LeaveRequest,
   PayrollRecord,
   PendingSyncMutation,
   StudentRecord,
+  SubjectRecord,
   TeacherAttendanceRecord,
+  TimetableSlot,
 } from '../types/school';
+import { coalesceMutationQueue, compactRecord } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
 
-const BUNDLE_KEY_PREFIX = 'oakridge_bundle_cache_v1_';
-const QUEUE_KEY_PREFIX = 'oakridge_sync_queue_v1_';
+const BUNDLE_KEY_PREFIX = 'edunex_b_';
+const QUEUE_KEY_PREFIX = 'edunex_q_';
+const LEGACY_BUNDLE_KEY_PREFIX = 'oakridge_bundle_cache_v1_';
+const LEGACY_QUEUE_KEY_PREFIX = 'oakridge_sync_queue_v1_';
+const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export function loadCachedBundle(instituteId: string, userId: string): InstituteBundle | null {
   try {
-    const raw = localStorage.getItem(`${BUNDLE_KEY_PREFIX}${instituteId}_${userId}`);
+    const raw =
+      localStorage.getItem(`${BUNDLE_KEY_PREFIX}${instituteId}_${userId}`) ??
+      localStorage.getItem(`${LEGACY_BUNDLE_KEY_PREFIX}${instituteId}_${userId}`);
     if (!raw) return null;
-    return JSON.parse(raw) as InstituteBundle;
+    const parsed = JSON.parse(raw) as InstituteBundle;
+    return {
+      ...parsed,
+      subjects: parsed.subjects || [],
+      timetable: parsed.timetable || [],
+      leaveRequests: parsed.leaveRequests || [],
+    };
   } catch {
     return null;
   }
@@ -30,6 +46,7 @@ export function loadCachedBundle(instituteId: string, userId: string): Institute
 export function saveCachedBundle(instituteId: string, userId: string, bundle: InstituteBundle): void {
   try {
     localStorage.setItem(`${BUNDLE_KEY_PREFIX}${instituteId}_${userId}`, JSON.stringify(bundle));
+    localStorage.removeItem(`${LEGACY_BUNDLE_KEY_PREFIX}${instituteId}_${userId}`);
   } catch {
     // Ignore storage quota issues
   }
@@ -37,7 +54,9 @@ export function saveCachedBundle(instituteId: string, userId: string, bundle: In
 
 export function loadPendingQueue(instituteId: string, userId: string): PendingSyncMutation[] {
   try {
-    const raw = localStorage.getItem(`${QUEUE_KEY_PREFIX}${instituteId}_${userId}`);
+    const raw =
+      localStorage.getItem(`${QUEUE_KEY_PREFIX}${instituteId}_${userId}`) ??
+      localStorage.getItem(`${LEGACY_QUEUE_KEY_PREFIX}${instituteId}_${userId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as PendingSyncMutation[]) : [];
@@ -50,12 +69,19 @@ export function savePendingQueue(
   instituteId: string,
   userId: string,
   queue: PendingSyncMutation[]
-): void {
+): PendingSyncMutation[] {
+  const compacted = coalesceMutationQueue(queue);
   try {
-    localStorage.setItem(`${QUEUE_KEY_PREFIX}${instituteId}_${userId}`, JSON.stringify(queue));
+    if (compacted.length === 0) {
+      localStorage.removeItem(`${QUEUE_KEY_PREFIX}${instituteId}_${userId}`);
+    } else {
+      localStorage.setItem(`${QUEUE_KEY_PREFIX}${instituteId}_${userId}`, JSON.stringify(compacted));
+    }
+    localStorage.removeItem(`${LEGACY_QUEUE_KEY_PREFIX}${instituteId}_${userId}`);
   } catch {
     // Ignore storage quota issues
   }
+  return compacted;
 }
 
 export function applyOptimisticMutation(
@@ -66,8 +92,11 @@ export function applyOptimisticMutation(
   const next: InstituteBundle = {
     ...bundle,
     classes: [...bundle.classes],
+    subjects: [...(bundle.subjects || [])],
+    timetable: [...(bundle.timetable || [])],
     teachers: [...bundle.teachers],
     attendance: [...bundle.attendance],
+    leaveRequests: [...(bundle.leaveRequests || [])],
     grades: [...bundle.grades],
     homework: [...bundle.homework],
     fees: [...bundle.fees],
@@ -86,14 +115,106 @@ export function applyOptimisticMutation(
       const idx = next.attendance.findIndex(
         (a) => a.studentId === rec.studentId && a.date === rec.date
       );
-      const item: AttendanceRecord = {
+      const item = compactRecord({
         ...rec,
         id: rec.id || `att-${rec.studentId}-${rec.date}`,
         instituteId: bundle.institute.id,
         updatedAt: new Date().toISOString(),
-      };
+      }) as unknown as AttendanceRecord;
       if (idx >= 0) next.attendance[idx] = item;
       else next.attendance.push(item);
+      break;
+    }
+    case 'UPSERT_BATCH_ATTENDANCE': {
+      const entries = Array.isArray(p.entries)
+        ? (p.entries as Array<Partial<AttendanceRecord>>)
+        : [];
+      const nowIso = new Date().toISOString();
+      for (const rec of entries) {
+        if (!rec.studentId || !rec.date || !rec.classId || !rec.status) continue;
+        const item = compactRecord({
+          id: rec.id || `att-${rec.studentId}-${rec.date}`,
+          instituteId: bundle.institute.id,
+          studentId: String(rec.studentId),
+          classId: String(rec.classId),
+          date: String(rec.date),
+          status: rec.status,
+          markedBy: String(rec.markedBy || actorName),
+          note: rec.note ? String(rec.note).trim() : undefined,
+          updatedAt: nowIso,
+        }) as unknown as AttendanceRecord;
+        const idx = next.attendance.findIndex(
+          (a) => a.studentId === item.studentId && a.date === item.date
+        );
+        if (idx >= 0) next.attendance[idx] = item;
+        else next.attendance.push(item);
+      }
+      break;
+    }
+    case 'SUBMIT_LEAVE_REQUEST': {
+      const rec = p as unknown as Partial<LeaveRequest>;
+      if (!rec.startDate || !rec.endDate || !rec.reason) break;
+      const id = rec.id || `lv-${Date.now()}`;
+      const item = compactRecord({
+        id,
+        instituteId: bundle.institute.id,
+        requesterRole: rec.requesterRole || 'student',
+        studentId: rec.studentId,
+        teacherId: rec.teacherId,
+        applicantName: rec.applicantName || actorName,
+        category: rec.category || 'sick',
+        startDate: rec.startDate,
+        endDate: rec.endDate,
+        reason: rec.reason,
+        status: 'pending',
+        createdAt: new Date().toISOString().slice(0, 10),
+      }) as unknown as LeaveRequest;
+      next.leaveRequests.unshift(item);
+      break;
+    }
+    case 'REVIEW_LEAVE_REQUEST': {
+      const id = String(p.id || '');
+      const status = p.status === 'approved' ? 'approved' : 'rejected';
+      const reviewNote = typeof p.reviewNote === 'string' && p.reviewNote.trim() ? p.reviewNote.trim() : undefined;
+      next.leaveRequests = next.leaveRequests.map((lr) =>
+        lr.id === id
+          ? {
+              ...lr,
+              status,
+              reviewedBy: actorName,
+              reviewedAt: new Date().toISOString().slice(0, 10),
+              ...(reviewNote ? { reviewNote } : {}),
+            }
+          : lr
+      );
+      break;
+    }
+    case 'UPSERT_TIMETABLE_SLOT': {
+      const rec = p as unknown as Partial<TimetableSlot>;
+      if (!rec.classId || !rec.subject || !rec.dayOfWeek) break;
+      const dayOfWeek = VALID_DAYS.includes(rec.dayOfWeek) ? rec.dayOfWeek : 'Mon';
+      const periodNumber = Math.max(1, Math.min(12, Number(rec.periodNumber ?? 1)));
+      const id = rec.id || `tt-${rec.classId}-${dayOfWeek}-${periodNumber}`;
+      const item = compactRecord({
+        id,
+        instituteId: bundle.institute.id,
+        classId: String(rec.classId),
+        dayOfWeek,
+        periodNumber,
+        startTime: String(rec.startTime || '08:30'),
+        endTime: String(rec.endTime || '09:15'),
+        subject: String(rec.subject).trim(),
+        teacherId: rec.teacherId ? String(rec.teacherId) : undefined,
+        room: rec.room ? String(rec.room).trim() : undefined,
+      }) as unknown as TimetableSlot;
+      const idx = next.timetable.findIndex((t) => t.id === id);
+      if (idx >= 0) next.timetable[idx] = item;
+      else next.timetable.push(item);
+      break;
+    }
+    case 'DELETE_TIMETABLE_SLOT': {
+      const id = String(p.id || '');
+      next.timetable = next.timetable.filter((t) => t.id !== id);
       break;
     }
     case 'UPSERT_GRADE': {
@@ -123,6 +244,42 @@ export function applyOptimisticMutation(
       const idx = next.grades.findIndex((g) => g.id === id);
       if (idx >= 0) next.grades[idx] = item;
       else next.grades.unshift(item);
+      break;
+    }
+    case 'UPSERT_BATCH_GRADES': {
+      const entries = Array.isArray(p.entries)
+        ? (p.entries as Array<Partial<GradeRecord>>)
+        : [];
+      for (const rec of entries) {
+        if (!rec.studentId || !rec.subject || !rec.assessmentName) continue;
+        const score = Number(rec.score ?? 0);
+        const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
+        const comp = computeLetterAndGpa(score, maxScore);
+        const id =
+          rec.id ||
+          `grd-${rec.studentId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const item: GradeRecord = {
+          id,
+          instituteId: bundle.institute.id,
+          studentId: String(rec.studentId),
+          classId: String(rec.classId || ''),
+          subject: String(rec.subject),
+          assessmentName: String(rec.assessmentName),
+          assessmentType: rec.assessmentType || 'test',
+          term: String(rec.term || 'Term 3'),
+          score,
+          maxScore,
+          percentage: comp.percentage,
+          letterGrade: comp.letterGrade,
+          gpaPoints: comp.gpaPoints,
+          teacherId: String(rec.teacherId || ''),
+          remarks: String(rec.remarks || ''),
+          gradedAt: String(rec.gradedAt || new Date().toISOString().slice(0, 10)),
+        };
+        const idx = next.grades.findIndex((g) => g.id === id);
+        if (idx >= 0) next.grades[idx] = item;
+        else next.grades.unshift(item);
+      }
       break;
     }
     case 'DELETE_GRADE': {
@@ -158,15 +315,23 @@ export function applyOptimisticMutation(
       const homeworkId = String(p.homeworkId || '');
       const studentId = String(p.studentId || '');
       const status = p.status as 'pending' | 'submitted' | 'reviewed';
+      const note = typeof p.note === 'string' && p.note.trim() ? p.note.trim() : undefined;
       next.homework = next.homework.map((h) => {
         if (h.id !== homeworkId) return h;
+        const prev = h.submissions[studentId];
+        const nextNote = note ?? prev?.note;
         return {
           ...h,
           submissions: {
             ...h.submissions,
             [studentId]: {
               status,
-              submittedAt: status === 'submitted' ? new Date().toISOString().slice(0, 10) : undefined,
+              ...(status === 'submitted'
+                ? { submittedAt: new Date().toISOString().slice(0, 10) }
+                : prev?.submittedAt && status === 'reviewed'
+                ? { submittedAt: prev.submittedAt }
+                : {}),
+              ...(nextNote ? { note: nextNote } : {}),
             },
           },
         };
@@ -265,6 +430,88 @@ export function applyOptimisticMutation(
     case 'DELETE_CLASS': {
       const id = String(p.id || '');
       next.classes = next.classes.filter((c) => c.id !== id);
+      next.timetable = next.timetable.filter((t) => t.classId !== id);
+      next.subjects = next.subjects.map((sub) => ({
+        ...sub,
+        classIds: sub.classIds.filter((cid) => cid !== id),
+      }));
+      break;
+    }
+    case 'UPSERT_SUBJECT': {
+      const rec = p as unknown as Partial<SubjectRecord>;
+      if (!rec.name || !String(rec.name).trim()) break;
+      const id = rec.id || `sub-${Date.now()}`;
+      const existing = next.subjects.find((s) => s.id === id);
+      const name = String(rec.name).trim();
+      const item: SubjectRecord = {
+        id,
+        instituteId: bundle.institute.id,
+        code: String(
+          rec.code ||
+            existing?.code ||
+            `${name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'SUB'}-${Math.floor(100 + Math.random() * 900)}`
+        ).toUpperCase(),
+        name,
+        department: String(rec.department ?? existing?.department ?? 'Academic Core'),
+        description: String(rec.description ?? existing?.description ?? ''),
+        credits: Math.max(0, Number(rec.credits ?? existing?.credits ?? 3)),
+        weeklyPeriods: Math.max(1, Number(rec.weeklyPeriods ?? existing?.weeklyPeriods ?? 4)),
+        passingScore: Math.max(1, Math.min(100, Number(rec.passingScore ?? existing?.passingScore ?? 60))),
+        maxScore: Math.max(1, Number(rec.maxScore ?? existing?.maxScore ?? 100)),
+        teacherIds: Array.isArray(rec.teacherIds)
+          ? rec.teacherIds.map(String)
+          : existing?.teacherIds || [],
+        classIds: Array.isArray(rec.classIds)
+          ? rec.classIds.map(String)
+          : existing?.classIds || [],
+        status: rec.status === 'archived' ? 'archived' : 'active',
+        createdAt: existing?.createdAt || new Date().toISOString().slice(0, 10),
+      };
+      const idx = next.subjects.findIndex((s) => s.id === id);
+      if (idx >= 0) next.subjects[idx] = item;
+      else next.subjects.push(item);
+
+      const prevName = existing?.name;
+      next.classes = next.classes.map((cls) => {
+        let subList = [...cls.subjects];
+        if (prevName && prevName !== item.name) {
+          subList = subList.filter((s) => s !== prevName);
+        }
+        if (item.status === 'active' && item.classIds.includes(cls.id)) {
+          if (!subList.includes(item.name)) subList.push(item.name);
+        } else if (existing && existing.classIds.includes(cls.id)) {
+          subList = subList.filter((s) => s !== item.name);
+        }
+        return { ...cls, subjects: subList };
+      });
+      next.teachers = next.teachers.map((tch) => {
+        let subList = [...tch.subjects];
+        if (prevName && prevName !== item.name) {
+          subList = subList.filter((s) => s !== prevName);
+        }
+        if (item.status === 'active' && item.teacherIds.includes(tch.id)) {
+          if (!subList.includes(item.name)) subList.push(item.name);
+        } else if (existing && existing.teacherIds.includes(tch.id)) {
+          subList = subList.filter((s) => s !== item.name);
+        }
+        return { ...tch, subjects: subList };
+      });
+      break;
+    }
+    case 'DELETE_SUBJECT': {
+      const id = String(p.id || '');
+      const target = next.subjects.find((s) => s.id === id);
+      next.subjects = next.subjects.filter((s) => s.id !== id);
+      if (target) {
+        next.classes = next.classes.map((cls) => ({
+          ...cls,
+          subjects: cls.subjects.filter((s) => s !== target.name),
+        }));
+        next.teachers = next.teachers.map((tch) => ({
+          ...tch,
+          subjects: tch.subjects.filter((s) => s !== target.name),
+        }));
+      }
       break;
     }
     case 'UPSERT_TEACHER': {
@@ -297,6 +544,13 @@ export function applyOptimisticMutation(
       next.classes = next.classes.map((c) =>
         c.classTeacherId === id ? { ...c, classTeacherId: '' } : c
       );
+      next.timetable = next.timetable.map((t) =>
+        t.teacherId === id ? { ...t, teacherId: undefined } : t
+      );
+      next.subjects = next.subjects.map((sub) => ({
+        ...sub,
+        teacherIds: sub.teacherIds.filter((tid) => tid !== id),
+      }));
       break;
     }
     case 'UPSERT_STUDENT': {
@@ -310,6 +564,7 @@ export function applyOptimisticMutation(
     case 'DELETE_STUDENT': {
       const id = String(p.id || '');
       next.students = next.students.filter((s) => s.id !== id);
+      next.leaveRequests = next.leaveRequests.filter((l) => l.studentId !== id);
       break;
     }
     case 'UPDATE_INSTITUTE': {

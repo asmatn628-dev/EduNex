@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "OakridgeCampus"
+rootProject.name = "EduNex"
 include(":app")

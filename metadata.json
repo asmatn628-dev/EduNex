@@ -1,6 +1,6 @@
 {
-  "name": "Oakridge Campus — School Management System",
-  "description": "Multi-institute, offline-capable school management platform with grading, attendance alerts, automated PDF report cards, student ID cards, fee management, teacher payroll, school calendar, push announcements, and Cloudflare R2 storage.",
+  "name": "EduNex — One Platform. Every Institution.",
+  "description": "EduNex — One Platform. Every Institution. Multi-institute, offline-capable school management platform with grading, timetables, leave workflows, attendance alerts, PDF report cards, fees, payroll, and Cloudflare R2 storage.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -50,7 +50,7 @@ fun CampusApp() {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("Oakridge Campus", fontWeight = FontWeight.SemiBold) },
+                    title = { Text("EduNex", fontWeight = FontWeight.SemiBold) },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = WarmCream)
                 )
             },
@@ -64,7 +64,7 @@ fun CampusApp() {
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    "Multi-Institute School Portal",
+                    "One Platform. Every Institution.",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = SlateInk

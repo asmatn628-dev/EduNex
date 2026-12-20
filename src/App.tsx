@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  BookMarked,
   BookOpen,
   Building2,
   CalendarDays,
+  CheckCircle2,
   CheckSquare,
   CreditCard,
   KeyRound,
@@ -11,6 +13,7 @@ import {
   LogOut,
   Menu,
   RefreshCw,
+  Search,
   Settings,
   Users,
   Wallet,
@@ -23,6 +26,7 @@ import { AuthGate } from './components/AuthGate';
 import { AvatarBox } from './components/AvatarBox';
 import { CalendarAndNoticesModule } from './components/CalendarAndNoticesModule';
 import { CampusManagementModule } from './components/CampusManagementModule';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { DashboardOverview } from './components/DashboardOverview';
 import { FeesModule } from './components/FeesModule';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
@@ -31,6 +35,7 @@ import { InstituteSettingsModule } from './components/InstituteSettingsModule';
 import { PayrollModule } from './components/PayrollModule';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StudentCardsModule } from './components/StudentCardsModule';
+import { SubjectsModule } from './components/SubjectsModule';
 import { signOut } from 'firebase/auth';
 import { auth } from './firebase';
 import {
@@ -56,6 +61,7 @@ import type {
 type NavTab =
   | 'overview'
   | 'manage'
+  | 'subjects'
   | 'attendance'
   | 'grades'
   | 'analytics'
@@ -78,11 +84,23 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'firebase' | 'server'>('server');
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [preselectedTestSubject, setPreselectedTestSubject] = useState<string | null>(null);
+  const [searchModalOpen, setSearchModalOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
   const authModeRef = useRef<'firebase' | 'server'>('server');
   authModeRef.current = authMode;
+  const bundleRef = useRef<InstituteBundle | null>(null);
+  bundleRef.current = bundle;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 2600);
+  }, []);
 
   const effectiveRole: UserRole =
     user?.role === 'admin' && previewRole ? previewRole : user?.role || 'student';
@@ -99,7 +117,8 @@ export default function App() {
       authToken: string,
       currentUser: SessionUser,
       queueOverride?: PendingSyncMutation[],
-      modeOverride?: 'firebase' | 'server'
+      modeOverride?: 'firebase' | 'server',
+      forceFullReload = false
     ) => {
       const queue = queueOverride ?? loadPendingQueue(currentUser.instituteId, currentUser.id);
       const activeMode = modeOverride ?? authModeRef.current;
@@ -119,6 +138,19 @@ export default function App() {
             savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
             setPendingQueue(remaining);
           }
+
+          // Skip re-reading all 14+ Firestore collections when mutations succeeded on top of
+          // already-loaded local optimistic state, unless an explicit full reload is requested.
+          if (!forceFullReload && bundleRef.current && queue.length > 0) {
+            const updated: InstituteBundle = {
+              ...bundleRef.current,
+              lastSyncedAt: new Date().toISOString(),
+            };
+            saveCachedBundle(currentUser.instituteId, currentUser.id, updated);
+            setBundle(updated);
+            return;
+          }
+
           let r2Configured = false;
           try {
             const healthRes = await fetch('/api/health');
@@ -166,7 +198,11 @@ export default function App() {
             setBundle(data.bundle);
           }
         } else {
-          const res = await fetch('/api/institute/bundle', {
+          const currentVersion =
+            !forceFullReload && bundleRef.current?.syncVersion
+              ? `?version=${encodeURIComponent(bundleRef.current.syncVersion)}`
+              : '';
+          const res = await fetch(`/api/institute/bundle${currentVersion}`, {
             headers: { Authorization: `Bearer ${authToken}` },
           });
           const data = await res.json().catch(() => ({}));
@@ -177,6 +213,15 @@ export default function App() {
                   ? 'Your session expired or is no longer valid. Please sign in again.'
                   : `Unable to load workspace (${res.status})`)
             );
+          }
+          if ((data as { unchanged?: boolean }).unchanged && bundleRef.current) {
+            const refreshed: InstituteBundle = {
+              ...bundleRef.current,
+              lastSyncedAt: new Date().toISOString(),
+            };
+            saveCachedBundle(currentUser.instituteId, currentUser.id, refreshed);
+            setBundle(refreshed);
+            return;
           }
           const fresh = data as InstituteBundle;
           saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
@@ -202,6 +247,19 @@ export default function App() {
     }
   }, [isOnline, token, user, flushSyncQueue]);
 
+  // Global Cmd+K / Ctrl+K shortcut for Quick Search
+  useEffect(() => {
+    if (!token || !user || !bundle) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchModalOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [token, user, bundle]);
+
   const handleAuthenticated = async (payload: {
     token: string;
     user: SessionUser;
@@ -221,9 +279,10 @@ export default function App() {
     const queued = loadPendingQueue(payload.user.instituteId, payload.user.id);
     setPendingQueue(queued);
     if (cached) {
+      bundleRef.current = cached;
       setBundle(cached);
     }
-    await flushSyncQueue(payload.token, payload.user, queued, nextMode);
+    await flushSyncQueue(payload.token, payload.user, queued, nextMode, !cached);
   };
 
   const handleLogout = () => {
@@ -234,13 +293,15 @@ export default function App() {
     authModeRef.current = 'server';
     setToken(null);
     setUser(null);
+    bundleRef.current = null;
     setBundle(null);
     setPreviewRole(null);
     setPendingQueue([]);
+    setSearchModalOpen(false);
   };
 
   const enqueueMutation = useCallback(
-    (type: PendingSyncMutation['type'], payloadData: unknown) => {
+    (type: PendingSyncMutation['type'], payloadData: unknown, notice?: string) => {
       if (!user || !bundle) return;
       const mutation: PendingSyncMutation = {
         mutationId: `mut-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -250,18 +311,20 @@ export default function App() {
       };
 
       const optimisticBundle = applyOptimisticMutation(bundle, mutation, user.displayName);
+      bundleRef.current = optimisticBundle;
       setBundle(optimisticBundle);
       saveCachedBundle(user.instituteId, user.id, optimisticBundle);
 
-      const nextQueue = [...pendingQueue, mutation];
+      const nextQueue = savePendingQueue(user.instituteId, user.id, [...pendingQueue, mutation]);
       setPendingQueue(nextQueue);
-      savePendingQueue(user.instituteId, user.id, nextQueue);
+
+      if (notice) showToast(notice);
 
       if (navigator.onLine && tokenRef.current) {
         flushSyncQueue(tokenRef.current, user, nextQueue);
       }
     },
-    [user, bundle, pendingQueue, flushSyncQueue]
+    [user, bundle, pendingQueue, flushSyncQueue, showToast]
   );
 
   if (!token || !user) {
@@ -292,7 +355,10 @@ export default function App() {
   if (!bundle) {
     return (
       <div className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-6">
-        <div className="max-w-md text-center space-y-3 bg-white border border-[#E5DFD3] rounded-2xl p-6">
+        <div className="max-w-md text-center space-y-3 bg-white border border-[#E5DFD3] rounded-2xl p-6 animate-scale-in">
+          <div className="text-xs font-semibold text-[#1B4332]">
+            EduNex · One Platform. Every Institution.
+          </div>
           <div className="font-display text-xl font-semibold text-[#1E293B]">
             {syncError ? 'Workspace Sync Paused' : `Loading ${user.displayName} Workspace...`}
           </div>
@@ -305,7 +371,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setSyncError(null);
-                  void flushSyncQueue(token, user);
+                  void flushSyncQueue(token, user, undefined, undefined, true);
                 }}
                 className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
               >
@@ -333,13 +399,14 @@ export default function App() {
   }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'manage', label: 'Manage Campus', icon: Building2, roles: ['admin'] },
+    { id: 'subjects', label: 'Subjects', icon: BookMarked, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'attendance', label: 'Attendance', icon: CheckSquare, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'grades', label: 'Grades & HW', icon: BookOpen, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'analytics', label: 'Analytics', icon: BarChart3, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'cards', label: 'Student Cards', icon: CreditCard, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'fees', label: 'Fee Ledger', icon: Wallet, roles: ['admin', 'parent', 'student'] },
     { id: 'payroll', label: 'Staff Payroll', icon: Users, roles: ['admin', 'teacher'] },
-    { id: 'calendar', label: 'Calendar', icon: CalendarDays, roles: ['admin', 'teacher', 'parent', 'student'] },
+    { id: 'calendar', label: 'Calendar & Schedule', icon: CalendarDays, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'settings', label: 'Settings & R2', icon: Settings, roles: ['admin'] },
   ];
 
@@ -363,7 +430,7 @@ export default function App() {
               {bundle.institute.name}
             </div>
             <div className="font-mono text-[11px] text-[#526071] truncate">
-              {bundle.institute.code} · {effectiveRole.toUpperCase()}
+              EduNex · {bundle.institute.code} · {effectiveRole.toUpperCase()}
             </div>
           </div>
         </div>
@@ -457,12 +524,24 @@ export default function App() {
             <span className="lg:hidden font-display text-base font-semibold text-[#1E293B] truncate">
               {bundle.institute.name}
             </span>
-            <span className="hidden lg:inline text-xs text-[#526071] whitespace-nowrap">
-              {bundle.institute.name} / <strong className="text-[#1E293B]">{currentTitle}</strong>
+            <span className="hidden lg:inline text-xs text-[#526071] whitespace-nowrap truncate">
+              <strong className="text-[#1B4332]">EduNex</strong> · {bundle.institute.name} /{' '}
+              <strong className="text-[#1E293B]">{currentTitle}</strong>
             </span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSearchModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs text-[#526071] min-h-[36px]"
+              title="Quick Search (Ctrl/Cmd + K)"
+            >
+              <Search className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span className="hidden sm:inline">Quick Search</span>
+              <kbd className="hidden md:inline font-mono text-[10px] text-[#526071]">⌘K</kbd>
+            </button>
+
             {!isOnline ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 whitespace-nowrap">
                 <WifiOff className="w-3.5 h-3.5" />
@@ -477,7 +556,19 @@ export default function App() {
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                 <span>{syncing ? 'Syncing...' : `Sync ${pendingQueue.length}`}</span>
               </button>
-            ) : null}
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  void flushSyncQueue(token, user, undefined, undefined, true);
+                  showToast('Refreshing workspace data...');
+                }}
+                className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332]"
+                title="Refresh Workspace"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <PWAInstallButton compact />
 
@@ -494,124 +585,229 @@ export default function App() {
 
         {/* Main Scroll Viewport */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          {activeTab === 'overview' && (
-            <DashboardOverview
-              bundle={bundle}
-              user={user}
-              effectiveRole={effectiveRole}
-              token={token}
-              onNavigate={(tab) => setActiveTab(tab as NavTab)}
-              onToggleHomework={(homeworkId, studentId, status) =>
-                enqueueMutation('TOGGLE_HOMEWORK_SUBMISSION', { homeworkId, studentId, status })
-              }
-            />
-          )}
+          <div key={activeTab} className="animate-view-enter">
+            {activeTab === 'overview' && (
+              <DashboardOverview
+                bundle={bundle}
+                user={user}
+                effectiveRole={effectiveRole}
+                token={token}
+                onNavigate={(tab) => setActiveTab(tab as NavTab)}
+                onToggleHomework={(homeworkId, studentId, status, note) =>
+                  enqueueMutation(
+                    'TOGGLE_HOMEWORK_SUBMISSION',
+                    { homeworkId, studentId, status, note },
+                    'Homework status updated.'
+                  )
+                }
+              />
+            )}
 
-          {activeTab === 'manage' && effectiveRole === 'admin' && (
-            <CampusManagementModule
-              bundle={bundle}
-              currentUser={user}
-              token={token}
-              onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls)}
-              onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id })}
-              onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu)}
-              onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id })}
-              onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch)}
-              onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id })}
-              onBundleUpdated={(nextBundle) => {
-                setBundle(nextBundle);
-                saveCachedBundle(user.instituteId, user.id, nextBundle);
-              }}
-            />
-          )}
+            {activeTab === 'manage' && effectiveRole === 'admin' && (
+              <CampusManagementModule
+                bundle={bundle}
+                currentUser={user}
+                token={token}
+                onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls, 'Class saved.')}
+                onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id }, 'Class removed.')}
+                onSaveSubject={(sub) => enqueueMutation('UPSERT_SUBJECT', sub, 'Subject saved.')}
+                onDeleteSubject={(id) => enqueueMutation('DELETE_SUBJECT', { id }, 'Subject deleted.')}
+                onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student saved.')}
+                onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id }, 'Student removed.')}
+                onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.')}
+                onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.')}
+                onOpenTestForSubject={(subjectName) => {
+                  setPreselectedTestSubject(subjectName);
+                  setActiveTab('grades');
+                }}
+                onBundleUpdated={(nextBundle) => {
+                  bundleRef.current = nextBundle;
+                  setBundle(nextBundle);
+                  saveCachedBundle(user.instituteId, user.id, nextBundle);
+                }}
+              />
+            )}
 
-          {activeTab === 'attendance' && (
-            <AttendanceModule
-              bundle={bundle}
-              effectiveRole={effectiveRole}
-              token={token}
-              onMarkAttendance={(rec) => enqueueMutation('UPSERT_ATTENDANCE', rec)}
-            />
-          )}
+            {activeTab === 'subjects' && (
+              <SubjectsModule
+                bundle={bundle}
+                effectiveRole={effectiveRole}
+                onSaveSubject={(sub) => enqueueMutation('UPSERT_SUBJECT', sub, 'Subject saved.')}
+                onDeleteSubject={(id) => enqueueMutation('DELETE_SUBJECT', { id }, 'Subject deleted.')}
+                onOpenTestForSubject={(subjectName) => {
+                  setPreselectedTestSubject(subjectName);
+                  setActiveTab('grades');
+                }}
+              />
+            )}
 
-          {activeTab === 'grades' && (
-            <GradesAndHomeworkModule
-              bundle={bundle}
-              effectiveRole={effectiveRole}
-              token={token}
-              focusedStudentId={focusedStudentId}
-              onSaveGrade={(g) => enqueueMutation('UPSERT_GRADE', g)}
-              onDeleteGrade={(id) => enqueueMutation('DELETE_GRADE', { id })}
-              onSaveHomework={(hw) => enqueueMutation('UPSERT_HOMEWORK', hw)}
-              onToggleHomework={(homeworkId, studentId, status) =>
-                enqueueMutation('TOGGLE_HOMEWORK_SUBMISSION', { homeworkId, studentId, status })
-              }
-            />
-          )}
+            {activeTab === 'attendance' && (
+              <AttendanceModule
+                bundle={bundle}
+                user={user}
+                effectiveRole={effectiveRole}
+                token={token}
+                onMarkAttendance={(rec) => enqueueMutation('UPSERT_ATTENDANCE', rec)}
+                onBatchMarkAttendance={(records) =>
+                  enqueueMutation(
+                    'UPSERT_BATCH_ATTENDANCE',
+                    { entries: records },
+                    `Marked ${records.length} student(s) present.`
+                  )
+                }
+                onSubmitLeave={(leave) =>
+                  enqueueMutation('SUBMIT_LEAVE_REQUEST', leave, 'Leave request submitted.')
+                }
+                onReviewLeave={(id, status, reviewNote) =>
+                  enqueueMutation(
+                    'REVIEW_LEAVE_REQUEST',
+                    { id, status, reviewNote },
+                    `Leave request ${status}.`
+                  )
+                }
+              />
+            )}
 
-          {activeTab === 'analytics' && (
-            <AnalyticsModule
-              bundle={bundle}
-              effectiveRole={effectiveRole}
-              focusedStudentId={focusedStudentId}
-            />
-          )}
+            {activeTab === 'grades' && (
+              <GradesAndHomeworkModule
+                bundle={bundle}
+                effectiveRole={effectiveRole}
+                token={token}
+                focusedStudentId={focusedStudentId}
+                preselectedTestSubject={preselectedTestSubject}
+                onClearPreselectedTestSubject={() => setPreselectedTestSubject(null)}
+                onSaveGrade={(g) => enqueueMutation('UPSERT_GRADE', g, 'Grade recorded.')}
+                onSaveBatchGrades={(entries) =>
+                  enqueueMutation(
+                    'UPSERT_BATCH_GRADES',
+                    { entries },
+                    `Saved ${entries.length} test score(s).`
+                  )
+                }
+                onDeleteGrade={(id) => enqueueMutation('DELETE_GRADE', { id }, 'Grade deleted.')}
+                onSaveHomework={(hw) => enqueueMutation('UPSERT_HOMEWORK', hw, 'Homework assigned.')}
+                onToggleHomework={(homeworkId, studentId, status, note) =>
+                  enqueueMutation(
+                    'TOGGLE_HOMEWORK_SUBMISSION',
+                    { homeworkId, studentId, status, note },
+                    'Homework status updated.'
+                  )
+                }
+              />
+            )}
 
-          {activeTab === 'cards' && (
-            <StudentCardsModule
-              bundle={bundle}
-              effectiveRole={effectiveRole}
-              token={token}
-              focusedStudentId={focusedStudentId}
-              onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu)}
-            />
-          )}
+            {activeTab === 'analytics' && (
+              <AnalyticsModule
+                bundle={bundle}
+                effectiveRole={effectiveRole}
+                focusedStudentId={focusedStudentId}
+              />
+            )}
 
-          {activeTab === 'fees' && (
-            <FeesModule
-              bundle={bundle}
-              effectiveRole={effectiveRole}
-              onSaveFee={(fee) => enqueueMutation('UPSERT_FEE', fee)}
-              onRecordPayment={(invoiceId, paymentAmount, paymentMethod) =>
-                enqueueMutation('RECORD_FEE_PAYMENT', { invoiceId, paymentAmount, paymentMethod })
-              }
-            />
-          )}
+            {activeTab === 'cards' && (
+              <StudentCardsModule
+                bundle={bundle}
+                effectiveRole={effectiveRole}
+                token={token}
+                focusedStudentId={focusedStudentId}
+                onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student card updated.')}
+              />
+            )}
 
-          {activeTab === 'payroll' && (
-            <PayrollModule
-              bundle={bundle}
-              effectiveRole={effectiveRole}
-              activeTeacherId={user.teacherId || bundle.teachers[0]?.id}
-              onDisbursePayroll={(pay) => enqueueMutation('UPSERT_PAYROLL', pay)}
-              onMarkTeacherAttendance={(tatt) =>
-                enqueueMutation('UPSERT_TEACHER_ATTENDANCE', tatt)
-              }
-            />
-          )}
+            {activeTab === 'fees' && (
+              <FeesModule
+                bundle={bundle}
+                effectiveRole={effectiveRole}
+                onSaveFee={(fee) => enqueueMutation('UPSERT_FEE', fee, 'Invoice issued.')}
+                onRecordPayment={(invoiceId, paymentAmount, paymentMethod) =>
+                  enqueueMutation(
+                    'RECORD_FEE_PAYMENT',
+                    { invoiceId, paymentAmount, paymentMethod },
+                    'Payment recorded.'
+                  )
+                }
+              />
+            )}
 
-          {activeTab === 'calendar' && (
-            <CalendarAndNoticesModule
-              bundle={bundle}
-              effectiveRole={effectiveRole}
-              onSaveEvent={(evt) => enqueueMutation('UPSERT_CALENDAR_EVENT', evt)}
-              onDeleteEvent={(id) => enqueueMutation('DELETE_CALENDAR_EVENT', { id })}
-              onPublishAnnouncement={(ann) => enqueueMutation('CREATE_ANNOUNCEMENT', ann)}
-            />
-          )}
+            {activeTab === 'payroll' && (
+              <PayrollModule
+                bundle={bundle}
+                effectiveRole={effectiveRole}
+                activeTeacherId={user.teacherId || bundle.teachers[0]?.id}
+                onDisbursePayroll={(pay) =>
+                  enqueueMutation('UPSERT_PAYROLL', pay, 'Payroll disbursed.')
+                }
+                onMarkTeacherAttendance={(tatt) =>
+                  enqueueMutation('UPSERT_TEACHER_ATTENDANCE', tatt, 'Faculty attendance updated.')
+                }
+                onSubmitLeave={(leave) =>
+                  enqueueMutation('SUBMIT_LEAVE_REQUEST', leave, 'Leave request submitted.')
+                }
+                onReviewLeave={(id, status, reviewNote) =>
+                  enqueueMutation(
+                    'REVIEW_LEAVE_REQUEST',
+                    { id, status, reviewNote },
+                    `Leave request ${status}.`
+                  )
+                }
+              />
+            )}
 
-          {activeTab === 'settings' && (
-            <InstituteSettingsModule
-              bundle={bundle}
-              token={token}
-              pendingMutations={pendingQueue}
-              isOnline={isOnline}
-              onUpdateInstitute={(patch) => enqueueMutation('UPDATE_INSTITUTE', patch)}
-              onForceSync={() => flushSyncQueue(token, user)}
-            />
-          )}
+            {activeTab === 'calendar' && (
+              <CalendarAndNoticesModule
+                bundle={bundle}
+                effectiveRole={effectiveRole}
+                onSaveEvent={(evt) =>
+                  enqueueMutation('UPSERT_CALENDAR_EVENT', evt, 'Calendar event saved.')
+                }
+                onDeleteEvent={(id) =>
+                  enqueueMutation('DELETE_CALENDAR_EVENT', { id }, 'Calendar event removed.')
+                }
+                onPublishAnnouncement={(ann) =>
+                  enqueueMutation('CREATE_ANNOUNCEMENT', ann, 'Announcement broadcast.')
+                }
+                onSaveTimetableSlot={(slot) =>
+                  enqueueMutation('UPSERT_TIMETABLE_SLOT', slot, 'Timetable slot saved.')
+                }
+                onDeleteTimetableSlot={(id) =>
+                  enqueueMutation('DELETE_TIMETABLE_SLOT', { id }, 'Timetable slot deleted.')
+                }
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <InstituteSettingsModule
+                bundle={bundle}
+                token={token}
+                pendingMutations={pendingQueue}
+                isOnline={isOnline}
+                onUpdateInstitute={(patch) =>
+                  enqueueMutation('UPDATE_INSTITUTE', patch, 'Institution settings saved.')
+                }
+                onForceSync={() => flushSyncQueue(token, user, undefined, undefined, true)}
+              />
+            )}
+          </div>
         </main>
       </div>
+
+      {/* Transient Confirmation Toast */}
+      {toastMessage && (
+        <div className="fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-40 rounded-xl border border-[#1B4332]/25 bg-[#1B4332] text-[#FAF8F4] px-4 py-2.5 text-xs font-semibold shadow-lg flex items-center gap-2 animate-scale-in no-print">
+          <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* Command Palette Search Modal */}
+      <CommandPaletteModal
+        open={searchModalOpen}
+        bundle={bundle}
+        effectiveRole={effectiveRole}
+        modules={visibleNav.map((n) => ({ id: n.id, label: n.label }))}
+        onClose={() => setSearchModalOpen(false)}
+        onSelectModule={(tabId) => setActiveTab(tabId as NavTab)}
+      />
 
       {/* Mobile Fixed Bottom Navigation Bar (<= 15% combined sticky height) */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E5DFD3] h-16 pb-safe grid grid-cols-5 items-center no-print">
@@ -653,10 +849,10 @@ export default function App() {
       {/* Mobile More Drawer Sheet */}
       {mobileMenuOpen && (
         <div className="lg:hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-end no-print">
-          <div className="w-full rounded-t-3xl bg-[#FAF8F4] border-t border-[#E5DFD3] p-5 pb-8 space-y-4">
+          <div className="w-full rounded-t-3xl bg-[#FAF8F4] border-t border-[#E5DFD3] p-5 pb-8 space-y-4 animate-drawer-up">
             <div className="flex items-center justify-between">
               <span className="font-display text-lg font-semibold text-[#1E293B]">
-                Campus Modules
+                EduNex Modules
               </span>
               <button
                 type="button"

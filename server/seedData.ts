@@ -7,10 +7,13 @@ import type {
   GradeRecord,
   HomeworkAssignment,
   Institute,
+  LeaveRequest,
   PayrollRecord,
   StudentRecord,
+  SubjectRecord,
   TeacherAttendanceRecord,
   TeacherProfile,
+  TimetableSlot,
   UserRole,
 } from '../src/types/school.ts';
 
@@ -35,8 +38,11 @@ export interface StoredUser {
 export interface InstituteDataBucket {
   institute: Institute;
   classes: ClassSection[];
+  subjects: SubjectRecord[];
+  timetable?: TimetableSlot[];
   students: StudentRecord[];
   attendance: AttendanceRecord[];
+  leaveRequests?: LeaveRequest[];
   grades: GradeRecord[];
   homework: HomeworkAssignment[];
   fees: FeeInvoice[];

@@ -1,36 +1,55 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarX2,
   CheckCheck,
+  CheckCircle2,
+  Download,
   MessageCircle,
+  Plus,
   Search,
+  XCircle,
 } from 'lucide-react';
 import type {
   AttendanceRecord,
   AttendanceStatus,
   InstituteBundle,
+  LeaveRequest,
+  SessionUser,
   UserRole,
 } from '../types/school';
 import {
   buildWhatsAppLink,
   computeStudentAttendanceSummary,
 } from '../utils/grading';
+import { downloadCsv } from '../utils/csv';
 import { AvatarBox } from './AvatarBox';
 
 interface AttendanceModuleProps {
   bundle: InstituteBundle;
+  user?: SessionUser;
   effectiveRole: UserRole;
   token: string | null;
   onMarkAttendance: (record: Omit<AttendanceRecord, 'id' | 'instituteId' | 'updatedAt'>) => void;
+  onBatchMarkAttendance?: (
+    records: Array<Omit<AttendanceRecord, 'id' | 'instituteId' | 'updatedAt'>>
+  ) => void;
+  onSubmitLeave?: (leave: Partial<LeaveRequest>) => void;
+  onReviewLeave?: (id: string, status: 'approved' | 'rejected', reviewNote?: string) => void;
 }
 
 export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   bundle,
+  user,
   effectiveRole,
   token,
   onMarkAttendance,
+  onBatchMarkAttendance,
+  onSubmitLeave,
+  onReviewLeave,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
+  const [subTab, setSubTab] = useState<'rollcall' | 'leaves'>('rollcall');
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     if (bundle.attendance.length > 0) {
@@ -40,7 +59,19 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   });
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
+  const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
   const pageSize = 12;
+
+  // Leave request form state
+  const [showLeaveForm, setShowLeaveForm] = useState(false);
+  const [leaveStudentId, setLeaveStudentId] = useState(
+    user?.studentId || user?.linkedStudentIds?.[0] || bundle.students[0]?.id || ''
+  );
+  const [leaveCategory, setLeaveCategory] = useState<LeaveRequest['category']>('sick');
+  const [leaveStartDate, setLeaveStartDate] = useState(selectedDate);
+  const [leaveEndDate, setLeaveEndDate] = useState(selectedDate);
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveReviewNotes, setLeaveReviewNotes] = useState<Record<string, string>>({});
 
   const filteredStudents = useMemo(() => {
     return bundle.students.filter((s) => {
@@ -59,24 +90,105 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));
   const pagedStudents = filteredStudents.slice((page - 1) * pageSize, page * pageSize);
 
-  const getStatusForDate = (studentId: string): AttendanceStatus | null => {
-    const found = bundle.attendance.find(
-      (a) => a.studentId === studentId && a.date === selectedDate
-    );
-    return found ? found.status : null;
+  const getRecordForDate = (studentId: string): AttendanceRecord | undefined => {
+    return bundle.attendance.find((a) => a.studentId === studentId && a.date === selectedDate);
   };
 
-  const handleMarkAllPresent = () => {
-    if (!canEdit) return;
-    for (const s of filteredStudents) {
-      onMarkAttendance({
-        studentId: s.id,
-        classId: s.classId,
-        date: selectedDate,
-        status: 'present',
-        markedBy: 'staff',
-      });
+  const getApprovedLeaveForDate = (studentId: string): LeaveRequest | undefined => {
+    return (bundle.leaveRequests || []).find(
+      (lv) =>
+        lv.requesterRole !== 'teacher' &&
+        lv.studentId === studentId &&
+        lv.status === 'approved' &&
+        lv.startDate <= selectedDate &&
+        lv.endDate >= selectedDate
+    );
+  };
+
+  const dailyStats = useMemo(() => {
+    let present = 0;
+    let late = 0;
+    let absent = 0;
+    let excused = 0;
+    let unmarked = 0;
+    for (const stu of filteredStudents) {
+      const rec = bundle.attendance.find(
+        (a) => a.studentId === stu.id && a.date === selectedDate
+      );
+      if (!rec) unmarked += 1;
+      else if (rec.status === 'present') present += 1;
+      else if (rec.status === 'late') late += 1;
+      else if (rec.status === 'absent') absent += 1;
+      else if (rec.status === 'excused') excused += 1;
     }
+    const total = filteredStudents.length;
+    const marked = total - unmarked;
+    const progressPct = total > 0 ? Math.round((marked / total) * 100) : 0;
+    return { present, late, absent, excused, unmarked, marked, total, progressPct };
+  }, [filteredStudents, bundle.attendance, selectedDate]);
+
+  const handleMarkAllPresent = () => {
+    if (!canEdit || filteredStudents.length === 0) return;
+    const entries = filteredStudents.map((s) => ({
+      studentId: s.id,
+      classId: s.classId,
+      date: selectedDate,
+      status: 'present' as AttendanceStatus,
+      note: draftNotes[s.id] ?? getRecordForDate(s.id)?.note,
+      markedBy: user?.displayName || 'staff',
+    }));
+
+    if (onBatchMarkAttendance) {
+      onBatchMarkAttendance(entries);
+    } else {
+      for (const rec of entries) {
+        onMarkAttendance(rec);
+      }
+    }
+  };
+
+  const handleExportDailyCsv = () => {
+    const rows = filteredStudents.map((stu) => {
+      const cls = bundle.classes.find((c) => c.id === stu.classId);
+      const rec = getRecordForDate(stu.id);
+      const summary = computeStudentAttendanceSummary(
+        bundle.attendance.filter((a) => a.studentId === stu.id)
+      );
+      return [
+        stu.admissionNo,
+        stu.fullName,
+        cls?.name || stu.section,
+        selectedDate,
+        rec?.status || 'unmarked',
+        rec?.note || '',
+        `${summary.rate}%`,
+      ];
+    });
+    downloadCsv(
+      `${bundle.institute.code.toLowerCase()}-attendance-${selectedDate}`,
+      ['Admission No', 'Student', 'Class', 'Date', 'Status', 'Note', 'Term Rate'],
+      rows
+    );
+  };
+
+  const handleSubmitLeaveForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSubmitLeave || !leaveReason.trim()) return;
+    const selectedStu =
+      bundle.students.find((s) => s.id === leaveStudentId) || bundle.students[0];
+    if (!selectedStu) return;
+
+    onSubmitLeave({
+      requesterRole: effectiveRole === 'parent' ? 'parent' : 'student',
+      applicantName: selectedStu.fullName,
+      studentId: selectedStu.id,
+      category: leaveCategory,
+      startDate: leaveStartDate,
+      endDate: leaveEndDate < leaveStartDate ? leaveStartDate : leaveEndDate,
+      reason: leaveReason.trim(),
+    });
+    setLeaveReason('');
+    setShowLeaveForm(false);
   };
 
   // Class-level attendance summary for Admins & Teachers
@@ -102,270 +214,572 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       .filter((x) => x.summary.alertReason !== null);
   }, [bundle.students, bundle.attendance]);
 
+  const studentLeaves = useMemo(
+    () => (bundle.leaveRequests || []).filter((l) => l.requesterRole !== 'teacher'),
+    [bundle.leaveRequests]
+  );
+  const pendingLeavesCount = studentLeaves.filter((l) => l.status === 'pending').length;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            {canEdit ? 'Daily Roll Call & Automated Absence Alerts' : 'Personal Attendance History'}
+            {canEdit
+              ? 'Daily Roll Call · Absence Alerts · Student Leave Requests'
+              : 'Personal Attendance History & Leave Requests'}
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Attendance Tracking
+            Attendance & Leave Register
           </h1>
         </div>
 
-        {canEdit && (
-          <button
-            type="button"
-            onClick={handleMarkAllPresent}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"
-          >
-            <CheckCheck className="w-4 h-4" />
-            <span>Mark Visible Present</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+            <button
+              type="button"
+              onClick={() => setSubTab('rollcall')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                subTab === 'rollcall' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+              }`}
+            >
+              Daily Roll Call
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('leaves')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                subTab === 'leaves' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+              }`}
+            >
+              Leave Requests ({pendingLeavesCount > 0 ? `${pendingLeavesCount} pending` : studentLeaves.length})
+            </button>
+          </div>
+
+          {subTab === 'rollcall' && canEdit && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportDailyCsv}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#1B4332]" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleMarkAllPresent}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"
+              >
+                <CheckCheck className="w-4 h-4" />
+                <span>Mark Visible Present</span>
+              </button>
+            </>
+          )}
+
+          {subTab === 'leaves' && onSubmitLeave && (
+            <button
+              type="button"
+              onClick={() => setShowLeaveForm((v) => !v)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Request Leave</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Section Attendance Summary (Admin/Teacher) */}
-      {canEdit && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {classSummaries.map(({ cls, rate, studentCount }) => (
-            <div key={cls.id} className="bg-white rounded-2xl border border-[#E5DFD3] p-4">
-              <div className="text-xs text-[#526071]">{cls.room} · {studentCount} students</div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="text-sm font-semibold text-[#1E293B] truncate">{cls.name}</span>
-                <span className="font-mono text-lg font-semibold text-[#1B4332] tabular-nums">
-                  {rate}%
+      {subTab === 'rollcall' && (
+        <>
+          {/* Section Attendance Summary (Admin/Teacher) */}
+          {canEdit && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {classSummaries.map(({ cls, rate, studentCount }) => (
+                <div key={cls.id} className="bg-white rounded-2xl border border-[#E5DFD3] p-4 card-interactive">
+                  <div className="text-xs text-[#526071]">
+                    {cls.room} · {studentCount} students
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-semibold text-[#1E293B] truncate">{cls.name}</span>
+                    <span className="font-mono text-lg font-semibold text-[#1B4332] tabular-nums">
+                      {rate}%
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Filter Bar */}
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search student name or admission ID..."
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+              />
+            </div>
+
+            {bundle.classes.length > 1 && (
+              <select
+                value={selectedClassId}
+                onChange={(e) => {
+                  setSelectedClassId(e.target.value);
+                  setPage(1);
+                }}
+                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+              >
+                <option value="all">All Classes & Sections</option>
+                {bundle.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+            />
+          </div>
+
+          {/* Roll Call Completion Strip */}
+          {dailyStats.total > 0 && (
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#1E293B]">
+                  Roll Call Completion ({selectedDate})
+                </span>
+                <span className="font-mono text-[#526071] tabular-nums">
+                  {dailyStats.marked}/{dailyStats.total} marked · {dailyStats.present} Present ·{' '}
+                  {dailyStats.late} Late · {dailyStats.absent} Absent · {dailyStats.excused} Excused
                 </span>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Filter Bar */}
-      <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-            placeholder="Search student name or admission ID..."
-            className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
-          />
-        </div>
-
-        {bundle.classes.length > 1 && (
-          <select
-            value={selectedClassId}
-            onChange={(e) => {
-              setSelectedClassId(e.target.value);
-              setPage(1);
-            }}
-            className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
-          >
-            <option value="all">All Classes & Sections</option>
-            {bundle.classes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <input
-          type="date"
-          value={selectedDate}
-          onChange={(e) => setSelectedDate(e.target.value)}
-          className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
-        />
-      </div>
-
-      {/* Main Attendance Roster */}
-      <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
-        {pagedStudents.length === 0 ? (
-          <div className="p-8 text-center text-sm text-[#526071]">
-            No students match your current filter.
-          </div>
-        ) : (
-          <div className="divide-y divide-[#E5DFD3]">
-            {pagedStudents.map((student) => {
-              const cls = bundle.classes.find((c) => c.id === student.classId);
-              const currentStatus = getStatusForDate(student.id);
-              const summary = computeStudentAttendanceSummary(
-                bundle.attendance.filter((a) => a.studentId === student.id)
-              );
-
-              return (
+              <div className="h-2 rounded-full bg-[#F3EFE6] overflow-hidden">
                 <div
-                  key={student.id}
-                  className="p-4 sm:px-6 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-[#FAF8F4]/60 transition-colors"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <AvatarBox
-                      name={student.fullName}
-                      src={student.photoUrl}
-                      r2Key={student.photoKey}
-                      token={token}
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[#1E293B] truncate">
-                          {student.fullName}
-                        </span>
-                        <span className="font-mono text-xs text-[#526071] tabular-nums">
-                          {student.admissionNo}
-                        </span>
-                      </div>
-                      <div className="text-xs text-[#526071] mt-0.5 tabular-nums">
-                        {cls?.name || student.section} · Term Rate:{' '}
-                        <span
-                          className={`font-semibold ${
-                            summary.rate < 80 ? 'text-red-700' : 'text-[#1B4332]'
-                          }`}
-                        >
-                          {summary.rate}%
-                        </span>{' '}
-                        ({summary.presentDays}P / {summary.absentDays}A / {summary.lateDays}L)
-                      </div>
-                    </div>
-                  </div>
+                  className="h-full bg-[#1B4332] rounded-full transition-all duration-300"
+                  style={{ width: `${dailyStats.progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {canEdit ? (
-                      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3EFE6]">
-                        {(
-                          [
-                            { id: 'present', label: 'Present', active: 'bg-[#16A34A] text-white' },
-                            { id: 'late', label: 'Late', active: 'bg-amber-600 text-white' },
-                            { id: 'absent', label: 'Absent', active: 'bg-red-600 text-white' },
-                            { id: 'excused', label: 'Excused', active: 'bg-slate-700 text-white' },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() =>
-                              onMarkAttendance({
-                                studentId: student.id,
-                                classId: student.classId,
-                                date: selectedDate,
-                                status: opt.id,
-                                markedBy: 'staff',
-                              })
+          {/* Main Attendance Roster */}
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
+            {pagedStudents.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#526071]">
+                No students match your current filter.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5DFD3]">
+                {pagedStudents.map((student) => {
+                  const cls = bundle.classes.find((c) => c.id === student.classId);
+                  const currentRecord = getRecordForDate(student.id);
+                  const currentStatus = currentRecord?.status || null;
+                  const approvedLeave = getApprovedLeaveForDate(student.id);
+                  const noteValue = draftNotes[student.id] ?? currentRecord?.note ?? '';
+                  const summary = computeStudentAttendanceSummary(
+                    bundle.attendance.filter((a) => a.studentId === student.id)
+                  );
+
+                  return (
+                    <div
+                      key={student.id}
+                      className="p-4 sm:px-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-[#FAF8F4]/60 transition-colors"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <AvatarBox
+                          name={student.fullName}
+                          src={student.photoUrl}
+                          r2Key={student.photoKey}
+                          token={token}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-[#1E293B] truncate">
+                              {student.fullName}
+                            </span>
+                            <span className="font-mono text-xs text-[#526071] tabular-nums">
+                              {student.admissionNo}
+                            </span>
+                            {approvedLeave && (
+                              <span className="text-[11px] font-semibold text-[#1B4332] underline decoration-[#1B4332]/40">
+                                Approved Leave ({approvedLeave.reason})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[#526071] mt-0.5 tabular-nums">
+                            {cls?.name || student.section} · Term Rate:{' '}
+                            <span
+                              className={`font-semibold ${
+                                summary.rate < 80 ? 'text-red-700' : 'text-[#1B4332]'
+                              }`}
+                            >
+                              {summary.rate}%
+                            </span>{' '}
+                            ({summary.presentDays}P / {summary.absentDays}A / {summary.lateDays}L)
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canEdit && (
+                          <input
+                            type="text"
+                            value={noteValue}
+                            onChange={(e) =>
+                              setDraftNotes((prev) => ({
+                                ...prev,
+                                [student.id]: e.target.value,
+                              }))
                             }
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[36px] ${
-                              currentStatus === opt.id
-                                ? opt.active
-                                : 'text-[#526071] hover:text-[#1E293B]'
+                            onBlur={() => {
+                              if (
+                                currentStatus &&
+                                noteValue.trim() !== (currentRecord?.note || '').trim()
+                              ) {
+                                onMarkAttendance({
+                                  studentId: student.id,
+                                  classId: student.classId,
+                                  date: selectedDate,
+                                  status: currentStatus,
+                                  note: noteValue.trim(),
+                                  markedBy: user?.displayName || 'staff',
+                                });
+                              }
+                            }}
+                            placeholder="Daily note (optional)"
+                            className="w-36 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#1B4332]"
+                          />
+                        )}
+
+                        {canEdit ? (
+                          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3EFE6]">
+                            {(
+                              [
+                                { id: 'present', label: 'Present', active: 'bg-[#16A34A] text-white' },
+                                { id: 'late', label: 'Late', active: 'bg-amber-600 text-white' },
+                                { id: 'absent', label: 'Absent', active: 'bg-red-600 text-white' },
+                                { id: 'excused', label: 'Excused', active: 'bg-slate-700 text-white' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  onMarkAttendance({
+                                    studentId: student.id,
+                                    classId: student.classId,
+                                    date: selectedDate,
+                                    status: opt.id,
+                                    note: noteValue.trim() || undefined,
+                                    markedBy: user?.displayName || 'staff',
+                                  })
+                                }
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[36px] ${
+                                  currentStatus === opt.id
+                                    ? opt.active
+                                    : 'text-[#526071] hover:text-[#1E293B]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <span
+                            className={`text-xs font-semibold uppercase tracking-wide ${
+                              currentStatus === 'present'
+                                ? 'text-[#16A34A]'
+                                : currentStatus === 'absent'
+                                ? 'text-red-700'
+                                : 'text-amber-700'
                             }`}
                           >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <span
-                        className={`text-xs font-semibold uppercase tracking-wide ${
-                          currentStatus === 'present'
-                            ? 'text-[#16A34A]'
-                            : currentStatus === 'absent'
-                            ? 'text-red-700'
-                            : 'text-amber-700'
-                        }`}
-                      >
-                        {currentStatus || 'Not Marked'}
-                      </span>
-                    )}
-
-                    {canEdit && (
-                      <a
-                        href={buildWhatsAppLink(
-                          student.guardianPhone,
-                          `Hello ${student.guardianName}, attendance update from ${bundle.institute.name} for ${student.fullName} (${selectedDate}): Status is ${
-                            currentStatus ? currentStatus.toUpperCase() : 'UNMARKED'
-                          }. Term attendance is ${summary.rate}%.`
+                            {currentStatus || 'Not Marked'}
+                            {currentRecord?.note ? ` — ${currentRecord.note}` : ''}
+                          </span>
                         )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>WhatsApp</span>
-                      </a>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
 
-        {totalPages > 1 && (
-          <div className="px-6 py-3.5 border-t border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between text-xs text-[#526071]">
-            <span className="tabular-nums">
-              Page {page} of {totalPages} · {filteredStudents.length} students
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-lg border border-[#E5DFD3] bg-white disabled:opacity-40"
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="px-3 py-1.5 rounded-lg border border-[#E5DFD3] bg-white disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Automated Alert Feed */}
-      {canEdit && alerts.length > 0 && (
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
-          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-            Triggered Attendance Alerts ({alerts.length})
-          </h2>
-          <p className="text-xs text-[#526071] mt-0.5">
-            Automatically detects 2+ consecutive absences or overall attendance below 80%.
-          </p>
-          <div className="mt-4 divide-y divide-[#E5DFD3]">
-            {alerts.map(({ student, summary }) => (
-              <div
-                key={student.id}
-                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-2.5 text-sm">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span className="font-semibold text-[#1E293B]">{student.fullName}</span>
-                  <span className="text-xs text-[#526071]">— {summary.alertReason}</span>
-                </div>
-                <a
-                  href={buildWhatsAppLink(
-                    student.guardianPhone,
-                    `Urgent Attendance Notice from ${bundle.institute.name}: ${student.fullName} currently has ${summary.alertReason}. Please contact the school office.`
-                  )}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>Send Guardian WhatsApp</span>
-                </a>
+                        {canEdit && (
+                          <a
+                            href={buildWhatsAppLink(
+                              student.guardianPhone,
+                              `Hello ${student.guardianName}, attendance update from ${bundle.institute.name} for ${student.fullName} (${selectedDate}): Status is ${
+                                currentStatus ? currentStatus.toUpperCase() : 'UNMARKED'
+                              }. Term attendance is ${summary.rate}%.`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            ))}
+            )}
+
+            {totalPages > 1 && (
+              <div className="px-6 py-3.5 border-t border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between text-xs text-[#526071]">
+                <span className="tabular-nums">
+                  Page {page} of {totalPages} · {filteredStudents.length} students
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 rounded-lg border border-[#E5DFD3] bg-white disabled:opacity-40"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={page >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className="px-3 py-1.5 rounded-lg border border-[#E5DFD3] bg-white disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Automated Alert Feed */}
+          {canEdit && alerts.length > 0 && (
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
+              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                Triggered Attendance Alerts ({alerts.length})
+              </h2>
+              <p className="text-xs text-[#526071] mt-0.5">
+                Automatically detects 2+ consecutive absences or overall attendance below 80%.
+              </p>
+              <div className="mt-4 divide-y divide-[#E5DFD3]">
+                {alerts.map(({ student, summary }) => (
+                  <div
+                    key={student.id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 text-sm">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span className="font-semibold text-[#1E293B]">{student.fullName}</span>
+                      <span className="text-xs text-[#526071]">— {summary.alertReason}</span>
+                    </div>
+                    <a
+                      href={buildWhatsAppLink(
+                        student.guardianPhone,
+                        `Urgent Attendance Notice from ${bundle.institute.name}: ${student.fullName} currently has ${summary.alertReason}. Please contact the school office.`
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Send Guardian WhatsApp</span>
+                    </a>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* SUBTAB 2: Student Leave Requests */}
+      {subTab === 'leaves' && (
+        <div className="space-y-5">
+          {showLeaveForm && onSubmitLeave && (
+            <form
+              onSubmit={handleSubmitLeaveForm}
+              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
+            >
+              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                Submit Student Leave Request
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
+                  <select
+                    value={leaveStudentId}
+                    onChange={(e) => setLeaveStudentId(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    {bundle.students.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.fullName} ({s.admissionNo})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Category</label>
+                  <select
+                    value={leaveCategory}
+                    onChange={(e) => setLeaveCategory(e.target.value as LeaveRequest['category'])}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="sick">Medical / Sick</option>
+                    <option value="family">Family Travel</option>
+                    <option value="academic">Academic / Competition</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Start Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={leaveStartDate}
+                    onChange={(e) => setLeaveStartDate(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">End Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={leaveEndDate}
+                    min={leaveStartDate}
+                    onChange={(e) => setLeaveEndDate(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">
+                  Reason for Absence
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={leaveReason}
+                  onChange={(e) => setLeaveReason(e.target.value)}
+                  placeholder="Medical appointment, family travel, or academic competition..."
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLeaveForm(false)}
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                >
+                  Submit Leave Request
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
+            {studentLeaves.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <CalendarX2 className="w-7 h-7 text-[#526071] mx-auto" />
+                <div className="text-sm font-semibold text-[#1E293B]">
+                  No student leave applications submitted yet
+                </div>
+                <p className="text-xs text-[#526071]">
+                  Parents, students, and teachers can submit planned leave notices for office approval.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5DFD3]">
+                {studentLeaves.map((lv) => {
+                  const stu = bundle.students.find((s) => s.id === lv.studentId);
+                  return (
+                    <div
+                      key={lv.id}
+                      className="p-4 sm:px-6 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-[#1E293B]">
+                            {stu?.fullName || lv.applicantName}
+                          </span>
+                          <span className="font-mono text-xs text-[#526071] tabular-nums">
+                            {lv.startDate} → {lv.endDate} · {lv.category}
+                          </span>
+                          <span
+                            className={`text-xs font-semibold uppercase ${
+                              lv.status === 'approved'
+                                ? 'text-[#16A34A]'
+                                : lv.status === 'rejected'
+                                ? 'text-red-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {lv.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#526071]">{lv.reason}</p>
+                        {lv.reviewNote && (
+                          <p className="text-xs text-[#1B4332]">Office note: {lv.reviewNote}</p>
+                        )}
+                      </div>
+
+                      {canEdit && lv.status === 'pending' && onReviewLeave && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <input
+                            type="text"
+                            value={leaveReviewNotes[lv.id] || ''}
+                            onChange={(e) =>
+                              setLeaveReviewNotes((prev) => ({
+                                ...prev,
+                                [lv.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Review note..."
+                            className="w-36 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onReviewLeave(lv.id, 'approved', leaveReviewNotes[lv.id]?.trim())
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Approve</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onReviewLeave(lv.id, 'rejected', leaveReviewNotes[lv.id]?.trim())
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] hover:bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Reject</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

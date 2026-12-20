@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Clock } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CalendarX2, CheckCircle2, Clock, Plus, XCircle } from 'lucide-react';
 import type {
   InstituteBundle,
+  LeaveRequest,
   PayrollRecord,
   TeacherAttendanceRecord,
   UserRole,
@@ -15,6 +16,8 @@ interface PayrollModuleProps {
   activeTeacherId?: string;
   onDisbursePayroll: (record: Partial<PayrollRecord>) => void;
   onMarkTeacherAttendance: (record: Partial<TeacherAttendanceRecord>) => void;
+  onSubmitLeave?: (leave: Partial<LeaveRequest>) => void;
+  onReviewLeave?: (id: string, status: 'approved' | 'rejected', reviewNote?: string) => void;
 }
 
 export const PayrollModule: React.FC<PayrollModuleProps> = ({
@@ -23,28 +26,60 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
   activeTeacherId,
   onDisbursePayroll,
   onMarkTeacherAttendance,
+  onSubmitLeave,
+  onReviewLeave,
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const today = new Date().toISOString().slice(0, 10);
   const [selectedMonth, setSelectedMonth] = useState('2026-12');
+  const [showLeaveForm, setShowLeaveForm] = useState(false);
+  const [leaveFrom, setLeaveFrom] = useState(today);
+  const [leaveTo, setLeaveTo] = useState(today);
+  const [leaveReason, setLeaveReason] = useState('');
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
 
   const totalNetPayroll = bundle.payroll
     .filter((p) => p.month === selectedMonth)
     .reduce((a, p) => a + p.netPay, 0);
+
+  const staffLeaves = useMemo(() => {
+    const all = (bundle.leaveRequests || []).filter((l) => l.requesterRole === 'teacher');
+    if (isAdmin) return all;
+    return all.filter((l) => l.teacherId === activeTeacherId);
+  }, [bundle.leaveRequests, isAdmin, activeTeacherId]);
+
+  const handleSubmitStaffLeave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSubmitLeave || !leaveReason.trim()) return;
+    const teacher = bundle.teachers.find((t) => t.id === activeTeacherId) || bundle.teachers[0];
+    if (!teacher) return;
+
+    onSubmitLeave({
+      requesterRole: 'teacher',
+      applicantName: teacher.fullName,
+      teacherId: teacher.id,
+      category: 'other',
+      startDate: leaveFrom,
+      endDate: leaveTo < leaveFrom ? leaveFrom : leaveTo,
+      reason: leaveReason.trim(),
+    });
+    setLeaveReason('');
+    setShowLeaveForm(false);
+  };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Faculty Check-In Attention · Monthly Compensation Ledger
+            Faculty Check-In Attention · Monthly Compensation Ledger · Staff Leave Workflow
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
             Teachers Payroll & Attendance
           </h1>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <input
             type="month"
             value={selectedMonth}
@@ -52,23 +87,95 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
             className="rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
           />
           {effectiveRole === 'teacher' && activeTeacherId && (
-            <button
-              type="button"
-              onClick={() =>
-                onMarkTeacherAttendance({
-                  teacherId: activeTeacherId,
-                  date: today,
-                  status: 'present',
-                })
-              }
-              className="inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
-            >
-              <Clock className="w-4 h-4" />
-              <span>Check In Today</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  onMarkTeacherAttendance({
+                    teacherId: activeTeacherId,
+                    date: today,
+                    status: 'present',
+                  })
+                }
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
+              >
+                <Clock className="w-4 h-4" />
+                <span>Check In Today</span>
+              </button>
+              {onSubmitLeave && (
+                <button
+                  type="button"
+                  onClick={() => setShowLeaveForm((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[40px]"
+                >
+                  <Plus className="w-4 h-4 text-[#1B4332]" />
+                  <span>Apply for Leave</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {showLeaveForm && onSubmitLeave && (
+        <form
+          onSubmit={handleSubmitStaffLeave}
+          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
+        >
+          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+            Faculty Leave Request
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">From Date</label>
+              <input
+                type="date"
+                required
+                value={leaveFrom}
+                onChange={(e) => setLeaveFrom(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">To Date</label>
+              <input
+                type="date"
+                required
+                value={leaveTo}
+                min={leaveFrom}
+                onChange={(e) => setLeaveTo(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Reason</label>
+              <input
+                type="text"
+                required
+                value={leaveReason}
+                onChange={(e) => setLeaveReason(e.target.value)}
+                placeholder="Personal, workshop, or medical leave..."
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLeaveForm(false)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+            >
+              Submit Leave Request
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Faculty Daily Attendance & Attention */}
       <section className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
@@ -139,6 +246,106 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
             );
           })}
         </div>
+      </section>
+
+      {/* Staff Leave Applications */}
+      <section className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
+        <div className="flex items-center justify-between gap-4 mb-4">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+              Faculty Leave Requests ({staffLeaves.length})
+            </h2>
+            <p className="text-xs text-[#526071] mt-0.5">
+              Review staff time-off notices and substitution coverage dates.
+            </p>
+          </div>
+          {isAdmin && onSubmitLeave && bundle.teachers[0] && (
+            <button
+              type="button"
+              onClick={() => setShowLeaveForm((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs font-semibold text-[#1E293B]"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Log Leave</span>
+            </button>
+          )}
+        </div>
+
+        {staffLeaves.length === 0 ? (
+          <div className="py-5 text-center text-xs text-[#526071] flex items-center justify-center gap-2">
+            <CalendarX2 className="w-4 h-4" />
+            <span>No staff leave requests recorded.</span>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E5DFD3]">
+            {staffLeaves.map((lv) => (
+              <div
+                key={lv.id}
+                className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-[#1E293B]">
+                      {lv.applicantName}
+                    </span>
+                    <span className="font-mono text-xs text-[#526071] tabular-nums">
+                      {lv.startDate} → {lv.endDate}
+                    </span>
+                    <span
+                      className={`text-xs font-semibold uppercase ${
+                        lv.status === 'approved'
+                          ? 'text-[#16A34A]'
+                          : lv.status === 'rejected'
+                          ? 'text-red-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      {lv.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#526071]">{lv.reason}</p>
+                  {lv.reviewNote && (
+                    <p className="text-xs text-[#1B4332]">Admin note: {lv.reviewNote}</p>
+                  )}
+                </div>
+
+                {isAdmin && lv.status === 'pending' && onReviewLeave && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <input
+                      type="text"
+                      value={reviewNotes[lv.id] || ''}
+                      onChange={(e) =>
+                        setReviewNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
+                      }
+                      placeholder="Review note..."
+                      className="w-36 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onReviewLeave(lv.id, 'approved', reviewNotes[lv.id]?.trim())
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Approve</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onReviewLeave(lv.id, 'rejected', reviewNotes[lv.id]?.trim())
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] hover:bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Reject</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Monthly Payroll Table */}

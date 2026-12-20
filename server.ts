@@ -38,6 +38,8 @@ import type {
   ClassSection,
   Institute,
   PendingSyncMutation,
+  SubjectRecord,
+  TimetableSlot,
   UserRole,
 } from './src/types/school.ts';
 import { phonesMatch } from './src/utils/credentials.ts';
@@ -133,9 +135,13 @@ function verifySelectionToken(token: string): SelectionTokenPayload | null {
 function mapMutationToShard(type: PendingSyncMutation['type']): R2ShardName {
   switch (type) {
     case 'UPSERT_ATTENDANCE':
+    case 'UPSERT_BATCH_ATTENDANCE':
     case 'UPSERT_TEACHER_ATTENDANCE':
+    case 'SUBMIT_LEAVE_REQUEST':
+    case 'REVIEW_LEAVE_REQUEST':
       return 'attendance';
     case 'UPSERT_GRADE':
+    case 'UPSERT_BATCH_GRADES':
     case 'DELETE_GRADE':
     case 'UPSERT_HOMEWORK':
     case 'TOGGLE_HOMEWORK_SUBMISSION':
@@ -343,7 +349,7 @@ export function createApiApp() {
           ? instituteType.trim().slice(0, 40)
           : 'School',
       code,
-      tagline: 'Academic Excellence & Community',
+      tagline: 'One Platform. Every Institution.',
       address: 'Campus Main Building',
       phone: resolvedPhone,
       email: resolvedEmail,
@@ -375,8 +381,9 @@ export function createApiApp() {
       createdAt: nowIso,
     };
 
+    const starterClassId = `cls-${Date.now()}`;
     const starterClass: ClassSection = {
-      id: `cls-${Date.now()}`,
+      id: starterClassId,
       instituteId,
       name: 'Grade 10 - Section A',
       gradeLevel: 'Grade 10',
@@ -387,11 +394,147 @@ export function createApiApp() {
       academicYear: newInstitute.academicYear,
     };
 
+    const starterSubjects: SubjectRecord[] = [
+      {
+        id: `sub-${Date.now()}-1`,
+        instituteId,
+        code: 'MATH-101',
+        name: 'Mathematics',
+        department: 'Mathematics & Logic',
+        description: 'Algebra, geometry, trigonometry, and quantitative problem solving.',
+        credits: 4,
+        weeklyPeriods: 5,
+        passingScore: 60,
+        maxScore: 100,
+        teacherIds: [],
+        classIds: [starterClassId],
+        status: 'active',
+        createdAt: nowIso.slice(0, 10),
+      },
+      {
+        id: `sub-${Date.now()}-2`,
+        instituteId,
+        code: 'SCI-101',
+        name: 'Science',
+        department: 'Natural Sciences',
+        description: 'Foundational physics, chemistry, and laboratory inquiry.',
+        credits: 4,
+        weeklyPeriods: 5,
+        passingScore: 60,
+        maxScore: 100,
+        teacherIds: [],
+        classIds: [starterClassId],
+        status: 'active',
+        createdAt: nowIso.slice(0, 10),
+      },
+      {
+        id: `sub-${Date.now()}-3`,
+        instituteId,
+        code: 'ENG-101',
+        name: 'English',
+        department: 'Languages & Literature',
+        description: 'Academic composition, critical reading, and rhetoric.',
+        credits: 3,
+        weeklyPeriods: 4,
+        passingScore: 60,
+        maxScore: 100,
+        teacherIds: [],
+        classIds: [starterClassId],
+        status: 'active',
+        createdAt: nowIso.slice(0, 10),
+      },
+      {
+        id: `sub-${Date.now()}-4`,
+        instituteId,
+        code: 'HIST-101',
+        name: 'History',
+        department: 'Humanities',
+        description: 'World civilizations, civic institutions, and historical analysis.',
+        credits: 3,
+        weeklyPeriods: 3,
+        passingScore: 60,
+        maxScore: 100,
+        teacherIds: [],
+        classIds: [starterClassId],
+        status: 'active',
+        createdAt: nowIso.slice(0, 10),
+      },
+    ];
+
+    const starterTimetable: TimetableSlot[] = [
+      {
+        id: `tt-${starterClassId}-Mon-1`,
+        instituteId,
+        classId: starterClassId,
+        dayOfWeek: 'Mon',
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:20',
+        subject: 'Mathematics',
+        room: 'Room 101',
+      },
+      {
+        id: `tt-${starterClassId}-Mon-2`,
+        instituteId,
+        classId: starterClassId,
+        dayOfWeek: 'Mon',
+        periodNumber: 2,
+        startTime: '09:30',
+        endTime: '10:20',
+        subject: 'Science',
+        room: 'Lab A',
+      },
+      {
+        id: `tt-${starterClassId}-Tue-1`,
+        instituteId,
+        classId: starterClassId,
+        dayOfWeek: 'Tue',
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:20',
+        subject: 'English',
+        room: 'Room 101',
+      },
+      {
+        id: `tt-${starterClassId}-Wed-1`,
+        instituteId,
+        classId: starterClassId,
+        dayOfWeek: 'Wed',
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:20',
+        subject: 'Mathematics',
+        room: 'Room 101',
+      },
+      {
+        id: `tt-${starterClassId}-Thu-1`,
+        instituteId,
+        classId: starterClassId,
+        dayOfWeek: 'Thu',
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:20',
+        subject: 'History',
+        room: 'Room 102',
+      },
+      {
+        id: `tt-${starterClassId}-Fri-1`,
+        instituteId,
+        classId: starterClassId,
+        dayOfWeek: 'Fri',
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:20',
+        subject: 'Science',
+        room: 'Lab A',
+      },
+    ];
+
     const welcomeAnnouncement: Announcement = {
       id: `ann-${Date.now()}`,
       instituteId,
-      title: `Welcome to ${newInstitute.name}`,
-      body: `Your ${newInstitute.instituteType || 'campus'} workspace is active. Manage classes, sections, teachers, students, and staff accounts from the Manage Campus panel.`,
+      title: `Welcome to ${newInstitute.name} on EduNex`,
+      body: `One Platform. Every Institution. Manage classes, subjects, timetable, leave requests, attendance, grades, and staff accounts from the Manage Campus panel.`,
       priority: 'normal',
       targetRole: 'all',
       authorName: newUser.displayName,
@@ -402,6 +545,8 @@ export function createApiApp() {
       institute: newInstitute,
       adminUser: newUser,
       starterClass,
+      starterSubjects,
+      starterTimetable,
       welcomeAnnouncement,
     });
 
@@ -762,12 +907,21 @@ export function createApiApp() {
     res.json({ user: toSessionUser(user), institute: institute || undefined });
   });
 
-  // Role-scoped multi-institute workspace data bundle
+  // Role-scoped multi-institute workspace data bundle (supports ?version= conditional check)
   app.get('/api/institute/bundle', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const clientVersion = typeof req.query.version === 'string' ? req.query.version : '';
     const snap = await loadInstituteSnapshot(user.instituteId);
     if (!snap) {
       res.status(404).json({ error: 'Institute workspace not found' });
+      return;
+    }
+    if (clientVersion && snap.versionKey && clientVersion === snap.versionKey) {
+      res.json({
+        unchanged: true,
+        syncVersion: snap.versionKey,
+        lastSyncedAt: new Date().toISOString(),
+      });
       return;
     }
     const scopedStore: PersistedStore = {
@@ -775,7 +929,15 @@ export function createApiApp() {
       institutes: { [user.instituteId]: snap.bucket },
       users: snap.users,
     };
-    res.json(buildRoleScopedBundle(snap.bucket, user, getR2Config().isConfigured, scopedStore));
+    res.json(
+      buildRoleScopedBundle(
+        snap.bucket,
+        user,
+        getR2Config().isConfigured,
+        scopedStore,
+        snap.versionKey
+      )
+    );
   });
 
   // Offline-first mutation sync batch endpoint (updates ONLY changed R2/Firestore shards)
@@ -804,6 +966,7 @@ export function createApiApp() {
 
     const ackedIds: string[] = [];
     const touchedShards = new Set<R2ShardName>();
+    let mutated = false;
 
     try {
       for (const m of mutations.slice(0, 100)) {
@@ -815,15 +978,28 @@ export function createApiApp() {
         applyInstituteMutation(nextBucket, user, m);
         touchedShards.add(mapMutationToShard(m.type));
         nextBucket.processedMutationIds.push(m.mutationId);
-        if (nextBucket.processedMutationIds.length > 500) {
-          nextBucket.processedMutationIds = nextBucket.processedMutationIds.slice(-300);
+        if (nextBucket.processedMutationIds.length > 128) {
+          nextBucket.processedMutationIds = nextBucket.processedMutationIds.slice(-64);
         }
         ackedIds.push(m.mutationId);
+        mutated = true;
       }
 
-      syncInstituteAccounts(scopedStore, nextBucket, hashPassword);
+      if (!mutated) {
+        res.json({
+          ackedIds,
+          unchanged: true,
+          syncVersion: snap.versionKey,
+        });
+        return;
+      }
 
-      await saveInstituteSnapshot({
+      // Only reconcile user accounts when teachers/students/classes changed
+      if (touchedShards.has('roster')) {
+        syncInstituteAccounts(scopedStore, nextBucket, hashPassword);
+      }
+
+      const nextVersion = await saveInstituteSnapshot({
         instituteId: user.instituteId,
         nextBucket,
         prevUsers,
@@ -837,7 +1013,8 @@ export function createApiApp() {
           nextBucket,
           user,
           getR2Config().isConfigured,
-          scopedStore
+          scopedStore,
+          nextVersion || snap.versionKey
         ),
       });
     } catch (err) {
@@ -1183,6 +1360,6 @@ async function startServer() {
   });
 }
 
-if (!process.env.VERCEL) {
+if (!process.env.VERCEL && process.env.DISABLE_SERVER_LISTEN !== 'true') {
   void startServer();
 }
