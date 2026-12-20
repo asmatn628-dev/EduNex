@@ -9,6 +9,7 @@ import {
   Search,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   ClassSection,
@@ -779,14 +780,24 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
       {/* Search & Filters */}
       <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
         <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search subject name, code, class, or syllabus..."
-            className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+            className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-9 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear subject search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#526071] hover:text-[#1E293B]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {!lockedGradeLevel && gradeLevels.length > 0 && (
@@ -847,16 +858,48 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
 
       {/* Subjects Catalog */}
       {filteredSubjects.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-2">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-3">
           <BookOpen className="w-7 h-7 text-[#526071] mx-auto" />
           <div className="text-sm font-semibold text-[#1E293B]">
-            No subjects match your current filter
+            {scopedSubjects.length === 0
+              ? 'No subjects configured yet'
+              : 'No subjects match your current filters'}
           </div>
-          <p className="text-xs text-[#526071]">
-            {isAdmin
-              ? 'Click "Add Subject" above to create a curriculum subject with credits, teachers, and passing thresholds.'
-              : 'Ask your school administrator to assign subjects to your section.'}
+          <p className="text-xs text-[#526071] max-w-md mx-auto">
+            {scopedSubjects.length === 0
+              ? isAdmin
+                ? 'Add your first curriculum subject with credits, faculty assignments, and passing thresholds.'
+                : 'Ask your school administrator to assign subjects to your section.'
+              : 'Try adjusting your search query, department, section, or status filter.'}
           </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {(search || filterGradeLevel !== 'all' || filterDept !== 'all' || filterClassId !== 'all' || filterStatus !== 'active') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setFilterGradeLevel('all');
+                  setFilterDept('all');
+                  setFilterClassId('all');
+                  setFilterStatus('active');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Filters</span>
+              </button>
+            )}
+            {isAdmin && scopedSubjects.length === 0 && (
+              <button
+                type="button"
+                onClick={openCreate}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[38px]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add First Subject</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -885,25 +928,28 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-[11px] font-semibold text-[#1B4332] bg-[#F3EFE6] px-2 py-0.5 rounded">
+                      <div className="flex items-center gap-1.5 flex-wrap text-xs text-[#526071]">
+                        <span className="font-mono text-[11px] font-semibold text-[#1B4332]">
                           {sub.code}
                         </span>
                         {getSubjectEffectiveGrade(sub) && (
-                          <span className="text-[11px] font-semibold text-[#1E293B] bg-[#FAF8F4] border border-[#E5DFD3] px-2 py-0.5 rounded">
-                            {getSubjectEffectiveGrade(sub)}
-                          </span>
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-[#1E293B]">
+                              {getSubjectEffectiveGrade(sub)}
+                            </span>
+                          </>
                         )}
-                        <span className="text-[11px] text-[#526071] truncate">
-                          {sub.department}
-                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{sub.department}</span>
                         {sub.status === 'archived' && (
-                          <span className="text-[10px] font-semibold uppercase text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                            Archived
-                          </span>
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-amber-700">Archived</span>
+                          </>
                         )}
                       </div>
-                      <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-1.5 truncate">
+                      <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-1 truncate">
                         {sub.name}
                       </h3>
                     </div>

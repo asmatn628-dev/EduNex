@@ -22,10 +22,16 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     focusedStudentId || bundle.students[0]?.id || ''
   );
+  const [hoveredTerm, setHoveredTerm] = useState<string | null>(null);
 
   const student =
-    bundle.students.find((s) => s.id === (effectiveRole === 'student' || effectiveRole === 'parent' ? focusedStudentId || selectedStudentId : selectedStudentId)) ||
-    bundle.students[0];
+    bundle.students.find(
+      (s) =>
+        s.id ===
+        (effectiveRole === 'student' || effectiveRole === 'parent'
+          ? focusedStudentId || selectedStudentId
+          : selectedStudentId)
+    ) || bundle.students[0];
 
   const studentGrades = useMemo(
     () => (student ? bundle.grades.filter((g) => g.studentId === student.id) : []),
@@ -65,21 +71,29 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
       list.push(g.percentage);
       map.set(g.subject, list);
     }
-    return Array.from(map.entries()).map(([subject, scores]) => {
-      const avg = Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10;
-      return { subject, avg, count: scores.length };
-    });
+    return Array.from(map.entries())
+      .map(([subject, scores]) => {
+        const avg = Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10;
+        return { subject, avg, count: scores.length };
+      })
+      .sort((a, b) => b.avg - a.avg);
   }, [studentGrades]);
 
   // SVG chart coordinates
   const validTerms = termSeries.filter((t) => t.count > 0);
   const chartPoints = validTerms.map((t, idx) => {
-    const x = validTerms.length === 1 ? 260 : 60 + (idx * 400) / (validTerms.length - 1);
+    const x = validTerms.length === 1 ? 260 : 68 + (idx * 392) / (validTerms.length - 1);
     const y = 170 - ((Math.max(40, Math.min(100, t.avg)) - 40) / 60) * 130;
     return { ...t, x, y };
   });
 
   const polylinePoints = chartPoints.map((p) => `${p.x},${p.y}`).join(' ');
+  const areaPoints =
+    chartPoints.length > 1
+      ? `${chartPoints[0].x},170 ${polylinePoints} ${chartPoints[chartPoints.length - 1].x},170`
+      : '';
+  const activePoint =
+    chartPoints.find((p) => p.term === hoveredTerm) || chartPoints[chartPoints.length - 1];
 
   if (!student) {
     return (
@@ -176,7 +190,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Term Progression SVG Line Chart */}
         <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="font-display text-lg font-semibold text-[#1E293B]">
                 Academic Progress Over Time
@@ -185,6 +199,14 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
                 Term-by-term average percentage and GPA trajectory for {student.fullName}.
               </p>
             </div>
+            {activePoint && (
+              <div className="text-right text-xs">
+                <div className="font-semibold text-[#1B4332]">{activePoint.term}</div>
+                <div className="font-mono text-[#526071] tabular-nums">
+                  {activePoint.avg}% · GPA {activePoint.gpa.toFixed(2)} ({activePoint.letter})
+                </div>
+              </div>
+            )}
           </div>
 
           {chartPoints.length === 0 ? (
@@ -192,11 +214,19 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
               No term scores recorded yet for this student.
             </div>
           ) : (
-            <div className="mt-5">
+            <div className="mt-5 space-y-5">
               <svg viewBox="0 0 520 210" className="w-full h-56 overflow-visible">
-                {/* Horizontal grid lines (40%, 60%, 80%, 100%) */}
+                <defs>
+                  <linearGradient id="termAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#1B4332" stopOpacity="0.18" />
+                    <stop offset="100%" stopColor="#1B4332" stopOpacity="0.01" />
+                  </linearGradient>
+                </defs>
+
+                {/* Horizontal grid lines (40%, 60% pass mark, 80%, 100%) */}
                 {[40, 60, 80, 100].map((tick) => {
                   const y = 170 - ((tick - 40) / 60) * 130;
+                  const isPassLine = tick === 60;
                   return (
                     <g key={tick}>
                       <line
@@ -204,20 +234,24 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
                         y1={y}
                         x2={490}
                         y2={y}
-                        stroke="#E5DFD3"
-                        strokeDasharray="3 3"
+                        stroke={isPassLine ? '#D4A373' : '#E5DFD3'}
+                        strokeDasharray={isPassLine ? '5 4' : '3 3'}
                       />
                       <text
                         x={36}
                         y={y + 4}
                         textAnchor="end"
-                        className="fill-[#526071] text-[10px] font-mono"
+                        className={`text-[10px] font-mono ${
+                          isPassLine ? 'fill-amber-700 font-semibold' : 'fill-[#526071]'
+                        }`}
                       >
                         {tick}%
                       </text>
                     </g>
                   );
                 })}
+
+                {areaPoints && <polygon fill="url(#termAreaGrad)" points={areaPoints} />}
 
                 {chartPoints.length > 1 && (
                   <polyline
@@ -230,35 +264,61 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
                   />
                 )}
 
-                {chartPoints.map((pt) => (
-                  <g key={pt.term}>
-                    <circle
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={6}
-                      fill="#FAF8F4"
-                      stroke="#1B4332"
-                      strokeWidth={3}
-                    />
-                    <text
-                      x={pt.x}
-                      y={pt.y - 12}
-                      textAnchor="middle"
-                      className="fill-[#1E293B] text-[11px] font-mono font-semibold"
+                {chartPoints.map((pt) => {
+                  const isFocused = activePoint?.term === pt.term;
+                  return (
+                    <g
+                      key={pt.term}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setHoveredTerm(pt.term)}
+                      onFocus={() => setHoveredTerm(pt.term)}
+                      tabIndex={0}
                     >
-                      {pt.avg}% ({pt.gpa.toFixed(1)})
-                    </text>
-                    <text
-                      x={pt.x}
-                      y={196}
-                      textAnchor="middle"
-                      className="fill-[#526071] text-[11px] font-medium"
-                    >
-                      {pt.term}
-                    </text>
-                  </g>
-                ))}
+                      <circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={isFocused ? 8 : 6}
+                        fill={isFocused ? '#1B4332' : '#FAF8F4'}
+                        stroke="#1B4332"
+                        strokeWidth={3}
+                      />
+                      <text
+                        x={pt.x}
+                        y={pt.y - 13}
+                        textAnchor="middle"
+                        className="fill-[#1E293B] text-[11px] font-mono font-semibold"
+                      >
+                        {pt.avg}% ({pt.gpa.toFixed(1)})
+                      </text>
+                      <text
+                        x={pt.x}
+                        y={196}
+                        textAnchor="middle"
+                        className={`text-[11px] font-medium ${
+                          isFocused ? 'fill-[#1B4332] font-semibold' : 'fill-[#526071]'
+                        }`}
+                      >
+                        {pt.term}
+                      </text>
+                    </g>
+                  );
+                })}
               </svg>
+
+              <div className="border-t border-[#E5DFD3] pt-4 grid grid-cols-3 gap-3 text-xs">
+                {termSeries.map((t) => (
+                  <div key={t.term} className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] px-3 py-2.5">
+                    <div className="font-semibold text-[#1E293B]">{t.term}</div>
+                    {t.count === 0 ? (
+                      <div className="text-[#526071] mt-1">No scores</div>
+                    ) : (
+                      <div className="font-mono text-[#1B4332] font-semibold mt-1 tabular-nums">
+                        {t.avg}% · {t.letter} ({t.count})
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </section>
@@ -269,7 +329,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
             Subject Mastery Breakdown
           </h2>
           <p className="text-xs text-[#526071] mt-0.5">
-            Mean score across recorded assessments per subject.
+            Mean score across recorded assessments per subject (60% passing benchmark).
           </p>
 
           <div className="mt-5 space-y-4">
@@ -278,17 +338,26 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
             ) : (
               subjectBreakdown.map((item) => {
                 const comp = computeLetterAndGpa(item.avg, 100);
+                const barTone =
+                  item.avg >= 75
+                    ? 'bg-[#1B4332]'
+                    : item.avg >= 60
+                    ? 'bg-amber-600'
+                    : 'bg-red-600';
                 return (
                   <div key={item.subject}>
                     <div className="flex items-center justify-between text-xs mb-1.5">
-                      <span className="font-semibold text-[#1E293B]">{item.subject}</span>
+                      <span className="font-semibold text-[#1E293B]">
+                        {item.subject}
+                        <span className="font-normal text-[#526071]"> · {item.count} test{item.count === 1 ? '' : 's'}</span>
+                      </span>
                       <span className="font-mono text-[#526071] tabular-nums">
                         {item.avg}% · Grade {comp.letterGrade}
                       </span>
                     </div>
                     <div className="h-2.5 w-full rounded-full bg-[#F3EFE6] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[#1B4332]"
+                        className={`h-full rounded-full transition-all duration-300 ${barTone}`}
                         style={{ width: `${Math.min(100, item.avg)}%` }}
                       />
                     </div>
@@ -299,6 +368,45 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Recent Assessments Log for Selected Student */}
+      {studentGrades.length > 0 && (
+        <section className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
+          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+            Assessment History · {student.fullName}
+          </h2>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E5DFD3] text-[11px] font-semibold text-[#526071]">
+                  <th className="py-2.5 pr-4">Date</th>
+                  <th className="py-2.5 pr-4">Term</th>
+                  <th className="py-2.5 pr-4">Subject</th>
+                  <th className="py-2.5 pr-4">Assessment</th>
+                  <th className="py-2.5 text-right">Score</th>
+                  <th className="py-2.5 pl-4 text-right">Grade</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5DFD3] text-xs">
+                {studentGrades.slice(0, 10).map((g) => (
+                  <tr key={g.id} className="hover:bg-[#FAF8F4]">
+                    <td className="py-3 pr-4 font-mono text-[#526071] tabular-nums">{g.gradedAt}</td>
+                    <td className="py-3 pr-4 text-[#526071]">{g.term}</td>
+                    <td className="py-3 pr-4 font-semibold text-[#1E293B]">{g.subject}</td>
+                    <td className="py-3 pr-4 text-[#526071]">{g.assessmentName}</td>
+                    <td className="py-3 text-right font-mono tabular-nums text-[#1E293B]">
+                      {g.score}/{g.maxScore} ({g.percentage}%)
+                    </td>
+                    <td className="py-3 pl-4 text-right font-mono font-semibold tabular-nums text-[#1B4332]">
+                      {g.letterGrade}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

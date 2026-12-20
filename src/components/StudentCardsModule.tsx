@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { CreditCard, Edit3, FileDown, Plus, RotateCw, Upload } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CreditCard, Edit3, FileDown, Plus, Search, Upload, X } from 'lucide-react';
 import type { InstituteBundle, StudentRecord, UserRole } from '../types/school';
 import { exportStudentIdCardPdf } from '../services/pdfGenerator';
 import { AvatarBox } from './AvatarBox';
@@ -29,6 +29,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [studentSearch, setStudentSearch] = useState('');
 
   // Add student form
   const [fullName, setFullName] = useState('');
@@ -62,10 +64,24 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     bundle.students.find((s) => s.id === (focusedStudentId || selectedId)) || bundle.students[0];
   const activeClass = bundle.classes.find((c) => c.id === activeStudent?.classId);
 
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return bundle.students;
+    return bundle.students.filter((s) => {
+      const cls = bundle.classes.find((c) => c.id === s.classId);
+      return (
+        s.fullName.toLowerCase().includes(q) ||
+        s.admissionNo.toLowerCase().includes(q) ||
+        (cls?.name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [bundle.students, bundle.classes, studentSearch]);
+
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !token || !activeStudent) return;
     setUploadingPhoto(true);
+    setUploadError(null);
     try {
       const form = new FormData();
       form.append('category', 'students');
@@ -76,13 +92,18 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
         body: form,
       });
       const data = await res.json();
-      if (res.ok && data.key) {
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not upload student photo');
+      }
+      if (data.key) {
         onSaveStudent({
           ...activeStudent,
           photoKey: data.key,
           photoUrl: undefined,
         });
       }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Photo upload failed');
     } finally {
       setUploadingPhoto(false);
     }
@@ -334,42 +355,98 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Student Selector List */}
         {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
-          <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
-            <div className="p-4 border-b border-[#E5DFD3] bg-[#FAF8F4] text-xs font-semibold text-[#526071]">
-              Select Student ({bundle.students.length})
-            </div>
-            <div className="divide-y divide-[#E5DFD3] max-h-[460px] overflow-y-auto">
-              {bundle.students.map((s) => {
-                const cls = bundle.classes.find((c) => c.id === s.classId);
-                return (
+          <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden flex flex-col">
+            <div className="p-4 border-b border-[#E5DFD3] bg-[#FAF8F4] space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#526071]">
+                <span>Select Student</span>
+                <span className="font-mono tabular-nums">
+                  {filteredStudents.length} of {bundle.students.length}
+                </span>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Filter by name, ID, or class..."
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-8 pr-8 py-2 text-xs focus:outline-none focus:border-[#1B4332]"
+                />
+                {studentSearch && (
                   <button
-                    key={s.id}
                     type="button"
-                    onClick={() => setSelectedId(s.id)}
-                    className={`w-full text-left p-4 flex items-center justify-between gap-3 transition-colors ${
-                      activeStudent?.id === s.id ? 'bg-[#F3EFE6]' : 'hover:bg-[#FAF8F4]'
-                    }`}
+                    onClick={() => setStudentSearch('')}
+                    aria-label="Clear student search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <AvatarBox
-                        name={s.fullName}
-                        src={s.photoUrl}
-                        r2Key={s.photoKey}
-                        token={token}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[#1E293B] truncate">
-                          {s.fullName}
-                        </div>
-                        <div className="text-xs text-[#526071] truncate">
-                          {s.admissionNo} · {cls?.name || s.section}
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="divide-y divide-[#E5DFD3] max-h-[460px] overflow-y-auto flex-1">
+              {filteredStudents.length === 0 ? (
+                <div className="p-8 text-center space-y-2.5">
+                  <div className="text-xs font-semibold text-[#1E293B]">
+                    {bundle.students.length === 0
+                      ? 'No students enrolled yet'
+                      : `No students matching "${studentSearch}"`}
+                  </div>
+                  {studentSearch ? (
+                    <button
+                      type="button"
+                      onClick={() => setStudentSearch('')}
+                      className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs font-semibold text-[#1E293B]"
+                    >
+                      Clear Search
+                    </button>
+                  ) : isAdmin ? (
+                    <button
+                      type="button"
+                      onClick={openCreateStudentModal}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Enroll First Student</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : (
+                filteredStudents.map((s) => {
+                  const cls = bundle.classes.find((c) => c.id === s.classId);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(s.id);
+                        setUploadError(null);
+                      }}
+                      className={`w-full text-left p-4 flex items-center justify-between gap-3 transition-colors ${
+                        activeStudent?.id === s.id ? 'bg-[#F3EFE6]' : 'hover:bg-[#FAF8F4]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <AvatarBox
+                          name={s.fullName}
+                          src={s.photoUrl}
+                          r2Key={s.photoKey}
+                          token={token}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#1E293B] truncate">
+                            {s.fullName}
+                          </div>
+                          <div className="text-xs text-[#526071] truncate font-mono tabular-nums">
+                            {s.admissionNo} · {cls?.name || s.section}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <CreditCard className="w-4 h-4 text-[#1B4332] shrink-0" />
-                  </button>
-                );
-              })}
+                      <CreditCard className="w-4 h-4 text-[#1B4332] shrink-0" />
+                    </button>
+                  );
+                })
+              )}
             </div>
           </section>
         )}
@@ -378,45 +455,59 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
         <section
           className={`${
             effectiveRole === 'admin' || effectiveRole === 'teacher' ? 'lg:col-span-7' : 'lg:col-span-12'
-          } bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-6`}
+          } bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-5`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
-              {(['classic', 'horizontal', 'compact'] as const).map((tpl) => (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+                {(['classic', 'horizontal', 'compact'] as const).map((tpl) => (
+                  <button
+                    key={tpl}
+                    type="button"
+                    onClick={() => setTemplate(tpl)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
+                      template === tpl ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                    }`}
+                  >
+                    {tpl}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
                 <button
-                  key={tpl}
                   type="button"
-                  onClick={() => setTemplate(tpl)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
-                    template === tpl ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                  onClick={() => setShowBack(false)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    !showBack ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
                   }`}
                 >
-                  {tpl}
+                  Front
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setShowBack(true)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    showBack ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                  }`}
+                >
+                  Back
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowBack((b) => !b)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4]"
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-                <span>{showBack ? 'Show Front' : 'Flip Card'}</span>
-              </button>
-
+            <div className="flex flex-wrap items-center gap-2">
               {isAdmin && activeStudent && (
                 <>
                   <button
                     type="button"
                     onClick={() => openEditStudentModal(activeStudent)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4]"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4] min-h-[38px]"
                   >
                     <Edit3 className="w-3.5 h-3.5 text-[#1B4332]" />
                     <span>Edit Student</span>
                   </button>
-                  <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4] cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4] cursor-pointer min-h-[38px]">
                     <Upload className="w-3.5 h-3.5" />
                     <span>{uploadingPhoto ? 'Uploading...' : 'Upload Photo'}</span>
                     <input
@@ -431,9 +522,38 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </div>
           </div>
 
+          {uploadError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 flex items-center justify-between gap-2">
+              <span>{uploadError}</span>
+              <button
+                type="button"
+                onClick={() => setUploadError(null)}
+                className="font-semibold hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {!activeStudent ? (
-            <div className="py-12 text-center text-xs text-[#526071]">
-              No students enrolled yet. Enroll a student to preview and export their ID card.
+            <div className="py-12 text-center space-y-3">
+              <CreditCard className="w-8 h-8 text-[#526071] mx-auto" />
+              <div className="text-sm font-semibold text-[#1E293B]">
+                No Student Selected
+              </div>
+              <p className="text-xs text-[#526071]">
+                Enroll a student to preview and export their digital and printable campus ID card.
+              </p>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={openCreateStudentModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Enroll Student</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex justify-center py-4">

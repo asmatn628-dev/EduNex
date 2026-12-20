@@ -59,14 +59,19 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
-  const [viewMonth, setViewMonth] = useState(() => new Date('2026-12-01T00:00:00Z'));
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [viewMonth, setViewMonth] = useState(() => {
+    const now = new Date();
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  });
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [pushPerm, setPushPerm] = useState(getNotificationPermission);
 
   // Add / edit event form
   const [showAddEvent, setShowAddEvent] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [evtTitle, setEvtTitle] = useState('');
-  const [evtDate, setEvtDate] = useState('2026-12-24');
+  const [evtDate, setEvtDate] = useState(todayIso);
   const [evtCategory, setEvtCategory] = useState<CalendarCategory>('event');
   const [evtLocation, setEvtLocation] = useState('Main Hall');
   const [evtDesc, setEvtDesc] = useState('');
@@ -149,6 +154,26 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
       .sort((a, b) => (a.periodNumber - b.periodNumber) || a.startTime.localeCompare(b.startTime));
   }, [bundle.timetable, ttClassId]);
 
+  const visibleAgendaEvents = useMemo(() => {
+    if (selectedDate) {
+      return bundle.calendarEvents.filter((e) => e.date === selectedDate);
+    }
+    return bundle.calendarEvents.filter((e) => e.date.startsWith(monthPrefix));
+  }, [bundle.calendarEvents, selectedDate, monthPrefix]);
+
+  const todayWeekdayKey = useMemo<DayOfWeek | null>(() => {
+    const dayIdx = new Date().getDay();
+    const map: Record<number, DayOfWeek> = {
+      1: 'Mon',
+      2: 'Tue',
+      3: 'Wed',
+      4: 'Thu',
+      5: 'Fri',
+      6: 'Sat',
+    };
+    return map[dayIdx] || null;
+  }, []);
+
   const handleEnablePush = async () => {
     const res = await requestPushPermission();
     setPushPerm(res);
@@ -160,10 +185,10 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     }
   };
 
-  const openCreateEvent = () => {
+  const openCreateEvent = (prefillDate?: string) => {
     setEditingEventId(null);
     setEvtTitle('');
-    setEvtDate(new Date().toISOString().slice(0, 10));
+    setEvtDate(prefillDate || selectedDate || new Date().toISOString().slice(0, 10));
     setEvtCategory('event');
     setEvtLocation('Main Hall');
     setEvtDesc('');
@@ -316,7 +341,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
             <>
               <button
                 type="button"
-                onClick={openCreateEvent}
+                onClick={() => openCreateEvent()}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[40px]"
               >
                 <CalendarDays className="w-4 h-4 text-[#1B4332]" />
@@ -518,7 +543,21 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setViewMonth(new Date(Date.UTC(year, month - 1, 1)))}
+                    onClick={() => {
+                      const now = new Date();
+                      setViewMonth(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
+                      setSelectedDate(todayIso);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#E5DFD3] hover:bg-[#FAF8F4] text-xs font-semibold text-[#1B4332]"
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewMonth(new Date(Date.UTC(year, month - 1, 1)));
+                      setSelectedDate(null);
+                    }}
                     className="p-2 rounded-lg border border-[#E5DFD3] hover:bg-[#FAF8F4]"
                     aria-label="Previous month"
                   >
@@ -526,7 +565,10 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewMonth(new Date(Date.UTC(year, month + 1, 1)))}
+                    onClick={() => {
+                      setViewMonth(new Date(Date.UTC(year, month + 1, 1)));
+                      setSelectedDate(null);
+                    }}
                     className="p-2 rounded-lg border border-[#E5DFD3] hover:bg-[#FAF8F4]"
                     aria-label="Next month"
                   >
@@ -549,15 +591,29 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     return <div key={`empty-${idx}`} className="h-20 rounded-xl bg-[#FAF8F4]/50" />;
                   }
                   const dayEvents = bundle.calendarEvents.filter((e) => e.date === cell.iso);
+                  const isToday = cell.iso === todayIso;
+                  const isSelected = cell.iso === selectedDate;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={cell.iso}
-                      className="min-h-[76px] rounded-xl border border-[#E5DFD3]/70 bg-[#FAF8F4]/40 p-1.5 flex flex-col"
+                      onClick={() => setSelectedDate((prev) => (prev === cell.iso ? null : cell.iso!))}
+                      className={`min-h-[76px] rounded-xl border p-1.5 flex flex-col text-left transition-colors ${
+                        isSelected
+                          ? 'border-[#1B4332] bg-[#F3EFE6]/70 ring-1 ring-[#1B4332]/30'
+                          : isToday
+                          ? 'border-[#1B4332]/50 bg-[#FAF8F4]'
+                          : 'border-[#E5DFD3]/70 bg-[#FAF8F4]/40 hover:bg-[#FAF8F4]'
+                      }`}
                     >
-                      <span className="font-mono text-[11px] font-semibold text-[#526071] tabular-nums">
+                      <span
+                        className={`font-mono text-[11px] font-semibold tabular-nums ${
+                          isToday ? 'text-[#1B4332] underline decoration-[#1B4332]/60' : 'text-[#526071]'
+                        }`}
+                      >
                         {cell.day}
                       </span>
-                      <div className="mt-1 space-y-1">
+                      <div className="mt-1 space-y-1 w-full">
                         {dayEvents.slice(0, 2).map((ev) => (
                           <div
                             key={ev.id}
@@ -574,15 +630,48 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                           </div>
                         ))}
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
 
               {/* Upcoming Agenda */}
               <div className="mt-6 pt-5 border-t border-[#E5DFD3] space-y-3">
-                <h3 className="text-xs font-semibold text-[#526071]">Scheduled Events</h3>
-                {bundle.calendarEvents.map((evt) => (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-[#526071]">
+                    {selectedDate
+                      ? `Events on ${selectedDate} (${visibleAgendaEvents.length})`
+                      : `Scheduled Events in ${monthLabel} (${visibleAgendaEvents.length})`}
+                  </h3>
+                  <div className="flex items-center gap-3">
+                    {selectedDate && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDate(null)}
+                        className="text-xs font-semibold text-[#526071] hover:text-[#1E293B] hover:underline"
+                      >
+                        Show Full Month
+                      </button>
+                    )}
+                    {canEdit && selectedDate && (
+                      <button
+                        type="button"
+                        onClick={() => openCreateEvent(selectedDate)}
+                        className="text-xs font-semibold text-[#1B4332] hover:underline"
+                      >
+                        + Add Event on {selectedDate}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {visibleAgendaEvents.length === 0 ? (
+                  <div className="py-5 text-center text-xs text-[#526071] border border-dashed border-[#E5DFD3] rounded-xl">
+                    {selectedDate
+                      ? `No events scheduled for ${selectedDate}.`
+                      : `No events scheduled in ${monthLabel}.`}
+                  </div>
+                ) : (
+                visibleAgendaEvents.map((evt) => (
                   <div
                     key={evt.id}
                     className="flex items-start justify-between gap-3 py-2 border-b border-[#E5DFD3]/60 last:border-0"
@@ -618,7 +707,8 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                       </div>
                     )}
                   </div>
-                ))}
+                ))
+                )}
               </div>
             </section>
 
@@ -628,6 +718,21 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                 Announcements & Parent WhatsApp Dispatch
               </h2>
 
+              {bundle.announcements.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#526071] border border-dashed border-[#E5DFD3] rounded-xl space-y-2">
+                  <div>No campus announcements broadcast yet.</div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddNotice(true)}
+                      className="inline-flex items-center gap-1 font-semibold text-[#1B4332] hover:underline"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Broadcast First Notice</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="divide-y divide-[#E5DFD3]">
                 {bundle.announcements.map((ann) => (
                   <div key={ann.id} className="py-4 first:pt-0">
@@ -664,6 +769,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                   </div>
                 ))}
               </div>
+              )}
             </section>
           </div>
         </>
@@ -851,23 +957,44 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {WEEKDAYS.map((dayObj) => {
               const daySlots = filteredSlots.filter((s) => s.dayOfWeek === dayObj.key);
+              const isTodayDay = todayWeekdayKey === dayObj.key;
               return (
                 <section
                   key={dayObj.key}
-                  className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col"
+                  className={`bg-white rounded-2xl border p-5 flex flex-col ${
+                    isTodayDay ? 'border-[#1B4332]/60 ring-1 ring-[#1B4332]/15' : 'border-[#E5DFD3]'
+                  }`}
                 >
                   <div className="flex items-center justify-between border-b border-[#E5DFD3] pb-3 mb-3">
-                    <h3 className="font-display text-base font-semibold text-[#1E293B]">
-                      {dayObj.label}
-                    </h3>
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                        {dayObj.label}
+                      </h3>
+                      {isTodayDay && (
+                        <span className="text-xs font-semibold text-[#1B4332]">· Today</span>
+                      )}
+                    </div>
                     <span className="font-mono text-xs text-[#526071] tabular-nums">
                       {daySlots.length} {daySlots.length === 1 ? 'period' : 'periods'}
                     </span>
                   </div>
 
                   {daySlots.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-[#526071]">
-                      No classes scheduled
+                    <div className="py-6 text-center text-xs text-[#526071] space-y-2">
+                      <div>No classes scheduled</div>
+                      {canEdit && onSaveTimetableSlot && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openCreateSlot();
+                            setSlotDay(dayObj.key);
+                          }}
+                          className="inline-flex items-center gap-1 font-semibold text-[#1B4332] hover:underline"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add {dayObj.key} Period</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="divide-y divide-[#E5DFD3]">

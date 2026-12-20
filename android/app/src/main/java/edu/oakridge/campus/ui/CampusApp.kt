@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import edu.oakridge.campus.BuildConfig
 import edu.oakridge.campus.data.CampusRepository
 import edu.oakridge.campus.data.UnauthorizedException
 import edu.oakridge.campus.model.*
@@ -71,6 +72,7 @@ fun CampusApp() {
 
     // Password change state
     var showPasswordDialog by remember { mutableStateOf(false) }
+    var currentPwDraft by remember { mutableStateOf("") }
     var newPwDraft by remember { mutableStateOf("") }
     var confirmPwDraft by remember { mutableStateOf("") }
 
@@ -183,8 +185,17 @@ fun CampusApp() {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { endpointDraft = "http://10.0.2.2:3000" }) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(onClick = { endpointDraft = BuildConfig.API_BASE_URL }) {
+                            Text("Hosted App")
+                        }
+                        OutlinedButton(onClick = { endpointDraft = BuildConfig.DEV_API_BASE_URL }) {
+                            Text("Dev Preview")
+                        }
+                        OutlinedButton(onClick = { endpointDraft = BuildConfig.LOCAL_API_BASE_URL }) {
                             Text("Emulator Local")
                         }
                     }
@@ -258,7 +269,6 @@ fun CampusApp() {
             runCatching { repo.fetchPublicInstitutes() }
                 .onSuccess {
                     institutes = it
-                    if (it.isEmpty()) authMode = "create"
                 }
         }
 
@@ -663,6 +673,16 @@ fun CampusApp() {
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateMuted
                     )
+                    if (!currentAuth.user.mustChangePassword) {
+                        OutlinedTextField(
+                            value = currentPwDraft,
+                            onValueChange = { currentPwDraft = it },
+                            label = { Text("Current Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     OutlinedTextField(
                         value = newPwDraft,
                         onValueChange = { newPwDraft = it },
@@ -683,13 +703,16 @@ fun CampusApp() {
             },
             confirmButton = {
                 Button(
-                    enabled = newPwDraft.length >= 6 && newPwDraft == confirmPwDraft,
+                    enabled = (currentAuth.user.mustChangePassword || currentPwDraft.isNotBlank()) &&
+                        newPwDraft.length >= 6 &&
+                        newPwDraft == confirmPwDraft,
                     onClick = {
                         scope.launch {
                             runCatching {
-                                repo.changePassword(currentAuth.token, newPwDraft)
+                                repo.changePassword(currentAuth.token, newPwDraft, currentPwDraft)
                             }.onSuccess { updatedUser ->
                                 auth = currentAuth.copy(user = updatedUser)
+                                currentPwDraft = ""
                                 newPwDraft = ""
                                 confirmPwDraft = ""
                                 showPasswordDialog = false
@@ -838,12 +861,12 @@ fun CampusApp() {
     var noticeTitleDraft by remember { mutableStateOf("") }
     var noticeBodyDraft by remember { mutableStateOf("") }
 
-    // Campus tab drilldown state
+    // Campus & Schedule tab drilldown state
     var campusSubTab by remember { mutableIntStateOf(0) } // 0: Classes, 1: Students, 2: Teachers
     var openedClassGrade by remember { mutableStateOf<String?>(null) }
     var classDetailSubTab by remember { mutableIntStateOf(0) } // 0: Sections, 1: Subjects
     var managingSectionId by remember { mutableStateOf<String?>(null) }
-    var moreSubTab by remember { mutableIntStateOf(0) } // 0: Fees, 1: Calendar, 2: Timetable
+    var moreSubTab by remember { mutableIntStateOf(0) } // 0: Timetable, 1: Calendar, 2: Fees
 
     // --- Helper openers ---
     fun openStudentEditor(stu: StudentRecord? = null, presetClassId: String? = null) {
@@ -1681,8 +1704,9 @@ fun CampusApp() {
                 title = {
                     Column {
                         Text(currentBundle.institute.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        val roleTitle = role.replaceFirstChar { it.uppercase() }
                         Text(
-                            "EduNex · ${role.uppercase()} · Sync: $pendingCount queued",
+                            if (pendingCount > 0) "EduNex · $roleTitle · $pendingCount queued" else "EduNex · $roleTitle",
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateMuted
                         )
@@ -1704,7 +1728,12 @@ fun CampusApp() {
                     }) {
                         Icon(Icons.Default.Sync, contentDescription = "Sync Now")
                     }
-                    IconButton(onClick = { showPasswordDialog = true }) {
+                    IconButton(onClick = {
+                        currentPwDraft = ""
+                        newPwDraft = ""
+                        confirmPwDraft = ""
+                        showPasswordDialog = true
+                    }) {
                         Icon(Icons.Default.Key, contentDescription = "Change Password")
                     }
                     IconButton(onClick = {
@@ -1723,10 +1752,10 @@ fun CampusApp() {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 listOf(
                     Triple(0, "Overview", Icons.Default.Dashboard),
-                    Triple(1, "Classes", Icons.Default.School),
-                    Triple(2, "Attend", Icons.Default.CheckCircle),
-                    Triple(3, "Grades", Icons.Default.MenuBook),
-                    Triple(4, "More", Icons.Default.CalendarMonth)
+                    Triple(1, "Attend", Icons.Default.CheckCircle),
+                    Triple(2, "Grades", Icons.Default.MenuBook),
+                    Triple(3, "Schedule", Icons.Default.CalendarMonth),
+                    Triple(4, "Campus", Icons.Default.School)
                 ).forEach { (idx, label, icon) ->
                     NavigationBarItem(
                         selected = activeTab == idx,
@@ -1751,7 +1780,7 @@ fun CampusApp() {
             contentPadding = PaddingValues(vertical = 16.dp)
         ) {
             when (activeTab) {
-                // TAB 0: OVERVIEW
+                // TAB 0: OVERVIEW (Daily Quick Actions + Today's Schedule + Announcements)
                 0 -> {
                     item {
                         Card(
@@ -1759,24 +1788,98 @@ fun CampusApp() {
                             border = BorderStroke(1.dp, HairlineBorder),
                             shape = RoundedCornerShape(16.dp)
                         ) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Welcome, ${currentAuth.user.displayName}", fontWeight = FontWeight.Bold, color = SlateInk)
                                 Text(
                                     "${currentBundle.classes.size} Sections · ${currentBundle.subjects.size} Subjects · ${currentBundle.students.size} Students · ${currentBundle.teachers.size} Faculty",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SlateMuted
                                 )
-                                if (canTeachOrAdmin) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            activeTab = 1
+                                            repo.saveTab(1)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                    ) {
+                                        Text(if (canTeachOrAdmin) "Daily Roll Call" else "Attendance", color = WarmCream)
+                                    }
                                     OutlinedButton(onClick = {
-                                        noticeTitleDraft = ""
-                                        noticeBodyDraft = ""
-                                        showNoticeDialog = true
+                                        activeTab = 2
+                                        repo.saveTab(2)
                                     }) {
-                                        Text("Broadcast Notice")
+                                        Text("Grades & HW")
+                                    }
+                                    OutlinedButton(onClick = {
+                                        activeTab = 3
+                                        moreSubTab = 0
+                                        repo.saveTab(3)
+                                    }) {
+                                        Text("Timetable")
+                                    }
+                                    OutlinedButton(onClick = {
+                                        activeTab = 3
+                                        moreSubTab = 2
+                                        repo.saveTab(3)
+                                    }) {
+                                        Text("Fees")
+                                    }
+                                    if (canTeachOrAdmin) {
+                                        OutlinedButton(onClick = {
+                                            noticeTitleDraft = ""
+                                            noticeBodyDraft = ""
+                                            showNoticeDialog = true
+                                        }) {
+                                            Text("Broadcast Notice")
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    if (currentBundle.timetable.isNotEmpty()) {
+                        item {
+                            Text(
+                                "Today's Timetable",
+                                fontWeight = FontWeight.SemiBold,
+                                color = SlateInk,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        items(currentBundle.timetable.take(3)) { slot ->
+                            val cls = currentBundle.classes.find { it.id == slot.classId }
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${slot.subject} · P${slot.periodNumber}", fontWeight = FontWeight.SemiBold, color = SlateInk)
+                                        Text("${cls?.name ?: "Class"} · ${slot.dayOfWeek}", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                                    }
+                                    Text("${slot.startTime}–${slot.endTime}", fontWeight = FontWeight.Medium, color = ForestGreen)
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Text(
+                            "Campus Announcements",
+                            fontWeight = FontWeight.SemiBold,
+                            color = SlateInk,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
                     }
                     if (currentBundle.announcements.isEmpty()) {
                         item {
@@ -1799,8 +1902,8 @@ fun CampusApp() {
                     }
                 }
 
-                // TAB 1: CLASSES -> SECTIONS & SUBJECTS + STUDENTS + TEACHERS
-                1 -> {
+                // TAB 4: CAMPUS -> CLASSES, SECTIONS, SUBJECTS, STUDENTS & TEACHERS
+                4 -> {
                     if (isAdmin) {
                         item {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2229,11 +2332,12 @@ fun CampusApp() {
                     }
                 }
 
-                // TAB 2: ATTENDANCE
-                2 -> {
+                // TAB 1: ATTENDANCE
+                1 -> {
                     val today = LocalDate.now().toString()
                     items(currentBundle.students) { student ->
                         val att = currentBundle.attendance.find { it.studentId == student.id && it.date == today }
+                        val statusLabel = (att?.status ?: "unmarked").replaceFirstChar { it.uppercase() }
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             border = BorderStroke(1.dp, HairlineBorder),
@@ -2242,7 +2346,7 @@ fun CampusApp() {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text("${student.fullName} (Roll ${student.rollNo})", fontWeight = FontWeight.SemiBold, color = SlateInk)
-                                    Text(att?.status?.uppercase() ?: "UNMARKED", style = MaterialTheme.typography.labelSmall, color = ForestGreen)
+                                    Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = ForestGreen)
                                 }
                                 if (canTeachOrAdmin) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2290,8 +2394,8 @@ fun CampusApp() {
                     }
                 }
 
-                // TAB 3: GRADES & HOMEWORK
-                3 -> {
+                // TAB 2: GRADES & HOMEWORK
+                2 -> {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (canTeachOrAdmin) {
@@ -2336,11 +2440,11 @@ fun CampusApp() {
                                             stu,
                                             stuGrades
                                         )
-                                        Toast.makeText(context, "PDF saved: ${file.name}", Toast.LENGTH_LONG).show()
+                                        PdfAndWhatsAppUtils.shareReportCardPdf(context, file, stu.fullName)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Export Report Card PDF (${stu.fullName})")
+                                    Text("Export & Share Report Card PDF (${stu.fullName})")
                                 }
                             }
                         }
@@ -2380,57 +2484,36 @@ fun CampusApp() {
                     }
                 }
 
-                // TAB 4: FEES, CALENDAR & TIMETABLE
+                // TAB 3: SCHEDULE (TIMETABLE FIRST, THEN CALENDAR & FEES)
                 else -> {
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = moreSubTab == 0, onClick = { moreSubTab = 0 }, label = { Text("Fees") })
+                            FilterChip(selected = moreSubTab == 0, onClick = { moreSubTab = 0 }, label = { Text("Timetable") })
                             FilterChip(selected = moreSubTab == 1, onClick = { moreSubTab = 1 }, label = { Text("Calendar") })
-                            FilterChip(selected = moreSubTab == 2, onClick = { moreSubTab = 2 }, label = { Text("Timetable") })
+                            FilterChip(selected = moreSubTab == 2, onClick = { moreSubTab = 2 }, label = { Text("Fees") })
                         }
                     }
 
                     if (moreSubTab == 0) {
-                        if (isAdmin) {
+                        if (currentBundle.timetable.isEmpty()) {
                             item {
-                                Button(
-                                    enabled = currentBundle.students.isNotEmpty(),
-                                    onClick = {
-                                        feeStudentIdDraft = currentBundle.students.firstOrNull()?.id.orEmpty()
-                                        feeTitleDraft = "Term Tuition Fee"
-                                        feeAmountDraft = "500"
-                                        showFeeDialog = true
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("+ Issue Invoice", color = WarmCream)
-                                }
+                                Text("No timetable slots configured yet.", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
                             }
-                        }
-                        items(currentBundle.fees) { inv ->
-                            val stu = currentBundle.students.find { it.id == inv.studentId }
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, HairlineBorder),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                        } else {
+                            items(currentBundle.timetable) { slot ->
+                                val cls = currentBundle.classes.find { it.id == slot.classId }
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.dp, HairlineBorder),
+                                    shape = RoundedCornerShape(14.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("${inv.title} · ${stu?.fullName ?: ""}", fontWeight = FontWeight.SemiBold, color = SlateInk)
-                                        Text("Due ${inv.dueDate} · ${inv.status.uppercase()}", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
-                                    }
-                                    Text("$${inv.amountPaid.toInt()} / $${inv.amountDue.toInt()}", fontWeight = FontWeight.Bold, color = ForestGreen)
-                                    if (isAdmin && inv.status != "paid") {
-                                        IconButton(onClick = {
-                                            payTargetInvoice = inv
-                                            payAmountDraft = (inv.amountDue - inv.amountPaid).toInt().toString()
-                                        }) {
-                                            Icon(Icons.Default.Payments, contentDescription = "Pay", tint = ForestGreen)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column {
+                                            Text("${slot.dayOfWeek} · P${slot.periodNumber} · ${slot.subject}", fontWeight = FontWeight.SemiBold, color = SlateInk)
+                                            Text("${cls?.name ?: ""} · ${slot.startTime}-${slot.endTime}", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
                                         }
                                     }
                                 }
@@ -2487,25 +2570,47 @@ fun CampusApp() {
                             }
                         }
                     } else {
-                        if (currentBundle.timetable.isEmpty()) {
+                        if (isAdmin) {
                             item {
-                                Text("No timetable slots configured yet.", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
-                            }
-                        } else {
-                            items(currentBundle.timetable) { slot ->
-                                val cls = currentBundle.classes.find { it.id == slot.classId }
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(1.dp, HairlineBorder),
-                                    shape = RoundedCornerShape(14.dp)
+                                Button(
+                                    enabled = currentBundle.students.isNotEmpty(),
+                                    onClick = {
+                                        feeStudentIdDraft = currentBundle.students.firstOrNull()?.id.orEmpty()
+                                        feeTitleDraft = "Term Tuition Fee"
+                                        feeAmountDraft = "500"
+                                        showFeeDialog = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column {
-                                            Text("${slot.dayOfWeek} · P${slot.periodNumber} · ${slot.subject}", fontWeight = FontWeight.SemiBold, color = SlateInk)
-                                            Text("${cls?.name ?: ""} · ${slot.startTime}-${slot.endTime}", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                                    Text("+ Issue Invoice", color = WarmCream)
+                                }
+                            }
+                        }
+                        items(currentBundle.fees) { inv ->
+                            val stu = currentBundle.students.find { it.id == inv.studentId }
+                            val feeStatus = inv.status.replaceFirstChar { it.uppercase() }
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${inv.title} · ${stu?.fullName ?: ""}", fontWeight = FontWeight.SemiBold, color = SlateInk)
+                                        Text("Due ${inv.dueDate} · $feeStatus", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                                    }
+                                    Text("$${inv.amountPaid.toInt()} / $${inv.amountDue.toInt()}", fontWeight = FontWeight.Bold, color = ForestGreen)
+                                    if (isAdmin && inv.status != "paid") {
+                                        IconButton(onClick = {
+                                            payTargetInvoice = inv
+                                            payAmountDraft = (inv.amountDue - inv.amountPaid).toInt().toString()
+                                        }) {
+                                            Icon(Icons.Default.Payments, contentDescription = "Pay", tint = ForestGreen)
                                         }
                                     }
                                 }

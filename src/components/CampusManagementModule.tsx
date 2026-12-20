@@ -12,10 +12,12 @@ import {
   KeyRound,
   Plus,
   RotateCcw,
+  Search,
   Settings,
   ShieldCheck,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   AdminAccountSummary,
@@ -119,6 +121,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuAddress, setStuAddress] = useState('');
 
   // Teacher form state
+  const [tchSearch, setTchSearch] = useState('');
   const [showTeacherForm, setShowTeacherForm] = useState(false);
   const [editingTeacherId, setEditingTeacherId] = useState<string | null>(null);
   const [tchFullName, setTchFullName] = useState('');
@@ -626,6 +629,19 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     });
   }, [bundle.students, stuFilterClassId, stuSearch]);
 
+  const filteredTeachers = useMemo(() => {
+    const q = tchSearch.trim().toLowerCase();
+    if (!q) return bundle.teachers;
+    return bundle.teachers.filter(
+      (t) =>
+        t.fullName.toLowerCase().includes(q) ||
+        (t.employeeNo || '').toLowerCase().includes(q) ||
+        (t.department || '').toLowerCase().includes(q) ||
+        (t.phone || '').toLowerCase().includes(q) ||
+        t.subjects.some((s) => s.toLowerCase().includes(q))
+    );
+  }, [bundle.teachers, tchSearch]);
+
   return (
     <div className="space-y-6">
       {/* Header & Sub-Tabs */}
@@ -718,13 +734,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               </div>
 
               {classGroups.length === 0 ? (
-                <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-2">
-                  <p className="text-sm font-medium text-[#1E293B]">
-                    No classes or sections added yet.
+                <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-3">
+                  <BookOpen className="w-7 h-7 text-[#526071] mx-auto" />
+                  <p className="text-sm font-semibold text-[#1E293B]">
+                    No classes or sections added yet
                   </p>
                   <p className="text-xs text-[#526071]">
-                    Click &ldquo;Add Class / Section&rdquo; above to create your first class when ready.
+                    Create your first class and section to enroll students, link subjects, and track attendance.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => openCreateClass()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Class / Section</span>
+                  </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -772,15 +797,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             </button>
                           </div>
 
-                          <div className="flex flex-wrap gap-1.5">
-                            {sections.map((sec) => (
-                              <span
-                                key={sec.id}
-                                className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-mono text-[#1E293B]"
-                              >
-                                Sec {sec.section}
-                              </span>
-                            ))}
+                          <div className="text-xs font-mono text-[#526071] truncate">
+                            {sections.map((sec) => `Sec ${sec.section}`).join(' · ')}
                           </div>
 
                           <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E5DFD3] text-xs text-[#526071]">
@@ -811,17 +829,21 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             <div className="space-y-5">
               <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedClassGroup(null);
-                      setManagingSectionId(null);
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] hover:underline"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>All Classes</span>
-                  </button>
+                  <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedClassGroup(null);
+                        setManagingSectionId(null);
+                      }}
+                      className="inline-flex items-center gap-1 font-semibold text-[#1B4332] hover:underline"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>All Classes</span>
+                    </button>
+                    <span className="text-[#526071]" aria-hidden="true">/</span>
+                    <span className="font-medium text-[#1E293B]">{activeClassGroupObj.gradeLevel}</span>
+                  </nav>
                   <h2 className="font-display text-2xl font-semibold text-[#1E293B]">
                     {activeClassGroupObj.gradeLevel}
                   </h2>
@@ -984,14 +1006,28 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             <div className="space-y-5">
               <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setManagingSectionId(null)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] hover:underline"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back to {activeClassGroupObj.gradeLevel} Sections</span>
-                  </button>
+                  <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedClassGroup(null);
+                        setManagingSectionId(null);
+                      }}
+                      className="font-semibold text-[#1B4332] hover:underline"
+                    >
+                      All Classes
+                    </button>
+                    <span className="text-[#526071]" aria-hidden="true">/</span>
+                    <button
+                      type="button"
+                      onClick={() => setManagingSectionId(null)}
+                      className="font-semibold text-[#1B4332] hover:underline"
+                    >
+                      {activeClassGroupObj.gradeLevel}
+                    </button>
+                    <span className="text-[#526071]" aria-hidden="true">/</span>
+                    <span className="font-medium text-[#1E293B]">Sec {managingSection.section}</span>
+                  </nav>
                   <h2 className="font-display text-2xl font-semibold text-[#1E293B]">
                     {managingSection.name} · Student Roster
                   </h2>
@@ -1070,17 +1106,31 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                   <div className="font-mono text-[#1E293B]">
                                     {stu.phone || stu.guardianPhone || 'No phone'}
                                   </div>
-                                  <span
-                                    className={`inline-block font-mono px-2 py-0.5 rounded border ${
-                                      stuStatus && !stuStatus.mustChangePassword
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                        : 'border-amber-200 bg-amber-50 text-amber-800'
-                                    }`}
-                                  >
-                                    {stuStatus && !stuStatus.mustChangePassword
-                                      ? 'Custom Password'
-                                      : `Temp: ${stuTemp}`}
-                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`font-mono ${
+                                        stuStatus && !stuStatus.mustChangePassword
+                                          ? 'text-emerald-700 font-medium'
+                                          : 'text-amber-800'
+                                      }`}
+                                    >
+                                      {stuStatus && !stuStatus.mustChangePassword
+                                        ? 'Custom password set'
+                                        : `Temp: ${stuTemp}`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => copyText(`rs-${stu.id}`, stuTemp)}
+                                      className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                      title="Copy temp password"
+                                    >
+                                      {copiedKey === `rs-${stu.id}` ? (
+                                        <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
                                 </td>
                                 <td className="py-3.5 px-4 text-xs">
                                   <div className="font-medium text-[#1E293B]">
@@ -1448,13 +1498,26 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         <div className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5 flex-1">
-              <input
-                type="text"
-                value={stuSearch}
-                onChange={(e) => setStuSearch(e.target.value)}
-                placeholder="Search name, admission no, or phone..."
-                className="w-full sm:w-64 rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm"
-              />
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={stuSearch}
+                  onChange={(e) => setStuSearch(e.target.value)}
+                  placeholder="Search name, ID, or phone..."
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-8 pr-8 py-2 text-sm"
+                />
+                {stuSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setStuSearch('')}
+                    aria-label="Clear student search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               <select
                 value={stuFilterClassId}
                 onChange={(e) => setStuFilterClassId(e.target.value)}
@@ -1494,8 +1557,34 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 <tbody className="divide-y divide-[#E5DFD3] text-sm">
                   {filteredStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-xs text-[#526071]">
-                        No students enrolled yet. Click "Add Student & Parent" above to enroll one.
+                      <td colSpan={5} className="py-10 px-4 text-center space-y-2">
+                        <div className="text-xs font-semibold text-[#1E293B]">
+                          {bundle.students.length === 0
+                            ? 'No students enrolled yet'
+                            : 'No students match your current search or class filter'}
+                        </div>
+                        {(stuSearch || stuFilterClassId !== 'all') ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStuSearch('');
+                              setStuFilterClassId('all');
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Clear Filters</span>
+                          </button>
+                        ) : bundle.classes.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => openCreateStudent()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Enroll First Student</span>
+                          </button>
+                        ) : null}
                       </td>
                     </tr>
                   ) : (
@@ -1532,14 +1621,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span
-                                className={`font-mono px-2 py-0.5 rounded border ${
+                                className={`font-mono ${
                                   stuStatus && !stuStatus.mustChangePassword
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                                    ? 'text-emerald-700 font-medium'
+                                    : 'text-amber-800'
                                 }`}
                               >
                                 {stuStatus && !stuStatus.mustChangePassword
-                                  ? 'Custom Password Set'
+                                  ? 'Custom password set'
                                   : `Temp: ${stuTemp}`}
                               </span>
                               <button
@@ -1573,14 +1662,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span
-                                className={`font-mono px-2 py-0.5 rounded border ${
+                                className={`font-mono ${
                                   parStatus && !parStatus.mustChangePassword
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                                    ? 'text-emerald-700 font-medium'
+                                    : 'text-amber-800'
                                 }`}
                               >
                                 {parStatus && !parStatus.mustChangePassword
-                                  ? 'Custom Password Set'
+                                  ? 'Custom password set'
                                   : `Temp: ${parTemp}`}
                               </span>
                               <button
@@ -1646,14 +1735,36 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       {/* TAB 3: TEACHERS */}
       {tab === 'teachers' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-[#526071]">
-              Add faculty members, assign payroll amounts, and manage phone login credentials (Temp Password: <span className="font-mono text-[#1E293B]">AmountofpayrollFirstname</span>).
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <p className="text-xs text-[#526071]">
+                Add faculty members, assign payroll amounts, and manage phone login credentials (Temp Password: <span className="font-mono text-[#1E293B]">AmountofpayrollFirstname</span>).
+              </p>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={tchSearch}
+                  onChange={(e) => setTchSearch(e.target.value)}
+                  placeholder="Search faculty name, ID, department..."
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-8 pr-8 py-2 text-sm"
+                />
+                {tchSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTchSearch('')}
+                    aria-label="Clear teacher search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
             <button
               type="button"
               onClick={openCreateTeacher}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px] self-start sm:self-end"
             >
               <Plus className="w-4 h-4" />
               <span>Add Teacher</span>
@@ -1812,14 +1923,37 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5DFD3] text-sm">
-                  {bundle.teachers.length === 0 ? (
+                  {filteredTeachers.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-xs text-[#526071]">
-                        No teachers added yet. Click "Add Teacher" above to create faculty accounts.
+                      <td colSpan={5} className="py-10 px-4 text-center space-y-2">
+                        <div className="text-xs font-semibold text-[#1E293B]">
+                          {bundle.teachers.length === 0
+                            ? 'No teachers added yet'
+                            : `No faculty matching "${tchSearch}"`}
+                        </div>
+                        {tchSearch ? (
+                          <button
+                            type="button"
+                            onClick={() => setTchSearch('')}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Clear Search</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={openCreateTeacher}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add First Teacher</span>
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ) : (
-                    bundle.teachers.map((tch) => {
+                    filteredTeachers.map((tch) => {
                       const netPay = Math.max(0, tch.baseSalary + tch.allowances - tch.deductions);
                       const tempPw = buildTeacherTempPassword(netPay, tch.fullName);
                       const status = bundle.credentialStatuses?.[`teacher:${tch.id}`];
@@ -1841,14 +1975,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             <div className="font-mono text-[#1E293B]">{tch.phone || 'No phone'}</div>
                             <div className="flex items-center gap-1.5">
                               <span
-                                className={`font-mono px-2 py-0.5 rounded border ${
+                                className={`font-mono ${
                                   status && !status.mustChangePassword
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                                    ? 'text-emerald-700 font-medium'
+                                    : 'text-amber-800'
                                 }`}
                               >
                                 {status && !status.mustChangePassword
-                                  ? 'Custom Password Set'
+                                  ? 'Custom password set'
                                   : `Temp: ${tempPw}`}
                               </span>
                               <button
@@ -2020,13 +2154,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-semibold text-[#1E293B]">{adm.displayName}</span>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#F3EFE6] text-[#1B4332]">
+                    <span className="text-xs text-[#526071]" aria-hidden="true">·</span>
+                    <span className="text-xs font-medium text-[#1B4332]">
                       {adm.title || 'Administrator'}
                     </span>
                     {adm.id === currentUser.id && (
-                      <span className="text-[11px] font-semibold text-emerald-700">(You)</span>
+                      <span className="text-xs font-semibold text-emerald-700">(You)</span>
                     )}
                   </div>
                   <div className="text-xs text-[#526071] mt-1 font-mono">

@@ -6,11 +6,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import androidx.core.content.FileProvider
 import edu.oakridge.campus.model.GradeRecord
 import edu.oakridge.campus.model.Institute
 import edu.oakridge.campus.model.StudentRecord
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 object PdfAndWhatsAppUtils {
 
@@ -67,7 +69,7 @@ object PdfAndWhatsAppUtils {
         val avgPct = if (grades.isNotEmpty()) grades.map { it.percentage }.average() else 0.0
         val avgGpa = if (grades.isNotEmpty()) grades.map { it.gpaPoints }.average() else 0.0
         canvas.drawText(
-            "Cumulative Average: ${String.format("%.1f", avgPct)}%   |   GPA: ${String.format("%.2f", avgGpa)} / 4.00",
+            "Cumulative Average: ${String.format(Locale.US, "%.1f", avgPct)}%   |   GPA: ${String.format(Locale.US, "%.2f", avgGpa)} / 4.00",
             36f,
             162f,
             boldPaint
@@ -84,16 +86,35 @@ object PdfAndWhatsAppUtils {
         for (g in grades.take(22)) {
             canvas.drawText(g.subject.take(20), 36f, y, bodyPaint)
             canvas.drawText(g.assessmentName.take(28), 170f, y, bodyPaint)
-            canvas.drawText("${g.score.toInt()}/${g.maxScore.toInt()} (${g.percentage}%)", 360f, y, bodyPaint)
+            canvas.drawText("${g.score.toInt()}/${g.maxScore.toInt()} (${g.percentage.toInt()}%)", 360f, y, bodyPaint)
             canvas.drawText(g.letterGrade, 445f, y, boldPaint)
-            canvas.drawText(String.format("%.1f", g.gpaPoints), 510f, y, bodyPaint)
+            canvas.drawText(String.format(Locale.US, "%.1f", g.gpaPoints), 510f, y, bodyPaint)
             y += 22f
         }
 
         pdf.finishPage(page)
-        val outFile = File(context.cacheDir, "${student.admissionNo}_Report_Card.pdf")
+        val safeAdmission = student.admissionNo.ifBlank { student.id }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val outFile = File(context.cacheDir, "${safeAdmission}_Report_Card.pdf")
         FileOutputStream(outFile).use { pdf.writeTo(it) }
         pdf.close()
         return outFile
+    }
+
+    fun shareReportCardPdf(context: Context, file: File, studentName: String) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Report Card - $studentName")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, "Share Report Card").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     }
 }

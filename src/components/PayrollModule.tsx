@@ -32,7 +32,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const today = new Date().toISOString().slice(0, 10);
-  const [selectedMonth, setSelectedMonth] = useState('2026-12');
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [showLeaveForm, setShowLeaveForm] = useState(false);
   const [leaveFrom, setLeaveFrom] = useState(today);
   const [leaveTo, setLeaveTo] = useState(today);
@@ -48,15 +48,50 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
     paymentStatus: 'pending' | 'paid';
   } | null>(null);
 
-  const totalNetPayroll = bundle.payroll
-    .filter((p) => p.month === selectedMonth)
-    .reduce((a, p) => a + p.netPay, 0);
+  const visibleTeachers = useMemo(
+    () => bundle.teachers.filter((t) => isAdmin || t.id === activeTeacherId),
+    [bundle.teachers, isAdmin, activeTeacherId]
+  );
+
+  const totalNetPayroll = useMemo(() => {
+    return visibleTeachers.reduce((sum, tch) => {
+      const rec = bundle.payroll.find(
+        (p) => p.teacherId === tch.id && p.month === selectedMonth
+      );
+      const base = rec?.baseSalary ?? tch.baseSalary;
+      const allow = rec?.allowances ?? tch.allowances;
+      const deduct = rec?.deductions ?? tch.deductions;
+      return sum + (rec?.netPay ?? Math.max(0, base + allow - deduct));
+    }, 0);
+  }, [visibleTeachers, bundle.payroll, selectedMonth]);
+
+  const checkedInTodayCount = useMemo(() => {
+    return visibleTeachers.filter((tch) =>
+      bundle.teacherAttendance.some(
+        (a) =>
+          a.teacherId === tch.id &&
+          a.date === today &&
+          (a.status === 'present' || a.status === 'late')
+      )
+    ).length;
+  }, [visibleTeachers, bundle.teacherAttendance, today]);
+
+  const pendingDisbursementsCount = useMemo(() => {
+    return visibleTeachers.filter((tch) => {
+      const rec = bundle.payroll.find(
+        (p) => p.teacherId === tch.id && p.month === selectedMonth
+      );
+      return (rec?.paymentStatus ?? 'pending') !== 'paid';
+    }).length;
+  }, [visibleTeachers, bundle.payroll, selectedMonth]);
 
   const staffLeaves = useMemo(() => {
     const all = (bundle.leaveRequests || []).filter((l) => l.requesterRole === 'teacher');
     if (isAdmin) return all;
     return all.filter((l) => l.teacherId === activeTeacherId);
   }, [bundle.leaveRequests, isAdmin, activeTeacherId]);
+
+  const pendingStaffLeavesCount = staffLeaves.filter((l) => l.status === 'pending').length;
 
   const handleSubmitStaffLeave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,6 +161,40 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
           )}
         </div>
       </div>
+
+      {/* KPI Summary Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
+          <div className="text-xs text-[#526071]">{isAdmin ? 'Faculty Members' : 'My Profile'}</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
+            {visibleTeachers.length}
+          </div>
+          <div className="mt-1 text-xs text-[#526071]">Active teaching staff</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
+          <div className="text-xs text-[#526071]">Checked In Today</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1B4332] tabular-nums">
+            {checkedInTodayCount}/{visibleTeachers.length}
+          </div>
+          <div className="mt-1 text-xs text-[#526071] font-mono tabular-nums">{today}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
+          <div className="text-xs text-[#526071]">Monthly Net Payroll</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1B4332] tabular-nums">
+            {formatCurrency(totalNetPayroll)}
+          </div>
+          <div className="mt-1 text-xs text-[#526071] font-mono tabular-nums">{selectedMonth}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
+          <div className="text-xs text-[#526071]">Pending Items</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
+            {pendingDisbursementsCount}
+          </div>
+          <div className="mt-1 text-xs text-[#526071] tabular-nums">
+            {pendingStaffLeavesCount} leave request{pendingStaffLeavesCount === 1 ? '' : 's'}
+          </div>
+        </div>
+      </section>
 
       <FormModal
         isOpen={showLeaveForm && Boolean(onSubmitLeave)}
@@ -200,7 +269,12 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
         </div>
 
         <div className="mt-4 divide-y divide-[#E5DFD3]">
-          {bundle.teachers.map((tch) => {
+          {bundle.teachers.length === 0 ? (
+            <div className="py-6 text-center text-xs text-[#526071]">
+              No faculty members added yet. Add teachers in Manage Campus to track daily check-ins.
+            </div>
+          ) : (
+            bundle.teachers.map((tch) => {
             const log = bundle.teacherAttendance.find(
               (a) => a.teacherId === tch.id && a.date === today
             );
@@ -247,13 +321,14 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <span className="text-xs font-semibold text-[#1B4332] uppercase">
+                  <span className="text-xs font-semibold text-[#1B4332] capitalize">
                     {fallbackLog?.status || 'Scheduled'}
                   </span>
                 )}
               </div>
             );
-          })}
+          })
+          )}
         </div>
       </section>
 
@@ -301,7 +376,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                       {lv.startDate} → {lv.endDate}
                     </span>
                     <span
-                      className={`text-xs font-semibold uppercase ${
+                      className={`text-xs font-semibold capitalize ${
                         lv.status === 'approved'
                           ? 'text-[#16A34A]'
                           : lv.status === 'rejected'
@@ -387,9 +462,14 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5DFD3] text-sm">
-              {bundle.teachers
-                .filter((t) => isAdmin || t.id === activeTeacherId)
-                .map((tch) => {
+              {visibleTeachers.length === 0 ? (
+                <tr>
+                  <td colSpan={isAdmin ? 7 : 6} className="py-8 text-center text-xs text-[#526071]">
+                    No payroll records found for the selected month.
+                  </td>
+                </tr>
+              ) : (
+              visibleTeachers.map((tch) => {
                   const rec = bundle.payroll.find(
                     (p) => p.teacherId === tch.id && p.month === selectedMonth
                   );
@@ -419,7 +499,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                       <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-[#1E293B] tabular-nums">
                         {formatCurrency(net)}
                       </td>
-                      <td className="py-3 px-4 text-xs font-semibold uppercase">
+                      <td className="py-3 px-4 text-xs font-semibold">
                         {status === 'paid' ? (
                           <span className="text-[#16A34A]">Paid ({rec?.paidAt})</span>
                         ) : (
@@ -477,7 +557,8 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                       )}
                     </tr>
                   );
-                })}
+                })
+              )}
             </tbody>
           </table>
         </div>

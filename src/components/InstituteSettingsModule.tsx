@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Building2, Edit3, HardDrive, RefreshCw, Upload } from 'lucide-react';
+import { Building2, Check, Copy, Edit3, HardDrive, RefreshCw, Upload } from 'lucide-react';
 import type { Institute, InstituteBundle, PendingSyncMutation } from '../types/school';
 import { FormModal } from './FormModal';
 
@@ -28,6 +28,10 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   const [phone, setPhone] = useState(bundle.institute.phone);
   const [address, setAddress] = useState(bundle.institute.address);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [logoStatus, setLogoStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(
+    null
+  );
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const openEditProfile = () => {
     setName(bundle.institute.name);
@@ -52,10 +56,17 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     setShowEditModal(false);
   };
 
+  const handleCopyCode = () => {
+    navigator.clipboard?.writeText(bundle.institute.code).catch(() => {});
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 1800);
+  };
+
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !token) return;
     setUploadingLogo(true);
+    setLogoStatus(null);
     try {
       const form = new FormData();
       form.append('category', 'logos');
@@ -66,9 +77,18 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
         body: form,
       });
       const data = await res.json();
-      if (res.ok && data.key) {
-        onUpdateInstitute({ logoKey: data.key });
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not upload institute crest');
       }
+      if (data.key) {
+        onUpdateInstitute({ logoKey: data.key });
+        setLogoStatus({ kind: 'success', text: 'Institute crest updated.' });
+      }
+    } catch (err) {
+      setLogoStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Crest upload failed.',
+      });
     } finally {
       setUploadingLogo(false);
     }
@@ -188,9 +208,29 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
               <h2 className="font-display text-lg font-semibold text-[#1E293B]">
                 Institute Profile
               </h2>
-              <span className="font-mono text-xs font-semibold text-[#1B4332]">
-                Join Code: {bundle.institute.code}
-              </span>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="font-mono text-xs font-semibold text-[#1B4332]">
+                  Join Code: {bundle.institute.code}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#526071] hover:text-[#1B4332]"
+                  title="Copy campus join code"
+                >
+                  {copiedCode ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                      <span className="text-[#16A34A]">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
             <button
               type="button"
@@ -229,20 +269,40 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
             </div>
           </div>
 
-          <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span>{uploadingLogo ? 'Uploading...' : 'Upload Institute Crest'}</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={handleLogoUpload}
-                className="sr-only"
-              />
-            </label>
-            <span className="text-xs text-[#526071]">
-              {bundle.institute.logoKey ? 'Custom crest active' : 'Default campus crest active'}
-            </span>
+          <div className="pt-1 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] cursor-pointer">
+                <Upload className="w-3.5 h-3.5 text-[#1B4332]" />
+                <span>{uploadingLogo ? 'Uploading...' : 'Upload Institute Crest'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleLogoUpload}
+                  className="sr-only"
+                />
+              </label>
+              <span className="text-xs text-[#526071]">
+                {bundle.institute.logoKey ? 'Custom crest active' : 'Default campus crest active'}
+              </span>
+            </div>
+            {logoStatus && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-xs font-medium flex items-center justify-between gap-2 ${
+                  logoStatus.kind === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                }`}
+              >
+                <span>{logoStatus.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setLogoStatus(null)}
+                  className="font-semibold hover:underline shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
@@ -298,6 +358,27 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
               <strong className="font-mono">{pendingMutations.length}</strong> · Last synced:{' '}
               <span className="font-mono">{bundle.lastSyncedAt.slice(0, 19).replace('T', ' ')}</span>
             </div>
+            {pendingMutations.length > 0 ? (
+              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] divide-y divide-[#E5DFD3] max-h-40 overflow-y-auto">
+                {pendingMutations.map((mut) => (
+                  <div
+                    key={mut.mutationId}
+                    className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="font-medium text-[#1E293B] truncate">
+                      {mut.type.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}
+                    </span>
+                    <span className="font-mono text-[#526071] tabular-nums shrink-0">
+                      {mut.queuedAt.slice(11, 19)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-[#526071]">
+                All local changes are synced with the campus workspace.
+              </div>
+            )}
           </div>
         </section>
       </div>

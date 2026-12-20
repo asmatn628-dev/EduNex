@@ -6,7 +6,9 @@ import {
   FileDown,
   MessageCircle,
   Plus,
+  RotateCcw,
   Search,
+  X,
 } from 'lucide-react';
 import type { FeeInvoice, InstituteBundle, UserRole } from '../types/school';
 import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
@@ -78,7 +80,14 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const totalDue = bundle.fees.reduce((a, f) => a + f.amountDue, 0);
   const totalPaid = bundle.fees.reduce((a, f) => a + f.amountPaid, 0);
   const totalOutstanding = Math.max(0, totalDue - totalPaid);
+  const collectionPct = totalDue > 0 ? Math.min(100, Math.round((totalPaid / totalDue) * 100)) : 0;
   const overdueCount = statusCounts.overdue;
+  const payingInvoice = payingInvoiceId
+    ? bundle.fees.find((f) => f.id === payingInvoiceId) || null
+    : null;
+  const payingRemaining = payingInvoice
+    ? Math.max(0, payingInvoice.amountDue - payingInvoice.amountPaid)
+    : 0;
 
   const openCreateInvoice = () => {
     setEditingFeeId(null);
@@ -219,6 +228,23 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
         </div>
       </div>
 
+      {totalDue > 0 && (
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[#1E293B]">Fee Collection Progress</span>
+            <span className="font-mono text-[#526071] tabular-nums">
+              {collectionPct}% collected ({formatCurrency(totalPaid)} of {formatCurrency(totalDue)})
+            </span>
+          </div>
+          <div className="h-2 rounded-full bg-[#F3EFE6] overflow-hidden">
+            <div
+              className="h-full bg-[#1B4332] rounded-full transition-all duration-300"
+              style={{ width: `${collectionPct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       <FormModal
         isOpen={showAddInvoice && isAdmin}
         onClose={() => {
@@ -316,18 +342,59 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           setPayAmount('');
         }}
         title="Record Fee Payment"
-        subtitle={
-          payingInvoiceId
-            ? bundle.fees.find((f) => f.id === payingInvoiceId)?.title || undefined
-            : undefined
-        }
+        subtitle={payingInvoice?.title || undefined}
         size="md"
       >
         <form onSubmit={handleConfirmPayment} className="space-y-4">
+          {payingInvoice && (
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5 grid grid-cols-3 gap-2 text-xs">
+              <div>
+                <div className="text-[#526071]">Billed</div>
+                <div className="mt-0.5 font-mono font-semibold text-[#1E293B] tabular-nums">
+                  {formatCurrency(payingInvoice.amountDue)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#526071]">Paid</div>
+                <div className="mt-0.5 font-mono font-semibold text-[#16A34A] tabular-nums">
+                  {formatCurrency(payingInvoice.amountPaid)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#526071]">Remaining</div>
+                <div className="mt-0.5 font-mono font-semibold text-amber-700 tabular-nums">
+                  {formatCurrency(payingRemaining)}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div>
-            <label className="block text-xs font-medium text-[#526071] mb-1">
-              Payment Amount ($)
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-xs font-medium text-[#526071]">
+                Payment Amount ($)
+              </label>
+              {payingRemaining > 0 && (
+                <div className="flex items-center gap-2 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setPayAmount(String(payingRemaining))}
+                    className="text-[#1B4332] hover:underline"
+                  >
+                    Full Balance
+                  </button>
+                  {payingRemaining >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setPayAmount(String(Math.round(payingRemaining / 2)))}
+                      className="text-[#526071] hover:text-[#1E293B] hover:underline"
+                    >
+                      50%
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             <input
               type="number"
               min={1}
@@ -391,14 +458,24 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
         </div>
 
         <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search student, ID, or invoice..."
-            className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+            className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-9 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear invoice search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -420,8 +497,37 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             <tbody className="divide-y divide-[#E5DFD3] text-sm">
               {filteredInvoices.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-xs text-[#526071]">
-                    No invoices match your filter.
+                  <td colSpan={7} className="py-10 px-4 text-center space-y-2.5">
+                    <div className="text-xs font-semibold text-[#1E293B]">
+                      {bundle.fees.length === 0
+                        ? 'No fee invoices issued yet'
+                        : 'No invoices match your filter'}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {(filterStatus !== 'all' || searchQuery) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFilterStatus('all');
+                            setSearchQuery('');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Reset Filters</span>
+                        </button>
+                      )}
+                      {isAdmin && bundle.fees.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={openCreateInvoice}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Issue First Invoice</span>
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -450,7 +556,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                       <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-[#1B4332] tabular-nums">
                         {formatCurrency(inv.amountPaid)}
                       </td>
-                      <td className="py-3 px-4 text-xs font-semibold uppercase">
+                      <td className="py-3 px-4 text-xs font-semibold">
                         {inv.status === 'paid' && <span className="text-[#16A34A]">Paid</span>}
                         {inv.status === 'partial' && <span className="text-amber-700">Partial</span>}
                         {inv.status === 'unpaid' && <span className="text-[#526071]">Unpaid</span>}

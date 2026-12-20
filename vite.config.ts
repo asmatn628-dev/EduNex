@@ -122,6 +122,14 @@ export default defineConfig(() => {
             .replace(
               'setupForwardConsoleHandler(transport, forwardConsole);',
               '/* console forward disabled */'
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("send was called before connect");',
+              'else return;'
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("invoke was called before connect");',
+              'else return undefined;'
             );
           return patched !== code ? { code: patched, map: null } : null;
         },

@@ -799,25 +799,119 @@ export default function App() {
   const navItems: Array<{
     id: NavTab;
     label: string;
+    mobileLabel?: string;
+    group: 'Daily Workspace' | 'Records & Academics' | 'Administration';
     icon: React.FC<{ className?: string }>;
     roles: UserRole[];
+    count?: number;
   }> = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'manage', label: 'Manage Campus', icon: Building2, roles: ['admin'] },
-    { id: 'subjects', label: 'Subjects', icon: BookMarked, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'attendance', label: 'Attendance', icon: CheckSquare, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'grades', label: 'Grades & HW', icon: BookOpen, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'analytics', label: 'Analytics', icon: BarChart3, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'cards', label: 'Student Cards', icon: CreditCard, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'fees', label: 'Fee Ledger', icon: Wallet, roles: ['admin', 'parent', 'student'] },
-    { id: 'payroll', label: 'Staff Payroll', icon: Users, roles: ['admin', 'teacher'] },
-    { id: 'calendar', label: 'Calendar & Schedule', icon: CalendarDays, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'settings', label: 'Settings', icon: Settings, roles: ['admin'] },
+    {
+      id: 'overview',
+      label: 'Overview',
+      mobileLabel: 'Home',
+      group: 'Daily Workspace',
+      icon: LayoutDashboard,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'attendance',
+      label: 'Attendance',
+      mobileLabel: 'Attendance',
+      group: 'Daily Workspace',
+      icon: CheckSquare,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+      count:
+        effectiveRole === 'admin' || effectiveRole === 'teacher'
+          ? (bundle.leaveRequests || []).filter(
+              (l) => l.status === 'pending' && l.requesterRole !== 'teacher'
+            ).length
+          : 0,
+    },
+    {
+      id: 'grades',
+      label: 'Grades & HW',
+      mobileLabel: 'Grades',
+      group: 'Daily Workspace',
+      icon: BookOpen,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'calendar',
+      label: 'Calendar & Schedule',
+      mobileLabel: 'Schedule',
+      group: 'Daily Workspace',
+      icon: CalendarDays,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'fees',
+      label: 'Fee Ledger',
+      group: 'Records & Academics',
+      icon: Wallet,
+      roles: ['admin', 'parent', 'student'],
+      count:
+        effectiveRole === 'admin' ? bundle.fees.filter((f) => f.status !== 'paid').length : 0,
+    },
+    {
+      id: 'analytics',
+      label: 'Analytics',
+      group: 'Records & Academics',
+      icon: BarChart3,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'cards',
+      label: 'Student Cards',
+      group: 'Records & Academics',
+      icon: CreditCard,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'subjects',
+      label: 'Subjects',
+      group: 'Records & Academics',
+      icon: BookMarked,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'payroll',
+      label: 'Staff Payroll',
+      group: 'Administration',
+      icon: Users,
+      roles: ['admin', 'teacher'],
+      count:
+        effectiveRole === 'admin'
+          ? (bundle.leaveRequests || []).filter(
+              (l) => l.status === 'pending' && l.requesterRole === 'teacher'
+            ).length
+          : 0,
+    },
+    {
+      id: 'manage',
+      label: 'Manage Campus',
+      group: 'Administration',
+      icon: Building2,
+      roles: ['admin'],
+    },
+    {
+      id: 'settings',
+      label: 'Settings',
+      group: 'Administration',
+      icon: Settings,
+      roles: ['admin'],
+    },
   ];
 
   const visibleNav = navItems.filter((n) => n.roles.includes(effectiveRole));
+  const navGroups: Array<'Daily Workspace' | 'Records & Academics' | 'Administration'> = [
+    'Daily Workspace',
+    'Records & Academics',
+    'Administration',
+  ];
   const primaryMobileTabs = visibleNav.slice(0, 4);
+  const isOverflowTabActive = !primaryMobileTabs.some((t) => t.id === activeTab);
   const currentTitle = visibleNav.find((n) => n.id === activeTab)?.label || 'Overview';
+  const roleLabel = `${effectiveRole.charAt(0).toUpperCase()}${effectiveRole.slice(1)}`;
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col lg:flex-row">
@@ -835,29 +929,52 @@ export default function App() {
               {bundle.institute.name}
             </div>
             <div className="font-mono text-[11px] text-[#526071] truncate">
-              EduNex · {bundle.institute.code} · {effectiveRole.toUpperCase()}
+              EduNex · {bundle.institute.code} · {roleLabel}
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 p-3.5 space-y-1 overflow-y-auto">
-          {visibleNav.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
+        <nav className="flex-1 p-3.5 space-y-5 overflow-y-auto" aria-label="Workspace navigation">
+          {navGroups.map((group) => {
+            const items = visibleNav.filter((item) => item.group === group);
+            if (items.length === 0) return null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#1B4332] text-[#FAF8F4]'
-                    : 'text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1E293B]'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
+              <div key={group} className="space-y-1">
+                <div className="px-3 pb-1 text-[11px] font-semibold text-[#526071]/80 tracking-tight">
+                  {group}
+                </div>
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap min-h-[40px] ${
+                        active
+                          ? 'bg-[#1B4332] text-[#FAF8F4]'
+                          : 'text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {typeof item.count === 'number' && item.count > 0 && (
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                            active ? 'text-[#FAF8F4]/90' : 'text-[#1B4332]'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
@@ -865,10 +982,14 @@ export default function App() {
         {/* Admin Portal Preview Switcher */}
         {user.role === 'admin' && (
           <div className="p-3.5 border-t border-[#E5DFD3] bg-[#FAF8F4]/70">
-            <label className="block text-[11px] font-semibold text-[#526071] mb-1.5">
+            <label
+              htmlFor="desktop-portal-preview"
+              className="block text-[11px] font-semibold text-[#526071] mb-1.5"
+            >
               Portal View Switcher
             </label>
             <select
+              id="desktop-portal-preview"
               value={effectiveRole}
               onChange={(e) => {
                 const nextRole = e.target.value as UserRole;
@@ -906,6 +1027,7 @@ export default function App() {
               onClick={() => setShowChangePasswordModal(true)}
               className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332]"
               title="Change Password"
+              aria-label="Change Password"
             >
               <KeyRound className="w-4 h-4" />
             </button>
@@ -914,6 +1036,7 @@ export default function App() {
               onClick={handleLogout}
               className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-red-700"
               title="Switch Institute / Sign Out"
+              aria-label="Switch Institute / Sign Out"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -970,6 +1093,7 @@ export default function App() {
                 }}
                 className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332]"
                 title="Refresh Workspace"
+                aria-label="Refresh Workspace"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
@@ -987,6 +1111,51 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* Contextual Admin Preview & Sync Alert Banners */}
+        {user.role === 'admin' && previewRole && (
+          <div className="bg-[#1B4332] text-[#FAF8F4] px-4 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 no-print">
+            <span>
+              Previewing portal as <strong className="capitalize">{previewRole}</strong>. Some admin modules and controls are hidden in this preview.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewRole(null);
+                setActiveTab('overview');
+              }}
+              className="font-semibold underline hover:text-emerald-200 whitespace-nowrap"
+            >
+              Exit Preview
+            </button>
+          </div>
+        )}
+
+        {syncError && (
+          <div
+            role="alert"
+            className="bg-amber-50 border-b border-amber-200 px-4 lg:px-8 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3 no-print"
+          >
+            <span>{syncError}</span>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => void flushSyncQueue(token, user, undefined, undefined, true)}
+                className="font-semibold text-[#1B4332] underline whitespace-nowrap"
+              >
+                Retry Sync
+              </button>
+              <button
+                type="button"
+                onClick={() => setSyncError(null)}
+                className="p-1 rounded hover:bg-amber-100 text-amber-800"
+                aria-label="Dismiss sync warning"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Main Scroll Viewport */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
@@ -1198,9 +1367,21 @@ export default function App() {
 
       {/* Transient Confirmation Toast */}
       {toastMessage && (
-        <div className="fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-40 rounded-xl border border-[#1B4332]/25 bg-[#1B4332] text-[#FAF8F4] px-4 py-2.5 text-xs font-semibold shadow-lg flex items-center gap-2 animate-scale-in no-print">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-40 rounded-xl border border-[#1B4332]/25 bg-[#1B4332] text-[#FAF8F4] pl-4 pr-2.5 py-2.5 text-xs font-semibold shadow-lg flex items-center gap-2.5 animate-scale-in no-print"
+        >
           <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
           <span>{toastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="p-1 rounded-md hover:bg-white/10 text-[#FAF8F4]/80"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -1231,7 +1412,10 @@ export default function App() {
       />
 
       {/* Mobile Fixed Bottom Navigation Bar (<= 15% combined sticky height) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E5DFD3] h-16 pb-safe grid grid-cols-5 items-center no-print">
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E5DFD3] h-16 pb-safe grid grid-cols-5 items-center no-print"
+      >
         {primaryMobileTabs.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -1249,7 +1433,7 @@ export default function App() {
             >
               <Icon className="w-5 h-5" />
               <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">
-                {item.label}
+                {item.mobileLabel || item.label}
               </span>
             </button>
           );
@@ -1259,7 +1443,7 @@ export default function App() {
           type="button"
           onClick={() => setMobileMenuOpen((v) => !v)}
           className={`flex flex-col items-center justify-center h-full min-h-[44px] ${
-            mobileMenuOpen ? 'text-[#1B4332] font-semibold' : 'text-[#526071]'
+            mobileMenuOpen || isOverflowTabActive ? 'text-[#1B4332] font-semibold' : 'text-[#526071]'
           }`}
         >
           <Menu className="w-5 h-5" />
@@ -1302,14 +1486,21 @@ export default function App() {
                       setActiveTab(item.id);
                       setMobileMenuOpen(false);
                     }}
-                    className={`flex items-center gap-2.5 rounded-xl border p-3.5 text-xs font-semibold min-h-[48px] ${
+                    className={`flex items-center justify-between gap-2 rounded-xl border p-3.5 text-xs font-semibold min-h-[48px] ${
                       activeTab === item.id
                         ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
                         : 'border-[#E5DFD3] bg-white text-[#1E293B]'
                     }`}
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {typeof item.count === 'number' && item.count > 0 && (
+                      <span className="font-mono text-[11px] tabular-nums shrink-0">
+                        {item.count}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1317,10 +1508,14 @@ export default function App() {
 
             {user.role === 'admin' && (
               <div className="pt-2 border-t border-[#E5DFD3]">
-                <label className="block text-xs font-semibold text-[#526071] mb-1.5">
+                <label
+                  htmlFor="mobile-portal-preview"
+                  className="block text-xs font-semibold text-[#526071] mb-1.5"
+                >
                   Admin Portal Preview
                 </label>
                 <select
+                  id="mobile-portal-preview"
                   value={effectiveRole}
                   onChange={(e) => {
                     const nextRole = e.target.value as UserRole;
@@ -1337,6 +1532,49 @@ export default function App() {
                 </select>
               </div>
             )}
+
+            <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <AvatarBox
+                  name={user.displayName}
+                  src={user.avatarUrl}
+                  sizeClass="w-9 h-9"
+                  roundedClass="rounded-lg"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#1E293B] truncate">
+                    {user.displayName}
+                  </div>
+                  <div className="text-[11px] text-[#526071] truncate">
+                    {roleLabel} · {user.phone || user.email}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowChangePasswordModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px]"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#1B4332]" />
+                  <span>Password</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleLogout();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 min-h-[40px]"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

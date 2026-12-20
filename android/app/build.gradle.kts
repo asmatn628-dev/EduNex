@@ -15,8 +15,10 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Configure your hosted backend URL here (10.0.2.2 maps to host localhost:3000 in Android Emulator)
-        buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:3000\"")
+        // Hosted EduNex workspace URL + dev/emulator presets configurable at runtime in Workspace Connection
+        buildConfigField("String", "API_BASE_URL", "\"https://ais-pre-n45srjvvpcwtaurgrzwjvk-241299492085.asia-east1.run.app\"")
+        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-n45srjvvpcwtaurgrzwjvk-241299492085.asia-east1.run.app\"")
+        buildConfigField("String", "LOCAL_API_BASE_URL", "\"http://10.0.2.2:3000\"")
     }
 
     buildTypes {

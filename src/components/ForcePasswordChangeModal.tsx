@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, LogOut, ShieldAlert } from 'lucide-react';
+import { Check, Eye, EyeOff, KeyRound, LogOut, ShieldAlert } from 'lucide-react';
 import type { SessionUser } from '../types/school';
 
 interface ForcePasswordChangeModalProps {
@@ -20,14 +20,18 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const lengthOk = newPassword.trim().length >= 6;
+  const matchesOk = confirmPassword.length > 0 && newPassword === confirmPassword;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    if (newPassword.trim().length < 6) {
+    if (!lengthOk) {
       setError('New password must be at least 6 characters.');
       return;
     }
@@ -63,7 +67,7 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white rounded-2xl border border-[#E5DFD3] p-6 sm:p-8 space-y-5">
+      <div className="w-full max-w-md bg-white rounded-2xl border border-[#E5DFD3] p-6 sm:p-8 space-y-5 animate-scale-in">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-xl bg-[#F3EFE6] border border-[#E5DFD3] flex items-center justify-center shrink-0">
             {mandatory ? (
@@ -73,7 +77,7 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
             )}
           </div>
           <div>
-            <p className="text-xs font-mono uppercase text-[#1B4332]">
+            <p className="text-xs font-mono text-[#1B4332] capitalize">
               {user.role} · {user.phone || user.email}
             </p>
             <h1 className="font-display text-xl font-semibold text-[#1E293B] mt-0.5">
@@ -88,7 +92,10 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
         </div>
 
         {error && (
-          <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800"
+          >
             {error}
           </div>
         )}
@@ -100,28 +107,38 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
                 Current Password
               </label>
               <input
-                type="password"
+                type={showPasswords ? 'text' : 'password'}
                 required
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                placeholder="Enter current password"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
               />
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-[#526071] mb-1">
-              New Password (min 6 characters)
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-medium text-[#526071]">
+                New Password (min 6 characters)
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowPasswords((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B4332] hover:underline"
+              >
+                {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{showPasswords ? 'Hide' : 'Show'}</span>
+              </button>
+            </div>
             <input
-              type="password"
+              type={showPasswords ? 'text' : 'password'}
               required
               minLength={6}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               placeholder="Enter a strong new password"
-              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
             />
           </div>
 
@@ -130,28 +147,47 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
               Confirm New Password
             </label>
             <input
-              type="password"
+              type={showPasswords ? 'text' : 'password'}
               required
               minLength={6}
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Re-enter new password"
-              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px]"
             />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#526071] pt-0.5">
+            <span
+              className={`inline-flex items-center gap-1.5 ${
+                lengthOk ? 'text-[#1B4332] font-semibold' : ''
+              }`}
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>6+ characters</span>
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 ${
+                matchesOk ? 'text-[#1B4332] font-semibold' : ''
+              }`}
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Passwords match</span>
+            </span>
           </div>
 
           <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
             <button
               type="submit"
               disabled={loading}
-              className="flex-1 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-2.5 px-4 text-sm font-semibold transition-colors min-h-[42px]"
+              className="flex-1 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-2.5 px-4 text-sm font-semibold transition-colors min-h-[44px] disabled:opacity-60"
             >
               {loading ? 'Saving Password...' : 'Save New Password & Continue'}
             </button>
             <button
               type="button"
               onClick={onCancelOrLogout}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] px-4 py-2.5 text-xs font-semibold text-[#526071] hover:bg-[#FAF8F4]"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] px-4 py-2.5 text-xs font-semibold text-[#526071] hover:bg-[#FAF8F4] min-h-[44px]"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>{mandatory ? 'Sign Out' : 'Cancel'}</span>

@@ -32,11 +32,16 @@ export const FormModal: React.FC<FormModalProps> = ({
 
   useEffect(() => {
     if (!visible) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [visible, onClose]);
 
   if (!visible || typeof document === 'undefined') return null;
@@ -50,10 +55,10 @@ export const FormModal: React.FC<FormModalProps> = ({
       aria-labelledby="edunex-form-modal-title"
     >
       <div
-        className={`my-auto w-full ${SIZE_CLASS[size]} max-h-[88dvh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E5DFD3] shadow-2xl overflow-hidden animate-scale-in`}
+        className={`my-auto w-full ${SIZE_CLASS[size]} max-h-[90dvh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E5DFD3] shadow-2xl overflow-hidden animate-scale-in`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="shrink-0 bg-white border-b border-[#E5DFD3] px-5 py-4 flex items-start justify-between gap-3">
+        <div className="shrink-0 bg-white border-b border-[#E5DFD3] px-5 sm:px-6 py-4 flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3
               id="edunex-form-modal-title"
@@ -68,14 +73,14 @@ export const FormModal: React.FC<FormModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="shrink-0 p-1.5 rounded-lg text-[#526071] hover:bg-[#F3EFE6] hover:text-[#1E293B] transition-colors"
+            className="shrink-0 p-2 rounded-lg text-[#526071] hover:bg-[#F3EFE6] hover:text-[#1E293B] transition-colors min-w-[36px] min-h-[36px] flex items-center justify-center"
             aria-label="Close modal"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="overflow-y-auto p-5 bg-[#FAF8F4]">{children}</div>
+        <div className="overflow-y-auto p-5 sm:p-6 bg-[#FAF8F4]">{children}</div>
       </div>
     </div>,
     document.body

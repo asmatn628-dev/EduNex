@@ -9,9 +9,11 @@ import {
   MessageCircle,
   Paperclip,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { FormModal } from './FormModal';
 import type {
@@ -71,6 +73,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [selectedTerm, setSelectedTerm] = useState<string>('Term 3');
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [hwStatusFilter, setHwStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
+  const [showAllReportCards, setShowAllReportCards] = useState(false);
   const [reviewingHwId, setReviewingHwId] = useState<string | null>(null);
   const [hwReviewNotes, setHwReviewNotes] = useState<Record<string, string>>({});
   const [page, setPage] = useState(1);
@@ -315,6 +319,85 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
   const activeTestPassingScore =
     subjectLookup.get(testSubject.trim().toLowerCase())?.passingScore ?? 60;
+
+  const batchTestSummary = useMemo(() => {
+    const maxNum = Math.max(1, Number(testMaxScore || 100));
+    let scoredCount = 0;
+    let totalPct = 0;
+    let passCount = 0;
+    for (const stu of testSectionStudents) {
+      const raw = testScores[stu.id];
+      if (raw === undefined || raw.trim() === '') continue;
+      const num = Number(raw);
+      if (Number.isNaN(num)) continue;
+      const pct = Math.min(100, Math.max(0, (num / maxNum) * 100));
+      scoredCount += 1;
+      totalPct += pct;
+      if (pct >= activeTestPassingScore) passCount += 1;
+    }
+    const meanPct = scoredCount > 0 ? Math.round((totalPct / scoredCount) * 10) / 10 : 0;
+    const passRate = scoredCount > 0 ? Math.round((passCount / scoredCount) * 100) : 0;
+    return {
+      scoredCount,
+      totalCount: testSectionStudents.length,
+      meanPct,
+      passRate,
+    };
+  }, [testSectionStudents, testScores, testMaxScore, activeTestPassingScore]);
+
+  const reportCardStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bundle.students.filter((s) => {
+      if (focusedStudentId && !canEdit && s.id !== focusedStudentId) return false;
+      if (selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
+      if (q && !s.fullName.toLowerCase().includes(q) && !s.admissionNo.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [bundle.students, focusedStudentId, canEdit, selectedClassId, searchQuery]);
+
+  const visibleReportCardStudents = showAllReportCards
+    ? reportCardStudents
+    : reportCardStudents.slice(0, 6);
+
+  const filteredHomework = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bundle.homework.filter((h) => {
+      if (selectedClassId !== 'all' && h.classId !== selectedClassId) return false;
+      if (
+        selectedSubjectFilter !== 'all' &&
+        h.subject.trim().toLowerCase() !== selectedSubjectFilter.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      if (q && !h.title.toLowerCase().includes(q) && !h.subject.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (hwStatusFilter !== 'all') {
+        if (!canEdit) {
+          const stuId = focusedStudentId || bundle.students[0]?.id || '';
+          const st = h.submissions[stuId]?.status || 'pending';
+          if (hwStatusFilter === 'pending' && st !== 'pending') return false;
+          if (hwStatusFilter === 'completed' && st === 'pending') return false;
+        } else {
+          const hasSubmissions = Object.values(h.submissions).some((s) => s.status !== 'pending');
+          if (hwStatusFilter === 'pending' && hasSubmissions) return false;
+          if (hwStatusFilter === 'completed' && !hasSubmissions) return false;
+        }
+      }
+      return true;
+    });
+  }, [
+    bundle.homework,
+    bundle.students,
+    selectedClassId,
+    selectedSubjectFilter,
+    searchQuery,
+    hwStatusFilter,
+    canEdit,
+    focusedStudentId,
+  ]);
 
   const handleBatchTestSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -593,8 +676,20 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             ))}
           </select>
 
+          {subTab === 'homework' && (
+            <select
+              value={hwStatusFilter}
+              onChange={(e) => setHwStatusFilter(e.target.value as 'all' | 'pending' | 'completed')}
+              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+            >
+              <option value="all">All Statuses</option>
+              <option value="pending">{canEdit ? 'No Submissions Yet' : 'Pending'}</option>
+              <option value="completed">{canEdit ? 'Has Submissions' : 'Submitted / Reviewed'}</option>
+            </select>
+          )}
+
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
@@ -602,9 +697,24 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 setSearchQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search student or test..."
-              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-8 pr-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+              placeholder={
+                subTab === 'homework' ? 'Search assignment or subject...' : 'Search student or test...'
+              }
+              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-8 pr-8 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setPage(1);
+                }}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -844,14 +954,32 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         <div className="space-y-6">
           {/* Quick Automated Report Card Exporter Strip */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
-            <h2 className="font-display text-base font-semibold text-[#1E293B]">
-              Automated Student Report Cards (PDF & WhatsApp Share)
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-base font-semibold text-[#1E293B]">
+                  Automated Student Report Cards (PDF & WhatsApp Share)
+                </h2>
+                <p className="text-xs text-[#526071] mt-0.5 tabular-nums">
+                  Showing {visibleReportCardStudents.length} of {reportCardStudents.length} matching student{reportCardStudents.length === 1 ? '' : 's'}
+                </p>
+              </div>
+              {reportCardStudents.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllReportCards((v) => !v)}
+                  className="text-xs font-semibold text-[#1B4332] hover:underline"
+                >
+                  {showAllReportCards ? 'Show First 6' : `Show All (${reportCardStudents.length})`}
+                </button>
+              )}
+            </div>
+            {visibleReportCardStudents.length === 0 ? (
+              <div className="mt-4 py-6 text-center text-xs text-[#526071] border border-dashed border-[#E5DFD3] rounded-xl">
+                No students match your current class or search filter.
+              </div>
+            ) : (
             <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {bundle.students
-                .filter((s) => selectedClassId === 'all' || s.classId === selectedClassId)
-                .slice(0, 6)
-                .map((stu) => {
+              {visibleReportCardStudents.map((stu) => {
                   const stuGrades = bundle.grades.filter(
                     (g) => g.studentId === stu.id && (selectedTerm === 'all' || g.term === selectedTerm)
                   );
@@ -921,6 +1049,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   );
                 })}
             </div>
+            )}
           </div>
 
           {/* Paginated Grades Table */}
@@ -939,7 +1068,46 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5DFD3] text-sm">
-                  {pagedGrades.map((g) => {
+                  {pagedGrades.length === 0 ? (
+                    <tr>
+                      <td colSpan={canEdit ? 7 : 6} className="py-10 px-4 text-center space-y-2.5">
+                        <div className="text-xs font-semibold text-[#1E293B]">
+                          {bundle.grades.length === 0
+                            ? 'No grade entries recorded yet'
+                            : 'No grades match your current filters'}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          {(selectedClassId !== 'all' || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedClassId('all');
+                                setSelectedTerm('all');
+                                setSelectedSubjectFilter('all');
+                                setSearchQuery('');
+                                setPage(1);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Reset Filters</span>
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={openCreateGradeModal}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Record Score</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                  pagedGrades.map((g) => {
                     const st = bundle.students.find((s) => s.id === g.studentId);
                     return (
                       <tr key={g.id} className="hover:bg-[#FAF8F4]/70">
@@ -986,7 +1154,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                         )}
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1031,7 +1200,12 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             size="2xl"
           >
             <form onSubmit={handleBatchTestSubmit} className="space-y-5">
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-[#526071] font-mono tabular-nums">
+                  {batchTestSummary.scoredCount}/{batchTestSummary.totalCount} scored · Mean{' '}
+                  <strong className="text-[#1E293B]">{batchTestSummary.meanPct}%</strong> · Pass rate{' '}
+                  <strong className="text-[#1B4332]">{batchTestSummary.passRate}%</strong>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -1303,7 +1477,43 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5DFD3] text-sm">
-                {sectionTestingRows.map((row) => (
+                {sectionTestingRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 px-4 text-center space-y-2.5">
+                      <div className="text-xs font-semibold text-[#1E293B]">
+                        No student testing records match your current filter
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {(selectedClassId !== 'all' || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedClassId('all');
+                              setSelectedTerm('all');
+                              setSelectedSubjectFilter('all');
+                              setSearchQuery('');
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Reset Filters</span>
+                          </button>
+                        )}
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={openCreateClassTestModal}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                          >
+                            <ClipboardCheck className="w-3.5 h-3.5" />
+                            <span>New Class Test</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                sectionTestingRows.map((row) => (
                   <tr key={row.admissionNo} className="hover:bg-[#FAF8F4]/70">
                     <td className="py-3 px-4 font-mono text-xs text-[#526071] tabular-nums">
                       {row.admissionNo}
@@ -1333,7 +1543,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     </td>
                     <td className="py-3 px-4 text-xs text-[#526071]">{row.status}</td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
           </div>
@@ -1469,16 +1680,58 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </form>
           </FormModal>
 
+          {filteredHomework.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-3">
+              <FileText className="w-7 h-7 text-[#526071] mx-auto" />
+              <div className="text-sm font-semibold text-[#1E293B]">
+                {bundle.homework.length === 0
+                  ? 'No homework assignments posted yet'
+                  : 'No homework assignments match your current filters'}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {(selectedClassId !== 'all' || selectedSubjectFilter !== 'all' || searchQuery || hwStatusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedClassId('all');
+                      setSelectedSubjectFilter('all');
+                      setSearchQuery('');
+                      setHwStatusFilter('all');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset Filters</span>
+                  </button>
+                )}
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={openCreateHwModal}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Assign Homework</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {bundle.homework
-              .filter((h) => selectedClassId === 'all' || h.classId === selectedClassId)
-              .map((hw) => {
+            {filteredHomework.map((hw) => {
                 const cls = bundle.classes.find((c) => c.id === hw.classId);
                 const stuId = focusedStudentId || bundle.students[0]?.id || '';
                 const myStatus = hw.submissions[stuId]?.status || 'pending';
+                const classStudentsCount = bundle.students.filter(
+                  (s) => s.classId === hw.classId
+                ).length;
                 const submittedCount = Object.values(hw.submissions).filter(
                   (s) => s.status !== 'pending'
                 ).length;
+                const completionPct =
+                  classStudentsCount > 0
+                    ? Math.min(100, Math.round((submittedCount / classStudentsCount) * 100))
+                    : 0;
 
                 return (
                   <div
@@ -1494,11 +1747,27 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       <p className="mt-1.5 text-xs text-[#526071] leading-relaxed">
                         {hw.description}
                       </p>
+                      {classStudentsCount > 0 && (
+                        <div className="mt-3 space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-[#526071] tabular-nums">
+                            <span>Submission Progress</span>
+                            <span className="font-mono font-medium text-[#1E293B]">
+                              {submittedCount}/{classStudentsCount} ({completionPct}%)
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-[#F3EFE6] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#1B4332] transition-all duration-300"
+                              style={{ width: `${completionPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="text-[#526071]">
-                        By {hw.teacherName} · {submittedCount} submitted
+                        By {hw.teacherName}
                       </span>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -1581,7 +1850,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                                       {stu.fullName}
                                     </span>{' '}
                                     <span
-                                      className={`font-mono uppercase ${
+                                      className={`font-mono capitalize ${
                                         stStatus === 'reviewed'
                                           ? 'text-[#1B4332]'
                                           : stStatus === 'submitted'
@@ -1630,6 +1899,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 );
               })}
           </div>
+          )}
         </div>
       )}
     </div>

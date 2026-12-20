@@ -4,11 +4,15 @@ import {
   CalendarX2,
   CheckCheck,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Edit3,
   MessageCircle,
   Plus,
+  RotateCcw,
   Search,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -61,6 +65,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     return new Date().toISOString().slice(0, 10);
   });
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unmarked' | AttendanceStatus>('all');
   const [page, setPage] = useState(1);
   const [editingNoteTarget, setEditingNoteTarget] = useState<{
     student: StudentRecord;
@@ -80,9 +85,29 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const [leaveReason, setLeaveReason] = useState('');
   const [leaveReviewNotes, setLeaveReviewNotes] = useState<Record<string, string>>({});
 
+  const shiftSelectedDate = (daysDelta: number) => {
+    const base = new Date(`${selectedDate}T12:00:00Z`);
+    if (Number.isNaN(base.getTime())) return;
+    base.setUTCDate(base.getUTCDate() + daysDelta);
+    setSelectedDate(base.toISOString().slice(0, 10));
+    setPage(1);
+  };
+
+  const scopedBaseStudents = useMemo(() => {
+    if (canEdit) return bundle.students;
+    if (user?.studentId) {
+      return bundle.students.filter((s) => s.id === user.studentId);
+    }
+    if (user?.linkedStudentIds && user.linkedStudentIds.length > 0) {
+      const allowed = new Set(user.linkedStudentIds);
+      return bundle.students.filter((s) => allowed.has(s.id));
+    }
+    return bundle.students;
+  }, [canEdit, bundle.students, user?.studentId, user?.linkedStudentIds]);
+
   const filteredStudents = useMemo(() => {
-    return bundle.students.filter((s) => {
-      if (selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
+    return scopedBaseStudents.filter((s) => {
+      if (canEdit && selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
       if (
         search.trim() &&
         !s.fullName.toLowerCase().includes(search.toLowerCase()) &&
@@ -90,9 +115,19 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       ) {
         return false;
       }
+      if (statusFilter !== 'all') {
+        const rec = bundle.attendance.find(
+          (a) => a.studentId === s.id && a.date === selectedDate
+        );
+        if (statusFilter === 'unmarked') {
+          if (rec) return false;
+        } else if (rec?.status !== statusFilter) {
+          return false;
+        }
+      }
       return true;
     });
-  }, [bundle.students, selectedClassId, search]);
+  }, [scopedBaseStudents, canEdit, selectedClassId, search, statusFilter, bundle.attendance, selectedDate]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));
   const pagedStudents = filteredStudents.slice((page - 1) * pageSize, page * pageSize);
@@ -319,22 +354,37 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           )}
 
           {/* Filter Bar */}
-          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Search student name or admission ID..."
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
-              />
-            </div>
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-col lg:flex-row flex-wrap items-stretch lg:items-center gap-3">
+            {(canEdit || scopedBaseStudents.length > 1) && (
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Search student name or admission ID..."
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-9 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setPage(1);
+                    }}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
 
-            {bundle.classes.length > 1 && (
+            {canEdit && bundle.classes.length > 1 && (
               <select
                 value={selectedClassId}
                 onChange={(e) => {
@@ -352,12 +402,63 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
               </select>
             )}
 
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
-            />
+            {canEdit && (
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value as 'all' | 'unmarked' | AttendanceStatus);
+                  setPage(1);
+                }}
+                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+              >
+                <option value="all">All Statuses</option>
+                <option value="unmarked">Unmarked Only</option>
+                <option value="present">Present</option>
+                <option value="late">Late</option>
+                <option value="absent">Absent</option>
+                <option value="excused">Excused</option>
+              </select>
+            )}
+
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => shiftSelectedDate(-1)}
+                aria-label="Previous day"
+                title="Previous day"
+                className="inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-2.5 text-[#1E293B] min-h-[42px]"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => {
+                  setSelectedDate(e.target.value);
+                  setPage(1);
+                }}
+                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+              />
+              <button
+                type="button"
+                onClick={() => shiftSelectedDate(1)}
+                aria-label="Next day"
+                title="Next day"
+                className="inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-2.5 text-[#1E293B] min-h-[42px]"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDate(new Date().toISOString().slice(0, 10));
+                  setPage(1);
+                }}
+                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1B4332] min-h-[42px]"
+              >
+                Today
+              </button>
+            </div>
           </div>
 
           {/* Roll Call Completion Strip */}
@@ -365,7 +466,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
             <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#1E293B]">
-                  Roll Call Completion ({selectedDate})
+                  {canEdit ? `Roll Call Completion (${selectedDate})` : `Daily Attendance (${selectedDate})`}
                 </span>
                 <span className="font-mono text-[#526071] tabular-nums">
                   {dailyStats.marked}/{dailyStats.total} marked · {dailyStats.present} Present ·{' '}
@@ -384,8 +485,32 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           {/* Main Attendance Roster */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             {pagedStudents.length === 0 ? (
-              <div className="p-8 text-center text-sm text-[#526071]">
-                No students match your current filter.
+              <div className="p-8 text-center space-y-3">
+                <div className="text-sm font-semibold text-[#1E293B]">
+                  {scopedBaseStudents.length === 0
+                    ? 'No students enrolled yet'
+                    : 'No students match your current filter'}
+                </div>
+                <p className="text-xs text-[#526071]">
+                  {scopedBaseStudents.length === 0
+                    ? 'Students enrolled in Manage Campus will appear here for daily roll call.'
+                    : 'Try clearing your search, class filter, or status filter.'}
+                </p>
+                {(search || selectedClassId !== 'all' || statusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setSelectedClassId('all');
+                      setStatusFilter('all');
+                      setPage(1);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset Filters</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-[#E5DFD3]">
@@ -493,7 +618,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                           </div>
                         ) : (
                           <span
-                            className={`text-xs font-semibold uppercase tracking-wide ${
+                            className={`text-xs font-semibold capitalize ${
                               currentStatus === 'present'
                                 ? 'text-[#16A34A]'
                                 : currentStatus === 'absent'
@@ -689,7 +814,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             {studentLeaves.length === 0 ? (
-              <div className="p-8 text-center space-y-2">
+              <div className="p-8 text-center space-y-3">
                 <CalendarX2 className="w-7 h-7 text-[#526071] mx-auto" />
                 <div className="text-sm font-semibold text-[#1E293B]">
                   No student leave applications submitted yet
@@ -697,6 +822,16 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 <p className="text-xs text-[#526071]">
                   Parents, students, and teachers can submit planned leave notices for office approval.
                 </p>
+                {onSubmitLeave && (
+                  <button
+                    type="button"
+                    onClick={() => setShowLeaveForm(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Request Leave</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-[#E5DFD3]">
@@ -716,7 +851,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                             {lv.startDate} → {lv.endDate} · {lv.category}
                           </span>
                           <span
-                            className={`text-xs font-semibold uppercase ${
+                            className={`text-xs font-semibold capitalize ${
                               lv.status === 'approved'
                                 ? 'text-[#16A34A]'
                                 : lv.status === 'rejected'

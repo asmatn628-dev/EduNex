@@ -22,17 +22,6 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { Institute, SessionUser, UserRole } from '../types/school';
 import { PWAInstallButton } from './PWAInstallButton';
 
-interface PublicInstituteSummary {
-  id: string;
-  name: string;
-  instituteType?: string;
-  code: string;
-  tagline: string;
-  academicYear: string;
-  logoUrl?: string;
-  studentCount: number;
-}
-
 interface GoogleVerifiedProfile {
   idToken: string;
   email: string;
@@ -226,8 +215,6 @@ const GoogleMark: React.FC = () => (
 
 export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const isOnline = useOnlineStatus();
-  const [institutes, setInstitutes] = useState<PublicInstituteSummary[]>([]);
-  const [institutesLoaded, setInstitutesLoaded] = useState(false);
   const [mode, setMode] = useState<'login' | 'create'>('login');
   const [loginRole, setLoginRole] = useState<UserRole>('admin');
   const [loading, setLoading] = useState(false);
@@ -236,7 +223,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [googleProfile, setGoogleProfile] = useState<GoogleVerifiedProfile | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PendingInstituteSelection | null>(null);
   const [selectingInstituteId, setSelectingInstituteId] = useState<string | null>(null);
-  const userInteractedRef = useRef(false);
+  const [showMobileFormula, setShowMobileFormula] = useState(false);
 
   // Login form state
   const [identifier, setIdentifier] = useState('');
@@ -256,38 +243,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
 
-  useEffect(() => {
-    fetch('/api/auth/institutes')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        const list: PublicInstituteSummary[] = Array.isArray(data?.institutes) ? data.institutes : [];
-        setInstitutes(list);
-        if (list.length === 0 && !userInteractedRef.current) {
-          setMode('create');
-        }
-      })
-      .catch(() => {
-        setInstitutes([]);
-      })
-      .finally(() => {
-        setInstitutesLoaded(true);
-      });
-  }, []);
-
   const activeGuide = ROLE_GUIDES[loginRole];
   const ActiveRoleIcon = activeGuide.icon;
 
   const switchMode = (nextMode: 'login' | 'create') => {
-    userInteractedRef.current = true;
     setMode(nextMode);
     setPendingSelection(null);
     setError(null);
   };
 
   const selectRole = (role: UserRole) => {
-    userInteractedRef.current = true;
     setLoginRole(role);
     setPendingSelection(null);
+    setShowMobileFormula(false);
     setError(null);
   };
 
@@ -401,7 +369,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       if (!newAdminName.trim() && verifiedName) {
         setNewAdminName(verifiedName);
       }
-      userInteractedRef.current = true;
       setMode('create');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
@@ -789,16 +756,33 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                   </div>
                 </div>
 
-                {institutesLoaded && institutes.length === 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4 text-xs text-amber-900">
-                    <span>No schools or academies are registered yet.</span>
+                {activeGuide.formula && (
+                  <div className="lg:hidden rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => switchMode('create')}
-                      className="font-semibold text-[#1B4332] underline whitespace-nowrap"
+                      onClick={() => setShowMobileFormula((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 font-semibold text-[#1B4332]"
                     >
-                      Register first campus as Admin
+                      <span>First-time temporary password format</span>
+                      <span className="font-mono text-[11px] text-[#526071]">
+                        {showMobileFormula ? 'Hide' : activeGuide.formula.result}
+                      </span>
                     </button>
+                    {showMobileFormula && (
+                      <div className="mt-2.5 pt-2.5 border-t border-[#E5DFD3] space-y-2 text-[#526071]">
+                        <div className="font-mono text-[#1E293B] font-semibold">
+                          {activeGuide.formula.pattern}
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1">
+                          {activeGuide.formula.parts.map((item) => (
+                            <span key={item.part}>
+                              {item.part}:{' '}
+                              <strong className="font-mono text-[#1E293B]">{item.sample}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 

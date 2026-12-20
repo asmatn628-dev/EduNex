@@ -42,27 +42,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onSelectModule,
 }) => {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
       setQuery('');
+      setActiveIndex(0);
       const timer = setTimeout(() => inputRef.current?.focus(), 20);
       return () => clearTimeout(timer);
     }
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
 
   const results = useMemo<SearchResult[]>(() => {
     const q = query.trim().toLowerCase();
@@ -146,6 +137,43 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return list.slice(0, 12);
   }, [query, modules, bundle, effectiveRole]);
 
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIndex((prev) => (results.length > 0 ? (prev + 1) % results.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIndex((prev) =>
+          results.length > 0 ? (prev - 1 + results.length) % results.length : 0
+        );
+      } else if (e.key === 'Enter' && results.length > 0) {
+        const selected = results[activeIndex] || results[0];
+        if (selected) {
+          e.preventDefault();
+          onSelectModule(selected.targetTab);
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose, results, activeIndex, onSelectModule]);
+
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>(`[data-idx="${activeIndex}"]`);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
@@ -154,6 +182,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick search"
         className="w-full max-w-xl max-h-[85dvh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-xl overflow-hidden animate-scale-in"
         onClick={(e) => e.stopPropagation()}
       >
@@ -167,6 +198,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             placeholder="Quick search modules, students, subjects, faculty, or classes..."
             className="flex-1 bg-transparent text-sm text-[#1E293B] focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="text-[11px] font-semibold text-[#526071] hover:text-[#1E293B] px-1.5 py-0.5 rounded"
+            >
+              Clear
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -177,51 +217,64 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto divide-y divide-[#E5DFD3]">
+        <div ref={listRef} role="listbox" className="max-h-80 overflow-y-auto divide-y divide-[#E5DFD3]">
           {results.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#526071]">
               No matching records found for &ldquo;{query}&rdquo;.
             </div>
           ) : (
-            results.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  onSelectModule(item.targetTab);
-                  onClose();
-                }}
-                className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAF8F4] transition-colors"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  {item.category === 'Student' ? (
-                    <GraduationCap className="w-4 h-4 text-[#1B4332] shrink-0" />
-                  ) : item.category === 'Teacher' ? (
-                    <Users className="w-4 h-4 text-[#1B4332] shrink-0" />
-                  ) : item.category === 'Subject' ? (
-                    <BookMarked className="w-4 h-4 text-[#1B4332] shrink-0" />
-                  ) : (
-                    <Building2 className="w-4 h-4 text-[#1B4332] shrink-0" />
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#1E293B] truncate">
-                      {item.title}
+            results.map((item, idx) => {
+              const isSelected = idx === activeIndex;
+              return (
+                <button
+                  key={item.id}
+                  data-idx={idx}
+                  role="option"
+                  aria-selected={isSelected}
+                  type="button"
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => {
+                    onSelectModule(item.targetTab);
+                    onClose();
+                  }}
+                  className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors ${
+                    isSelected ? 'bg-[#F3EFE6]' : 'hover:bg-[#FAF8F4]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {item.category === 'Student' ? (
+                      <GraduationCap className="w-4 h-4 text-[#1B4332] shrink-0" />
+                    ) : item.category === 'Teacher' ? (
+                      <Users className="w-4 h-4 text-[#1B4332] shrink-0" />
+                    ) : item.category === 'Subject' ? (
+                      <BookMarked className="w-4 h-4 text-[#1B4332] shrink-0" />
+                    ) : (
+                      <Building2 className="w-4 h-4 text-[#1B4332] shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#1E293B] truncate">
+                        {item.title}
+                      </div>
+                      <div className="text-xs text-[#526071] truncate">{item.subtitle}</div>
                     </div>
-                    <div className="text-xs text-[#526071] truncate">{item.subtitle}</div>
                   </div>
-                </div>
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#526071] shrink-0">
-                  <span>{item.category}</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#1B4332]" />
-                </span>
-              </button>
-            ))
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#526071] shrink-0">
+                    <span>{item.category}</span>
+                    <ArrowRight
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        isSelected ? 'text-[#1B4332] translate-x-0.5' : 'text-[#526071]'
+                      }`}
+                    />
+                  </span>
+                </button>
+              );
+            })
           )}
         </div>
 
-        <div className="px-4 py-2.5 bg-[#FAF8F4] border-t border-[#E5DFD3] flex items-center justify-between text-[11px] text-[#526071] shrink-0">
-          <span>EduNex · One Platform. Every Institution.</span>
-          <span className="font-mono">ESC to close</span>
+        <div className="px-4 py-2.5 bg-[#FAF8F4] border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526071] shrink-0">
+          <span>EduNex · {results.length} quick result{results.length === 1 ? '' : 's'}</span>
+          <span className="font-mono">↑↓ Navigate · ↵ Open · ESC Close</span>
         </div>
       </div>
     </div>,
