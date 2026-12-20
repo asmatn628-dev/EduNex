@@ -148,26 +148,39 @@ export default function App() {
             },
             body: JSON.stringify({ mutations: queue }),
           });
-          if (res.ok) {
-            const data = await res.json();
-            const acked = new Set<string>(data.ackedIds || []);
-            const remaining = queue.filter((m) => !acked.has(m.mutationId));
-            savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
-            setPendingQueue(remaining);
-            if (data.bundle) {
-              saveCachedBundle(currentUser.instituteId, currentUser.id, data.bundle);
-              setBundle(data.bundle);
-            }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(
+              (data as { error?: string }).error ||
+                (res.status === 401
+                  ? 'Your session expired or is no longer valid. Please sign in again.'
+                  : `Sync failed (${res.status})`)
+            );
+          }
+          const acked = new Set<string>(data.ackedIds || []);
+          const remaining = queue.filter((m) => !acked.has(m.mutationId));
+          savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
+          setPendingQueue(remaining);
+          if (data.bundle) {
+            saveCachedBundle(currentUser.instituteId, currentUser.id, data.bundle);
+            setBundle(data.bundle);
           }
         } else {
           const res = await fetch('/api/institute/bundle', {
             headers: { Authorization: `Bearer ${authToken}` },
           });
-          if (res.ok) {
-            const fresh = (await res.json()) as InstituteBundle;
-            saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
-            setBundle(fresh);
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(
+              (data as { error?: string }).error ||
+                (res.status === 401
+                  ? 'Your session expired or is no longer valid. Please sign in again.'
+                  : `Unable to load workspace (${res.status})`)
+            );
           }
+          const fresh = data as InstituteBundle;
+          saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
+          setBundle(fresh);
         }
       } catch (err) {
         setSyncError(

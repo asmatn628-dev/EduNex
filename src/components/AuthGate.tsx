@@ -248,7 +248,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [customInstType, setCustomInstType] = useState('');
   const [newInstName, setNewInstName] = useState('');
   const [newInstCode, setNewInstCode] = useState('');
-  const [academicYear, setAcademicYear] = useState('2026–2027');
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminTitle, setNewAdminTitle] = useState('Principal');
   const [newAdminPhone, setNewAdminPhone] = useState('');
@@ -451,7 +450,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           instituteName: newInstName.trim(),
           instituteType: resolvedType,
           instituteCode: newInstCode.trim(),
-          academicYear: academicYear.trim(),
           adminName: newAdminName.trim(),
           adminTitle: newAdminTitle.trim(),
           phone: newAdminPhone.trim(),
@@ -1029,40 +1027,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div>
-                      <label
-                        htmlFor="inst-code"
-                        className="block text-xs font-medium text-[#526071] mb-1.5"
-                      >
-                        Campus Code (Optional)
-                      </label>
-                      <input
-                        id="inst-code"
-                        type="text"
-                        value={newInstCode}
-                        onChange={(e) => setNewInstCode(e.target.value.toUpperCase())}
-                        placeholder="Auto-generated if left blank"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono uppercase focus:outline-none focus:border-[#1B4332] min-h-[42px]"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="academic-year"
-                        className="block text-xs font-medium text-[#526071] mb-1.5"
-                      >
-                        Academic Year
-                      </label>
-                      <input
-                        id="academic-year"
-                        type="text"
-                        required
-                        value={academicYear}
-                        onChange={(e) => setAcademicYear(e.target.value)}
-                        placeholder="2026–2027"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[42px]"
-                      />
-                    </div>
+                  <div>
+                    <label
+                      htmlFor="inst-code"
+                      className="block text-xs font-medium text-[#526071] mb-1.5"
+                    >
+                      Campus Code (Optional)
+                    </label>
+                    <input
+                      id="inst-code"
+                      type="text"
+                      value={newInstCode}
+                      onChange={(e) => setNewInstCode(e.target.value.toUpperCase())}
+                      placeholder="Auto-generated if left blank"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono uppercase focus:outline-none focus:border-[#1B4332] min-h-[42px]"
+                    />
                   </div>
                 </div>
 

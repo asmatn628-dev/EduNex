@@ -33,7 +33,8 @@ export const ALLOWED_R2_CATEGORIES = [
 export type R2Category = (typeof ALLOWED_R2_CATEGORIES)[number];
 
 export function getR2Config(): R2EnvironmentConfig {
-  const r2Url = (process.env.R2_URL || process.env.R2_WORKER_URL || '').trim().replace(/\/+$/, '');
+  const rawUrl = (process.env.R2_URL || process.env.R2_WORKER_URL || '').trim().replace(/\/+$/, '');
+  const r2Url = rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
   const r2SyncToken = (process.env.R2_SYNC_TOKEN || process.env.R2_WORKER_SECRET || '').trim();
   const isConfigured = Boolean(r2Url && r2SyncToken);
 

@@ -203,3 +203,41 @@ export async function fetchInstituteShard<T>(params: {
   }
   return (await res.json()) as T;
 }
+
+export async function probeR2WorkerHealth(): Promise<{
+  configured: boolean;
+  reachable: boolean;
+  status?: number;
+  error?: string;
+}> {
+  const cfg = getR2Config();
+  if (!cfg.isConfigured) {
+    return { configured: false, reachable: false };
+  }
+  try {
+    const res = await fetch(`${cfg.r2Url}/shard?name=roster`, {
+      method: 'GET',
+      headers: {
+        'X-R2-Sync-Token': cfg.r2SyncToken,
+        'X-Institute-Id': '_health_probe',
+        'X-User-Role': 'system',
+      },
+    });
+    if (res.status === 200 || res.status === 404) {
+      return { configured: true, reachable: true, status: res.status };
+    }
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    return {
+      configured: true,
+      reachable: false,
+      status: res.status,
+      error: err.error || `R2 Worker returned HTTP ${res.status}`,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      reachable: false,
+      error: err instanceof Error ? err.message : 'Unable to reach R2 Worker',
+    };
+  }
+}

@@ -205,7 +205,9 @@ export function createApiApp() {
     res.json({
       ok: true,
       r2Configured: status.r2Configured,
-      r2Mode: status.r2Configured ? 'r2-worker' : 'local-fallback',
+      r2Reachable: status.r2Reachable,
+      ...(status.r2Error ? { r2Error: status.r2Error } : {}),
+      r2Mode: status.r2Reachable ? 'r2-worker' : status.r2Configured ? 'r2-error' : 'local-fallback',
       persistenceMode: status.persistenceMode,
       firestoreReachable: status.firestoreReachable,
       iamGrantPending: status.iamGrantPending,
@@ -367,8 +369,8 @@ export function createApiApp() {
       passwordHash: hashPassword(password),
       role: 'admin',
       linkedStudentIds: [],
-      avatarUrl: verifiedGoogle?.photoUrl || undefined,
-      firebaseUid: verifiedGoogle?.uid || undefined,
+      ...(verifiedGoogle?.photoUrl ? { avatarUrl: verifiedGoogle.photoUrl } : {}),
+      ...(verifiedGoogle?.uid ? { firebaseUid: verifiedGoogle.uid } : {}),
       mustChangePassword: false,
       createdAt: nowIso,
     };

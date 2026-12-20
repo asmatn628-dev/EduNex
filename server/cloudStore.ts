@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { cert, getApp, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { fetchInstituteShard, putInstituteShard } from '../R2/r2Client.ts';
+import { fetchInstituteShard, probeR2WorkerHealth, putInstituteShard } from '../R2/r2Client.ts';
 import { getR2Config, type R2ShardName } from '../R2/r2Config.ts';
 import type {
   Announcement,
@@ -98,6 +98,8 @@ export interface CloudPersistenceStatus {
   firestoreReachable: boolean;
   iamGrantPending: boolean;
   r2Configured: boolean;
+  r2Reachable: boolean;
+  r2Error?: string;
   persistenceMode: 'firestore-r2' | 'firestore-shards' | 'local-fallback';
 }
 
@@ -141,12 +143,36 @@ function getAdminFirestore(): Firestore | null {
     return null;
   }
   try {
-    const app = getApps().length ? getApp() : initializeApp({ projectId: cfg.projectId });
+    let app;
+    if (getApps().length) {
+      app = getApp();
+    } else {
+      const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+      if (rawSa.startsWith('{')) {
+        try {
+          const parsedSa = JSON.parse(rawSa) as ServiceAccount;
+          app = initializeApp({
+            credential: cert(parsedSa),
+            projectId: cfg.projectId,
+          });
+        } catch {
+          app = initializeApp({ projectId: cfg.projectId });
+        }
+      } else {
+        app = initializeApp({ projectId: cfg.projectId });
+      }
+    }
     const dbId = cfg.firestoreDatabaseId?.trim();
-    adminDbInstance =
+    const db =
       dbId && dbId !== '(default)' && !dbId.includes('remixed-')
         ? getFirestore(app, dbId)
         : getFirestore(app);
+    try {
+      db.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // settings() can only be called once on a Firestore instance
+    }
+    adminDbInstance = db;
     return adminDbInstance;
   } catch {
     adminDbInstance = null;
@@ -221,8 +247,15 @@ async function writeShard(
   data: unknown
 ): Promise<'r2-worker' | 'firestore-shards'> {
   if (getR2Config().isConfigured) {
-    const res = await putInstituteShard({ instituteId, shardName, data });
-    if (res.storedInR2) return 'r2-worker';
+    try {
+      const res = await putInstituteShard({ instituteId, shardName, data });
+      if (res.storedInR2) return 'r2-worker';
+    } catch (err) {
+      console.warn(
+        `[cloudStore] R2 write failed for ${instituteId}/${shardName}, falling back to Firestore shard:`,
+        err instanceof Error ? err.message : err
+      );
+    }
   }
   await db
     .collection('institutes')
@@ -242,8 +275,15 @@ async function readShard<T>(
   shardName: R2ShardName
 ): Promise<T | null> {
   if (getR2Config().isConfigured) {
-    const fromR2 = await fetchInstituteShard<T>({ instituteId, shardName });
-    if (fromR2) return fromR2;
+    try {
+      const fromR2 = await fetchInstituteShard<T>({ instituteId, shardName });
+      if (fromR2) return fromR2;
+    } catch (err) {
+      console.warn(
+        `[cloudStore] R2 read failed for ${instituteId}/${shardName}, trying Firestore shard:`,
+        err instanceof Error ? err.message : err
+      );
+    }
   }
   const snap = await db
     .collection('institutes')
@@ -341,6 +381,9 @@ export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
   const cfg = readAppletConfig();
   const r2Configured = getR2Config().isConfigured;
   const db = getAdminFirestore();
+  const r2Probe = r2Configured
+    ? await probeR2WorkerHealth()
+    : { configured: false, reachable: false };
 
   if (!cfg || !db) {
     return {
@@ -348,6 +391,8 @@ export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
       firestoreReachable: false,
       iamGrantPending: false,
       r2Configured,
+      r2Reachable: r2Probe.reachable,
+      ...(r2Probe.error ? { r2Error: r2Probe.error } : {}),
       persistenceMode: 'local-fallback',
     };
   }
@@ -360,7 +405,9 @@ export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
       firestoreReachable: true,
       iamGrantPending: false,
       r2Configured,
-      persistenceMode: r2Configured ? 'firestore-r2' : 'firestore-shards',
+      r2Reachable: r2Probe.reachable,
+      ...(r2Probe.error ? { r2Error: r2Probe.error } : {}),
+      persistenceMode: r2Probe.reachable ? 'firestore-r2' : 'firestore-shards',
     };
   } catch (err) {
     markCloudError(err);
@@ -369,6 +416,8 @@ export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
       firestoreReachable: false,
       iamGrantPending: isFirestoreAccessError(err),
       r2Configured,
+      r2Reachable: r2Probe.reachable,
+      ...(r2Probe.error ? { r2Error: r2Probe.error } : {}),
       persistenceMode: 'local-fallback',
     };
   }
@@ -428,15 +477,17 @@ export async function lookupAuthAccountsByIdentifier(rawIdentifier: string): Pro
     try {
       const doc = await db.collection('authIndex').doc(key).get();
       markCloudOk();
-      if (!doc.exists) return [];
-      const accounts = (doc.data()?.accounts || []) as StoredUser[];
-      const normEmail = rawIdentifier.trim().toLowerCase();
-      return accounts.filter((u) => {
-        if (rawIdentifier.includes('@')) {
-          return Boolean(u.email && u.email.toLowerCase() === normEmail);
-        }
-        return Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
-      });
+      if (doc.exists) {
+        const accounts = (doc.data()?.accounts || []) as StoredUser[];
+        const normEmail = rawIdentifier.trim().toLowerCase();
+        const matches = accounts.filter((u) => {
+          if (rawIdentifier.includes('@')) {
+            return Boolean(u.email && u.email.toLowerCase() === normEmail);
+          }
+          return Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
+        });
+        if (matches.length > 0) return matches;
+      }
     } catch (err) {
       markCloudError(err);
     }
@@ -477,7 +528,9 @@ export async function lookupAdminAccountsByGoogle(
           byKey.set(`${u.instituteId}:${u.id}`, u);
         }
       }
-      return Array.from(byKey.values());
+      if (byKey.size > 0) {
+        return Array.from(byKey.values());
+      }
     } catch (err) {
       markCloudError(err);
     }
@@ -503,8 +556,9 @@ export async function getInstituteMetaOnly(instituteId: string): Promise<Institu
     try {
       const snap = await db.collection('institutes').doc(instituteId).get();
       markCloudOk();
-      if (!snap.exists) return null;
-      return (snap.data() as InstituteMetaDoc).institute;
+      if (snap.exists) {
+        return (snap.data() as InstituteMetaDoc).institute;
+      }
     } catch (err) {
       markCloudError(err);
     }
@@ -521,56 +575,57 @@ export async function loadInstituteSnapshot(
     try {
       const metaSnap = await db.collection('institutes').doc(instituteId).get();
       markCloudOk();
-      if (!metaSnap.exists) return null;
-      const meta = metaSnap.data() as InstituteMetaDoc;
-      const cached = instituteCache.get(instituteId);
+      if (metaSnap.exists) {
+        const meta = metaSnap.data() as InstituteMetaDoc;
+        const cached = instituteCache.get(instituteId);
 
-      if (
-        cached &&
-        cached.versions.roster === meta.versions.roster &&
-        cached.versions.attendance === meta.versions.attendance &&
-        cached.versions.grades === meta.versions.grades &&
-        cached.versions.finance === meta.versions.finance &&
-        cached.versions.notices === meta.versions.notices &&
-        cached.versions.accounts === meta.versions.accounts
-      ) {
-        cached.lastCheckedAt = Date.now();
-        return { bucket: cached.bucket, users: cached.users };
+        if (
+          cached &&
+          cached.versions.roster === meta.versions.roster &&
+          cached.versions.attendance === meta.versions.attendance &&
+          cached.versions.grades === meta.versions.grades &&
+          cached.versions.finance === meta.versions.finance &&
+          cached.versions.notices === meta.versions.notices &&
+          cached.versions.accounts === meta.versions.accounts
+        ) {
+          cached.lastCheckedAt = Date.now();
+          return { bucket: cached.bucket, users: cached.users };
+        }
+
+        const [roster, attendance, grades, finance, notices, accounts] = await Promise.all([
+          readShard<RosterShard>(db, instituteId, 'roster'),
+          readShard<AttendanceShard>(db, instituteId, 'attendance'),
+          readShard<GradesShard>(db, instituteId, 'grades'),
+          readShard<FinanceShard>(db, instituteId, 'finance'),
+          readShard<NoticesShard>(db, instituteId, 'notices'),
+          readShard<AccountsShard>(db, instituteId, 'accounts'),
+        ]);
+
+        const bucket: InstituteDataBucket = {
+          institute: roster?.institute || meta.institute,
+          classes: roster?.classes || [],
+          teachers: roster?.teachers || [],
+          students: roster?.students || [],
+          attendance: attendance?.attendance || [],
+          teacherAttendance: attendance?.teacherAttendance || [],
+          grades: grades?.grades || [],
+          homework: grades?.homework || [],
+          fees: finance?.fees || [],
+          payroll: finance?.payroll || [],
+          calendarEvents: notices?.calendarEvents || [],
+          announcements: notices?.announcements || [],
+          processedMutationIds: meta.processedMutationIds || [],
+        };
+        const users = accounts?.users || [];
+
+        instituteCache.set(instituteId, {
+          versions: { ...meta.versions },
+          bucket,
+          users,
+          lastCheckedAt: Date.now(),
+        });
+        return { bucket, users };
       }
-
-      const [roster, attendance, grades, finance, notices, accounts] = await Promise.all([
-        readShard<RosterShard>(db, instituteId, 'roster'),
-        readShard<AttendanceShard>(db, instituteId, 'attendance'),
-        readShard<GradesShard>(db, instituteId, 'grades'),
-        readShard<FinanceShard>(db, instituteId, 'finance'),
-        readShard<NoticesShard>(db, instituteId, 'notices'),
-        readShard<AccountsShard>(db, instituteId, 'accounts'),
-      ]);
-
-      const bucket: InstituteDataBucket = {
-        institute: roster?.institute || meta.institute,
-        classes: roster?.classes || [],
-        teachers: roster?.teachers || [],
-        students: roster?.students || [],
-        attendance: attendance?.attendance || [],
-        teacherAttendance: attendance?.teacherAttendance || [],
-        grades: grades?.grades || [],
-        homework: grades?.homework || [],
-        fees: finance?.fees || [],
-        payroll: finance?.payroll || [],
-        calendarEvents: notices?.calendarEvents || [],
-        announcements: notices?.announcements || [],
-        processedMutationIds: meta.processedMutationIds || [],
-      };
-      const users = accounts?.users || [];
-
-      instituteCache.set(instituteId, {
-        versions: { ...meta.versions },
-        bucket,
-        users,
-        lastCheckedAt: Date.now(),
-      });
-      return { bucket, users };
     } catch (err) {
       markCloudError(err);
     }
@@ -686,6 +741,10 @@ export async function createInstituteSnapshot(params: {
       markCloudOk();
       return;
     } catch (err) {
+      console.error(
+        '[cloudStore] createInstituteSnapshot failed, falling back to local store:',
+        err instanceof Error ? err.message : err
+      );
       markCloudError(err);
     }
   }
@@ -718,9 +777,9 @@ export async function saveInstituteSnapshot(params: {
       };
 
       const shardsToWrite = new Set<R2ShardName>(
-        params.changedShards && params.changedShards.length > 0
-          ? params.changedShards
-          : ['roster', 'attendance', 'grades', 'finance', 'notices', 'accounts']
+        !existingMeta || !params.changedShards || params.changedShards.length === 0
+          ? ['roster', 'attendance', 'grades', 'finance', 'notices', 'accounts']
+          : params.changedShards
       );
       if (JSON.stringify(prevUsers) !== JSON.stringify(nextUsers)) {
         shardsToWrite.add('accounts');
