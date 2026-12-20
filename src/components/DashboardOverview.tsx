@@ -94,6 +94,15 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {effectiveRole === 'admin' && (
+            <button
+              type="button"
+              onClick={() => onNavigate('manage')}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
+            >
+              <span>Manage Campus</span>
+            </button>
+          )}
           {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
             <button
               type="button"

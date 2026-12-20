@@ -1,7 +1,9 @@
 import type {
+  AdminAccountSummary,
   Announcement,
   AttendanceRecord,
   CalendarEvent,
+  ClassSection,
   FeeInvoice,
   GradeRecord,
   HomeworkAssignment,
@@ -12,32 +14,57 @@ import type {
   SessionUser,
   StudentRecord,
   TeacherAttendanceRecord,
+  TeacherProfile,
 } from '../src/types/school.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
-import type { InstituteDataBucket, StoredUser } from './seedData.ts';
+import { buildCredentialStatuses } from './accountSync.ts';
+import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 
 export function toSessionUser(u: StoredUser): SessionUser {
   return {
     id: u.id,
     instituteId: u.instituteId,
     displayName: u.displayName,
+    title: u.title,
     email: u.email,
+    phone: u.phone,
     role: u.role,
     linkedStudentIds: u.linkedStudentIds,
     teacherId: u.teacherId,
     studentId: u.studentId,
     avatarUrl: u.avatarUrl,
+    mustChangePassword: Boolean(u.mustChangePassword),
   };
 }
 
 export function buildRoleScopedBundle(
   bucket: InstituteDataBucket,
   user: StoredUser,
-  r2Configured: boolean
+  r2Configured: boolean,
+  store?: PersistedStore
 ): InstituteBundle {
   const now = new Date().toISOString();
 
   if (user.role === 'admin' || user.role === 'teacher') {
+    const admins: AdminAccountSummary[] | undefined =
+      user.role === 'admin' && store
+        ? store.users
+            .filter((u) => u.instituteId === bucket.institute.id && u.role === 'admin')
+            .map((u) => ({
+              id: u.id,
+              instituteId: u.instituteId,
+              displayName: u.displayName,
+              title: u.title || 'Administrator',
+              email: u.email,
+              phone: u.phone,
+              mustChangePassword: Boolean(u.mustChangePassword),
+              createdAt: u.createdAt,
+            }))
+        : undefined;
+
+    const credentialStatuses =
+      user.role === 'admin' && store ? buildCredentialStatuses(store, bucket) : undefined;
+
     return {
       institute: bucket.institute,
       classes: bucket.classes,
@@ -59,6 +86,8 @@ export function buildRoleScopedBundle(
       announcements: bucket.announcements.filter(
         (a) => a.targetRole === 'all' || a.targetRole === user.role
       ),
+      admins,
+      credentialStatuses,
       r2Configured,
       lastSyncedAt: now,
     };
@@ -287,6 +316,11 @@ export function applyInstituteMutation(
     case 'RECORD_FEE_PAYMENT':
     case 'UPSERT_PAYROLL':
     case 'UPSERT_STUDENT':
+    case 'DELETE_STUDENT':
+    case 'UPSERT_TEACHER':
+    case 'DELETE_TEACHER':
+    case 'UPSERT_CLASS':
+    case 'DELETE_CLASS':
     case 'UPDATE_INSTITUTE': {
       if (user.role !== 'admin') {
         throw new Error('Administrator privileges required');
@@ -359,27 +393,94 @@ export function applyInstituteMutation(
         const idx = bucket.payroll.findIndex((p) => p.id === id);
         if (idx >= 0) bucket.payroll[idx] = next;
         else bucket.payroll.unshift(next);
+      } else if (m.type === 'UPSERT_CLASS') {
+        const rec = payload as unknown as Partial<ClassSection>;
+        if (!rec.gradeLevel && !rec.name) return;
+        const id = rec.id || `cls-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const existing = bucket.classes.find((c) => c.id === id);
+        const gradeLevel = String(rec.gradeLevel || existing?.gradeLevel || 'Grade 10').trim();
+        const section = String(rec.section || existing?.section || 'A').trim();
+        const name = String(rec.name || `${gradeLevel} - Section ${section}`).trim();
+        const subjects = Array.isArray(rec.subjects)
+          ? rec.subjects.map((s) => String(s).trim()).filter(Boolean)
+          : existing?.subjects || ['Mathematics', 'English', 'Science'];
+        const next: ClassSection = {
+          id,
+          instituteId: bucket.institute.id,
+          name: name.slice(0, 80),
+          gradeLevel: gradeLevel.slice(0, 40),
+          section: section.slice(0, 20),
+          classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
+          room: String(rec.room ?? existing?.room ?? 'Room 101').slice(0, 40),
+          subjects,
+          academicYear: String(rec.academicYear || bucket.institute.academicYear),
+        };
+        const idx = bucket.classes.findIndex((c) => c.id === id);
+        if (idx >= 0) bucket.classes[idx] = next;
+        else bucket.classes.push(next);
+      } else if (m.type === 'DELETE_CLASS') {
+        const id = String(payload.id || '');
+        bucket.classes = bucket.classes.filter((c) => c.id !== id);
+      } else if (m.type === 'UPSERT_TEACHER') {
+        const rec = payload as unknown as Partial<TeacherProfile>;
+        if (!rec.fullName) return;
+        const id = rec.id || `tch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const existing = bucket.teachers.find((t) => t.id === id);
+        const baseSalary = Math.max(0, Number(rec.baseSalary ?? existing?.baseSalary ?? 4000));
+        const allowances = Math.max(0, Number(rec.allowances ?? existing?.allowances ?? 0));
+        const deductions = Math.max(0, Number(rec.deductions ?? existing?.deductions ?? 0));
+        const subjects = Array.isArray(rec.subjects)
+          ? rec.subjects.map((s) => String(s).trim()).filter(Boolean)
+          : existing?.subjects || ['General'];
+        const next: TeacherProfile = {
+          id,
+          instituteId: bucket.institute.id,
+          employeeNo: String(
+            rec.employeeNo || existing?.employeeNo || `FAC-${Date.now().toString().slice(-4)}`
+          ),
+          fullName: String(rec.fullName).trim().slice(0, 100),
+          email: String(rec.email ?? existing?.email ?? '').trim().toLowerCase(),
+          phone: String(rec.phone ?? existing?.phone ?? '').trim(),
+          department: String(rec.department ?? existing?.department ?? 'Academic Faculty').trim(),
+          subjects,
+          avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
+          baseSalary,
+          allowances,
+          deductions,
+          status: rec.status === 'on_leave' ? 'on_leave' : 'active',
+        };
+        const idx = bucket.teachers.findIndex((t) => t.id === id);
+        if (idx >= 0) bucket.teachers[idx] = next;
+        else bucket.teachers.push(next);
+      } else if (m.type === 'DELETE_TEACHER') {
+        const id = String(payload.id || '');
+        bucket.teachers = bucket.teachers.filter((t) => t.id !== id);
+        bucket.classes = bucket.classes.map((c) =>
+          c.classTeacherId === id ? { ...c, classTeacherId: '' } : c
+        );
       } else if (m.type === 'UPSERT_STUDENT') {
         const rec = payload as unknown as Partial<StudentRecord>;
         if (!rec.fullName || !rec.classId) return;
-        const id = rec.id || `stu-${Date.now()}`;
+        const id = rec.id || `stu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
         const existing = bucket.students.find((s) => s.id === id);
+        const cls = bucket.classes.find((c) => c.id === rec.classId);
         const next: StudentRecord = {
           id,
           instituteId: bucket.institute.id,
           admissionNo: String(
             rec.admissionNo || existing?.admissionNo || `ADM-${Date.now().toString().slice(-4)}`
           ),
-          fullName: String(rec.fullName).slice(0, 100),
+          fullName: String(rec.fullName).trim().slice(0, 100),
           classId: String(rec.classId),
-          section: String(rec.section || existing?.section || 'A'),
-          rollNo: String(rec.rollNo || existing?.rollNo || '09'),
-          guardianName: String(rec.guardianName || ''),
-          guardianEmail: String(rec.guardianEmail || ''),
-          guardianPhone: String(rec.guardianPhone || ''),
-          bloodGroup: String(rec.bloodGroup || 'O+'),
-          dob: String(rec.dob || '2010-01-01'),
-          address: String(rec.address || ''),
+          section: String(rec.section || cls?.section || existing?.section || 'A'),
+          rollNo: String(rec.rollNo || existing?.rollNo || '01').trim(),
+          phone: String(rec.phone ?? existing?.phone ?? '').trim(),
+          guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
+          guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),
+          guardianPhone: String(rec.guardianPhone ?? existing?.guardianPhone ?? '').trim(),
+          bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'O+'),
+          dob: String(rec.dob || existing?.dob || '2010-01-01'),
+          address: String(rec.address ?? existing?.address ?? ''),
           photoUrl: rec.photoUrl ? String(rec.photoUrl) : existing?.photoUrl,
           photoKey: rec.photoKey ? String(rec.photoKey) : existing?.photoKey,
           status: rec.status === 'inactive' ? 'inactive' : 'active',
@@ -387,9 +488,17 @@ export function applyInstituteMutation(
         const idx = bucket.students.findIndex((s) => s.id === id);
         if (idx >= 0) bucket.students[idx] = next;
         else bucket.students.push(next);
+      } else if (m.type === 'DELETE_STUDENT') {
+        const id = String(payload.id || '');
+        bucket.students = bucket.students.filter((s) => s.id !== id);
+        bucket.attendance = bucket.attendance.filter((a) => a.studentId !== id);
+        bucket.grades = bucket.grades.filter((g) => g.studentId !== id);
+        bucket.fees = bucket.fees.filter((f) => f.studentId !== id);
       } else if (m.type === 'UPDATE_INSTITUTE') {
         const rec = payload as unknown as Partial<Institute>;
         if (rec.name) bucket.institute.name = String(rec.name).slice(0, 100);
+        if (rec.instituteType !== undefined)
+          bucket.institute.instituteType = String(rec.instituteType).slice(0, 40);
         if (rec.tagline !== undefined) bucket.institute.tagline = String(rec.tagline).slice(0, 120);
         if (rec.address !== undefined) bucket.institute.address = String(rec.address).slice(0, 160);
         if (rec.phone !== undefined) bucket.institute.phone = String(rec.phone).slice(0, 40);

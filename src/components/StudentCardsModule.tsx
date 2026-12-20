@@ -31,6 +31,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   // Add student form
   const [fullName, setFullName] = useState('');
   const [classId, setClassId] = useState(bundle.classes[0]?.id || '');
+  const [rollNo, setRollNo] = useState('01');
+  const [studentPhone, setStudentPhone] = useState('');
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
@@ -74,6 +76,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       fullName: fullName.trim(),
       classId,
       section: cls?.section || 'A',
+      rollNo: rollNo.trim() || '01',
+      phone: studentPhone.trim(),
       guardianName: guardianName.trim() || 'Parent / Guardian',
       guardianPhone: guardianPhone.trim(),
       guardianEmail: guardianEmail.trim(),
@@ -81,6 +85,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       status: 'active',
     });
     setFullName('');
+    setRollNo(String(bundle.students.length + 2).padStart(2, '0'));
+    setStudentPhone('');
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
@@ -138,7 +144,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
           <h2 className="font-display text-lg font-semibold text-[#1E293B]">
             Enroll New Student
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
               <input
@@ -165,20 +171,34 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Roll No</label>
               <input
                 type="text"
-                value={bloodGroup}
-                onChange={(e) => setBloodGroup(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                required
+                value={rollNo}
+                onChange={(e) => setRollNo(e.target.value)}
+                placeholder="01"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Student Login Phone</label>
+              <input
+                type="text"
+                required
+                value={studentPhone}
+                onChange={(e) => setStudentPhone(e.target.value)}
+                placeholder="+16175550199"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
               />
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Guardian Name</label>
               <input
                 type="text"
+                required
                 value={guardianName}
                 onChange={(e) => setGuardianName(e.target.value)}
                 placeholder="Marcus Bennett"
@@ -186,12 +206,13 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Guardian WhatsApp Phone</label>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Guardian Login / WhatsApp Phone</label>
               <input
                 type="text"
+                required
                 value={guardianPhone}
                 onChange={(e) => setGuardianPhone(e.target.value)}
-                placeholder="+16175550199"
+                placeholder="+16175550188"
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
               />
             </div>
@@ -202,6 +223,15 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                 value={guardianEmail}
                 onChange={(e) => setGuardianEmail(e.target.value)}
                 placeholder="parent@example.com"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
+              <input
+                type="text"
+                value={bloodGroup}
+                onChange={(e) => setBloodGroup(e.target.value)}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               />
             </div>
@@ -314,7 +344,11 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </div>
           </div>
 
-          {activeStudent && (
+          {!activeStudent ? (
+            <div className="py-12 text-center text-xs text-[#526071]">
+              No students enrolled yet. Enroll a student to preview and export their ID card.
+            </div>
+          ) : (
             <div className="flex justify-center py-4">
               {!showBack ? (
                 <div

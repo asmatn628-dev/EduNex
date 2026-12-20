@@ -9,6 +9,7 @@ export type AnnouncementPriority = 'normal' | 'urgent';
 export interface Institute {
   id: string;
   name: string;
+  instituteType?: string; // e.g., School, Academy, College, Coaching Center
   code: string;
   tagline: string;
   address: string;
@@ -24,12 +25,32 @@ export interface SessionUser {
   id: string;
   instituteId: string;
   displayName: string;
+  title?: string;
   email: string;
+  phone?: string;
   role: UserRole;
   linkedStudentIds: string[];
   teacherId?: string;
   studentId?: string;
   avatarUrl?: string;
+  mustChangePassword?: boolean;
+}
+
+export interface AdminAccountSummary {
+  id: string;
+  instituteId: string;
+  displayName: string;
+  title?: string;
+  email: string;
+  phone?: string;
+  mustChangePassword?: boolean;
+  createdAt?: string;
+}
+
+export interface CredentialStatusSummary {
+  userId: string;
+  phone?: string;
+  mustChangePassword: boolean;
 }
 
 export interface ClassSection {
@@ -52,6 +73,7 @@ export interface StudentRecord {
   classId: string;
   section: string;
   rollNo: string;
+  phone?: string;
   guardianName: string;
   guardianEmail: string;
   guardianPhone: string;
@@ -205,6 +227,8 @@ export interface InstituteBundle {
   teacherAttendance: TeacherAttendanceRecord[];
   calendarEvents: CalendarEvent[];
   announcements: Announcement[];
+  admins?: AdminAccountSummary[];
+  credentialStatuses?: Record<string, CredentialStatusSummary>;
   r2Configured: boolean;
   lastSyncedAt: string;
 }
@@ -225,6 +249,11 @@ export interface PendingSyncMutation {
     | 'DELETE_CALENDAR_EVENT'
     | 'CREATE_ANNOUNCEMENT'
     | 'UPSERT_STUDENT'
+    | 'DELETE_STUDENT'
+    | 'UPSERT_TEACHER'
+    | 'DELETE_TEACHER'
+    | 'UPSERT_CLASS'
+    | 'DELETE_CLASS'
     | 'UPDATE_INSTITUTE';
   payload: unknown;
   queuedAt: string;

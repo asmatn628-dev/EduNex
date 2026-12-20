@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
+  Building2,
   CalendarDays,
   CheckSquare,
   CreditCard,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -20,8 +22,10 @@ import { AttendanceModule } from './components/AttendanceModule';
 import { AuthGate } from './components/AuthGate';
 import { AvatarBox } from './components/AvatarBox';
 import { CalendarAndNoticesModule } from './components/CalendarAndNoticesModule';
+import { CampusManagementModule } from './components/CampusManagementModule';
 import { DashboardOverview } from './components/DashboardOverview';
 import { FeesModule } from './components/FeesModule';
+import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
 import { GradesAndHomeworkModule } from './components/GradesAndHomeworkModule';
 import { InstituteSettingsModule } from './components/InstituteSettingsModule';
 import { PayrollModule } from './components/PayrollModule';
@@ -51,6 +55,7 @@ import type {
 
 type NavTab =
   | 'overview'
+  | 'manage'
   | 'attendance'
   | 'grades'
   | 'analytics'
@@ -72,6 +77,7 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'firebase' | 'server'>('server');
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
@@ -249,6 +255,27 @@ export default function App() {
     return <AuthGate onAuthenticated={handleAuthenticated} />;
   }
 
+  if (user.mustChangePassword || showChangePasswordModal) {
+    return (
+      <ForcePasswordChangeModal
+        user={user}
+        token={token}
+        mandatory={Boolean(user.mustChangePassword)}
+        onPasswordUpdated={(updatedUser) => {
+          setUser(updatedUser);
+          setShowChangePasswordModal(false);
+        }}
+        onCancelOrLogout={() => {
+          if (user.mustChangePassword) {
+            handleLogout();
+          } else {
+            setShowChangePasswordModal(false);
+          }
+        }}
+      />
+    );
+  }
+
   if (!bundle) {
     return (
       <div className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-6">
@@ -292,6 +319,7 @@ export default function App() {
     roles: UserRole[];
   }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, roles: ['admin', 'teacher', 'parent', 'student'] },
+    { id: 'manage', label: 'Manage Campus', icon: Building2, roles: ['admin'] },
     { id: 'attendance', label: 'Attendance', icon: CheckSquare, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'grades', label: 'Grades & HW', icon: BookOpen, roles: ['admin', 'teacher', 'parent', 'student'] },
     { id: 'analytics', label: 'Analytics', icon: BarChart3, roles: ['admin', 'teacher', 'parent', 'student'] },
@@ -382,17 +410,29 @@ export default function App() {
             />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-[#1E293B] truncate">{user.displayName}</div>
-              <div className="text-[11px] text-[#526071] truncate">{user.email}</div>
+              <div className="text-[11px] text-[#526071] truncate">
+                {user.phone || user.email}
+              </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-red-700 shrink-0"
-            title="Switch Institute / Sign Out"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowChangePasswordModal(true)}
+              className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332]"
+              title="Change Password"
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-red-700"
+              title="Switch Institute / Sign Out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -451,6 +491,24 @@ export default function App() {
               onToggleHomework={(homeworkId, studentId, status) =>
                 enqueueMutation('TOGGLE_HOMEWORK_SUBMISSION', { homeworkId, studentId, status })
               }
+            />
+          )}
+
+          {activeTab === 'manage' && effectiveRole === 'admin' && (
+            <CampusManagementModule
+              bundle={bundle}
+              currentUser={user}
+              token={token}
+              onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls)}
+              onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id })}
+              onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu)}
+              onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id })}
+              onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch)}
+              onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id })}
+              onBundleUpdated={(nextBundle) => {
+                setBundle(nextBundle);
+                saveCachedBundle(user.instituteId, user.id, nextBundle);
+              }}
             />
           )}
 

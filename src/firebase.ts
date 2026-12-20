@@ -14,7 +14,7 @@ import {
 export const FIREBASE_DATABASE_ID = 'edunex';
 
 export const firebaseConfig = {
-  apiKey: 'AIzaSyCUPmDnwXcSDDeMcYNmOC_KdSWAmp4Mpos',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCUPmDnwXcSDDeMcYNmOC_KdSWAmp4Mpos',
   authDomain: 'edunex-d4c6f.firebaseapp.com',
   projectId: 'edunex-d4c6f',
   storageBucket: 'edunex-d4c6f.firebasestorage.app',

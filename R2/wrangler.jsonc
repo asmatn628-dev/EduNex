@@ -1,12 +1,11 @@
 {
-  "name": "oakridge-campus",
+  "name": "campus-r2-storage-worker",
   "main": "worker.ts",
   "compatibility_date": "2026-04-01",
-  "compatibility_flags": ["nodejs_compat"],
-  "assets": {
-    "directory": "../dist",
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
-  }
+  "r2_buckets": [
+    {
+      "binding": "R2_BUCKET",
+      "bucket_name": "campus-storage"
+    }
+  ]
 }

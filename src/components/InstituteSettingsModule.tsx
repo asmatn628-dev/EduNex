@@ -20,6 +20,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   onForceSync,
 }) => {
   const [name, setName] = useState(bundle.institute.name);
+  const [instituteType, setInstituteType] = useState(bundle.institute.instituteType || 'School');
   const [tagline, setTagline] = useState(bundle.institute.tagline);
   const [academicYear, setAcademicYear] = useState(bundle.institute.academicYear);
   const [phone, setPhone] = useState(bundle.institute.phone);
@@ -47,6 +48,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     e.preventDefault();
     onUpdateInstitute({
       name: name.trim(),
+      instituteType: instituteType.trim() || 'School',
       tagline: tagline.trim(),
       academicYear: academicYear.trim(),
       phone: phone.trim(),
@@ -101,7 +103,19 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Institution Type
+              </label>
+              <input
+                type="text"
+                value={instituteType}
+                onChange={(e) => setInstituteType(e.target.value)}
+                placeholder="School, Academy, College..."
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              />
+            </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
                 Institute Name
@@ -197,8 +211,10 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
               <div>
                 <strong className="text-[#1E293B]">Mode:</strong>{' '}
                 {r2Status?.r2Configured
-                  ? `Connected to R2 bucket (${r2Status.bucket})`
-                  : 'Local Disk Fallback (Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME in Secrets to activate R2)'}
+                  ? r2Status.fallbackMode === 'cloudflare_r2_worker'
+                    ? 'Connected via Cloudflare Worker R2 Gateway (Rules Active)'
+                    : `Connected to R2 bucket (${r2Status.bucket})`
+                  : 'Local Disk Fallback (Set R2_WORKER_URL + R2_WORKER_SECRET or R2 S3 keys in Secrets to activate Cloudflare R2)'}
               </div>
               <div>
                 <strong className="text-[#1E293B]">Client Companion:</strong>{' '}

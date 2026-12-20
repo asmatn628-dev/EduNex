@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import {
-  buildSeedStore,
+  buildEmptyStore,
   type InstituteDataBucket,
   type PersistedStore,
   type StoredUser,
@@ -10,7 +11,9 @@ import {
 
 export type { InstituteDataBucket, PersistedStore, StoredUser };
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'campus-data')
+  : path.resolve(process.cwd(), 'data');
 const STORE_FILE = path.resolve(DATA_DIR, 'school-store.json');
 
 export function hashPassword(password: string): string {
@@ -36,21 +39,28 @@ export function loadStore(): PersistedStore {
   try {
     if (fs.existsSync(STORE_FILE)) {
       const raw = fs.readFileSync(STORE_FILE, 'utf8');
-      memoryStore = JSON.parse(raw) as PersistedStore;
-      return memoryStore;
+      const parsed = JSON.parse(raw) as PersistedStore;
+      if (parsed && parsed.schemaVersion === 3 && parsed.institutes && Array.isArray(parsed.users)) {
+        memoryStore = parsed;
+        return memoryStore;
+      }
     }
   } catch {
-    // Fall back to fresh seed if corrupted
+    // Fall back to clean empty store if corrupted or older schema
   }
-  memoryStore = buildSeedStore();
+  memoryStore = buildEmptyStore();
   saveStore(memoryStore);
   return memoryStore;
 }
 
 export function saveStore(store: PersistedStore): void {
   memoryStore = store;
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmpFile = `${STORE_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
-  fs.renameSync(tmpFile, STORE_FILE);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmpFile = `${STORE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
+    fs.renameSync(tmpFile, STORE_FILE);
+  } catch {
+    // In read-only serverless edge environments, in-memory store still persists for warm invocations
+  }
 }

@@ -507,6 +507,30 @@ export async function syncMutationToFirestore(
         await setDoc(doc(db, `${base}/students`, id), { ...rec, id, instituteId }, { merge: true });
         break;
       }
+      case 'DELETE_STUDENT': {
+        await deleteDoc(doc(db, `${base}/students`, String(p.id || '')));
+        break;
+      }
+      case 'UPSERT_TEACHER': {
+        const rec = p as unknown as Partial<TeacherProfile>;
+        const id = rec.id || `tch-${Date.now()}`;
+        await setDoc(doc(db, `${base}/teachers`, id), { ...rec, id, instituteId }, { merge: true });
+        break;
+      }
+      case 'DELETE_TEACHER': {
+        await deleteDoc(doc(db, `${base}/teachers`, String(p.id || '')));
+        break;
+      }
+      case 'UPSERT_CLASS': {
+        const rec = p as unknown as Partial<ClassSection>;
+        const id = rec.id || `cls-${Date.now()}`;
+        await setDoc(doc(db, `${base}/classes`, id), { ...rec, id, instituteId }, { merge: true });
+        break;
+      }
+      case 'DELETE_CLASS': {
+        await deleteDoc(doc(db, `${base}/classes`, String(p.id || '')));
+        break;
+      }
       case 'UPDATE_INSTITUTE': {
         await setDoc(doc(db, 'institutes', instituteId), p, { merge: true });
         break;

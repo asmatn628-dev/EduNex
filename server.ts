@@ -12,6 +12,10 @@ import {
 } from './R2/r2Client.ts';
 import { getR2Config } from './R2/r2Config.ts';
 import {
+  resetAccountToTempPassword,
+  syncInstituteAccounts,
+} from './server/accountSync.ts';
+import {
   applyInstituteMutation,
   buildRoleScopedBundle,
   toSessionUser,
@@ -28,6 +32,7 @@ import type {
   PendingSyncMutation,
   UserRole,
 } from './src/types/school.ts';
+import { phonesMatch } from './src/utils/credentials.ts';
 
 dotenv.config();
 
@@ -110,7 +115,7 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   res.status(401).json({ error: 'User session no longer valid' });
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
@@ -120,7 +125,16 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, r2Configured: getR2Config().isConfigured });
+    const cfg = getR2Config();
+    res.json({
+      ok: true,
+      r2Configured: cfg.isConfigured,
+      r2Mode: cfg.hasWorkerGateway
+        ? 'r2-worker'
+        : cfg.hasDirectS3
+        ? 'r2-s3'
+        : 'local-fallback',
+    });
   });
 
   // Public institute directory (names & join codes only, zero PII)
@@ -129,6 +143,7 @@ async function startServer() {
     const list = Object.values(store.institutes).map((b) => ({
       id: b.institute.id,
       name: b.institute.name,
+      instituteType: b.institute.instituteType || 'School',
       code: b.institute.code,
       tagline: b.institute.tagline,
       academicYear: b.institute.academicYear,
@@ -138,9 +153,20 @@ async function startServer() {
     res.json({ institutes: list });
   });
 
-  // Register a brand-new institute + admin user
+  // Register a brand-new school / academy / institute + founding Principal / Admin
   app.post('/api/auth/register-institute', (req, res) => {
-    const { instituteName, instituteCode, academicYear, adminName, email, password } = req.body || {};
+    const {
+      instituteName,
+      instituteType,
+      instituteCode,
+      academicYear,
+      adminName,
+      adminTitle,
+      email,
+      phone,
+      password,
+    } = req.body || {};
+
     if (
       typeof instituteName !== 'string' ||
       instituteName.trim().length < 2 ||
@@ -151,7 +177,9 @@ async function startServer() {
       typeof password !== 'string' ||
       password.length < 6
     ) {
-      res.status(400).json({ error: 'Provide institute name, admin name, valid email, and password (min 6 chars).' });
+      res.status(400).json({
+        error: 'Provide institute name, admin name, valid email, and password (min 6 chars).',
+      });
       return;
     }
 
@@ -171,12 +199,19 @@ async function startServer() {
     const newInstitute: Institute = {
       id: instituteId,
       name: instituteName.trim().slice(0, 80),
+      instituteType:
+        typeof instituteType === 'string' && instituteType.trim()
+          ? instituteType.trim().slice(0, 40)
+          : 'School',
       code,
       tagline: 'Academic Excellence & Community',
       address: 'Campus Main Building',
-      phone: '',
+      phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
       email: normEmail,
-      academicYear: typeof academicYear === 'string' && academicYear.trim() ? academicYear.trim() : '2026–2027',
+      academicYear:
+        typeof academicYear === 'string' && academicYear.trim()
+          ? academicYear.trim()
+          : '2026–2027',
       logoUrl: '/src/assets/images/school_crest_emblem_1797767946279.jpg',
       createdAt: new Date().toISOString(),
     };
@@ -186,10 +221,17 @@ async function startServer() {
       id: userId,
       instituteId,
       displayName: adminName.trim().slice(0, 80),
+      title:
+        typeof adminTitle === 'string' && adminTitle.trim()
+          ? adminTitle.trim().slice(0, 40)
+          : 'Principal',
       email: normEmail,
+      phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
       passwordHash: hashPassword(password),
       role: 'admin',
       linkedStudentIds: [],
+      mustChangePassword: false,
+      createdAt: new Date().toISOString(),
     };
 
     store.institutes[instituteId] = {
@@ -221,7 +263,7 @@ async function startServer() {
           id: `ann-${Date.now()}`,
           instituteId,
           title: `Welcome to ${newInstitute.name}`,
-          body: `Your institute workspace is active. Share institute code ${code} with teachers, parents, and students to onboard them.`,
+          body: `Your ${newInstitute.instituteType || 'campus'} workspace is active. Manage classes, sections, teachers, students, and staff accounts from the Manage Campus panel.`,
           priority: 'normal',
           targetRole: 'all',
           authorName: newUser.displayName,
@@ -242,123 +284,110 @@ async function startServer() {
     res.json({ token, user: toSessionUser(newUser), institute: newInstitute });
   });
 
-  // Join an existing institute as teacher, parent, or student
-  app.post('/api/auth/register-user', (req, res) => {
-    const { instituteCode, displayName, email, password, role, admissionNo } = req.body || {};
-    if (
-      typeof instituteCode !== 'string' ||
-      typeof displayName !== 'string' ||
-      typeof email !== 'string' ||
-      typeof password !== 'string' ||
-      password.length < 6 ||
-      !['teacher', 'parent', 'student'].includes(role)
-    ) {
-      res.status(400).json({ error: 'Valid institute code, name, email, role, and password (min 6 chars) are required.' });
-      return;
-    }
-
-    const store = loadStore();
-    const bucket = Object.values(store.institutes).find(
-      (b) => b.institute.code.toUpperCase() === instituteCode.trim().toUpperCase()
-    );
-    if (!bucket) {
-      res.status(404).json({ error: 'Institute code not found.' });
-      return;
-    }
-
-    const normEmail = email.trim().toLowerCase();
-    if (store.users.some((u) => u.email === normEmail && u.instituteId === bucket.institute.id)) {
-      res.status(409).json({ error: 'An account with this email already exists in this institute.' });
-      return;
-    }
-
-    let linkedStudentIds: string[] = [];
-    let studentId: string | undefined;
-    let teacherId: string | undefined;
-
-    if (role === 'student' || role === 'parent') {
-      const matched = bucket.students.find(
-        (s) =>
-          (typeof admissionNo === 'string' && s.admissionNo.toUpperCase() === admissionNo.trim().toUpperCase()) ||
-          s.guardianEmail.toLowerCase() === normEmail
-      );
-      if (matched) {
-        linkedStudentIds = [matched.id];
-        if (role === 'student') studentId = matched.id;
-      }
-    } else if (role === 'teacher') {
-      const matchedTeacher = bucket.teachers.find((t) => t.email.toLowerCase() === normEmail);
-      if (matchedTeacher) teacherId = matchedTeacher.id;
-    }
-
-    const newUser: StoredUser = {
-      id: `usr-${Date.now()}`,
-      instituteId: bucket.institute.id,
-      displayName: displayName.trim().slice(0, 80),
-      email: normEmail,
-      passwordHash: hashPassword(password),
-      role: role as UserRole,
-      linkedStudentIds,
-      studentId,
-      teacherId,
-    };
-    store.users.push(newUser);
-    saveStore(store);
-
-    const token = signToken({
-      uid: newUser.id,
-      instituteId: newUser.instituteId,
-      role: newUser.role,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+  // Self-registration for students, teachers, and parents is disabled
+  app.post('/api/auth/register-user', (_req, res) => {
+    res.status(403).json({
+      error:
+        'Self-registration is disabled. Students, teachers, and parents must be created by an Administrator or Principal and sign in with their phone number and temporary password.',
     });
-    res.json({ token, user: toSessionUser(newUser), institute: bucket.institute });
   });
 
-  // Password login
+  // Phone number OR email + password login (supports temporary password enforcement)
   app.post('/api/auth/login', (req, res) => {
-    const { instituteId, email, password } = req.body || {};
-    if (typeof instituteId !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
-      res.status(400).json({ error: 'Institute, email, and password are required.' });
+    const { instituteId, identifier, email, password } = req.body || {};
+    const rawIdentifier = String(identifier ?? email ?? '').trim();
+    if (!rawIdentifier || typeof password !== 'string' || !password) {
+      res.status(400).json({ error: 'Phone number (or admin email) and password are required.' });
       return;
     }
+
     const store = loadStore();
-    const normEmail = email.trim().toLowerCase();
-    const user = store.users.find(
-      (u) => u.instituteId === instituteId && u.email === normEmail && !u.isDemoAccount
-    );
-    if (!user || !verifyPassword(password, user.passwordHash)) {
-      res.status(401).json({ error: 'Invalid email or password for the selected institute.' });
+    const normEmail = rawIdentifier.toLowerCase();
+    const scopeByInstitute =
+      typeof instituteId === 'string' && instituteId.trim() && instituteId !== 'all';
+
+    const candidates = store.users.filter((u) => {
+      if (scopeByInstitute && u.instituteId !== instituteId) return false;
+      const emailMatches = Boolean(u.email && u.email.toLowerCase() === normEmail);
+      const phoneMatches = Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
+      return emailMatches || phoneMatches;
+    });
+
+    const matchedUser = candidates.find((u) => verifyPassword(password, u.passwordHash));
+    if (!matchedUser) {
+      res.status(401).json({
+        error: 'Invalid phone number/email or password. Check your temporary password format if signing in for the first time.',
+      });
       return;
     }
-    const bucket = store.institutes[user.instituteId];
+
+    const bucket = store.institutes[matchedUser.instituteId];
+    if (!bucket) {
+      res.status(404).json({ error: 'Institute workspace not found.' });
+      return;
+    }
+
     const token = signToken({
-      uid: user.id,
-      instituteId: user.instituteId,
-      role: user.role,
+      uid: matchedUser.id,
+      instituteId: matchedUser.instituteId,
+      role: matchedUser.role,
       exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
     });
-    res.json({ token, user: toSessionUser(user), institute: bucket?.institute });
+    res.json({
+      token,
+      user: toSessionUser(matchedUser),
+      institute: bucket.institute,
+    });
   });
 
-  // Instant portal demo login for seeded demo accounts only (no hardcoded passwords)
-  app.post('/api/auth/demo-login', (req, res) => {
-    const { instituteId, role } = req.body || {};
+  // Mandatory password update after temporary password login (or voluntary password change)
+  app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+    const sessionUser = req.authUser!;
+    if (sessionUser.passwordHash === '') {
+      res.status(400).json({ error: 'Password changes are managed by Firebase for this account.' });
+      return;
+    }
+
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.trim().length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+      return;
+    }
+
+    const trimmedNew = newPassword.trim();
     const store = loadStore();
     const user = store.users.find(
-      (u) => u.instituteId === instituteId && u.role === role && u.isDemoAccount === true
+      (u) => u.id === sessionUser.id && u.instituteId === sessionUser.instituteId
     );
     if (!user) {
-      res.status(404).json({ error: 'Demo portal profile not available for this institute/role.' });
+      res.status(404).json({ error: 'Account not found.' });
       return;
     }
-    const bucket = store.institutes[user.instituteId];
-    const token = signToken({
-      uid: user.id,
-      instituteId: user.instituteId,
-      role: user.role,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
-    });
-    res.json({ token, user: toSessionUser(user), institute: bucket?.institute });
+
+    if (!user.mustChangePassword) {
+      if (typeof currentPassword !== 'string' || !verifyPassword(currentPassword, user.passwordHash)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+    } else if (typeof currentPassword === 'string' && currentPassword.length > 0) {
+      if (!verifyPassword(currentPassword, user.passwordHash)) {
+        res.status(401).json({ error: 'Temporary password does not match.' });
+        return;
+      }
+    }
+
+    if (verifyPassword(trimmedNew, user.passwordHash)) {
+      res.status(400).json({
+        error: 'Please choose a new password that is different from your temporary password.',
+      });
+      return;
+    }
+
+    user.passwordHash = hashPassword(trimmedNew);
+    user.mustChangePassword = false;
+    saveStore(store);
+
+    res.json({ user: toSessionUser(user) });
   });
 
   // Firebase ID token -> server storage bridge token (for R2 uploads/downloads)
@@ -425,7 +454,7 @@ async function startServer() {
       res.status(404).json({ error: 'Institute workspace not found' });
       return;
     }
-    res.json(buildRoleScopedBundle(bucket, user, getR2Config().isConfigured));
+    res.json(buildRoleScopedBundle(bucket, user, getR2Config().isConfigured, store));
   });
 
   // Offline-first mutation sync batch endpoint
@@ -458,10 +487,12 @@ async function startServer() {
         }
         ackedIds.push(m.mutationId);
       }
+      // Keep Student, Parent, and Teacher login accounts synced with directory & payroll
+      syncInstituteAccounts(store, bucket, hashPassword);
       saveStore(store);
       res.json({
         ackedIds,
-        bundle: buildRoleScopedBundle(bucket, user, getR2Config().isConfigured),
+        bundle: buildRoleScopedBundle(bucket, user, getR2Config().isConfigured, store),
       });
     } catch (err) {
       res.status(403).json({
@@ -470,20 +501,191 @@ async function startServer() {
     }
   });
 
+  // Admin: Add or update an Administrator / Principal account
+  app.post('/api/admin/admins', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator privileges required.' });
+      return;
+    }
+    const { id, displayName, title, email, phone, password } = req.body || {};
+    if (typeof displayName !== 'string' || displayName.trim().length < 2) {
+      res.status(400).json({ error: 'Admin name is required.' });
+      return;
+    }
+    const normEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const normPhone = typeof phone === 'string' ? phone.trim() : '';
+    if (!normEmail && !normPhone) {
+      res.status(400).json({ error: 'Provide at least an email or phone number.' });
+      return;
+    }
+
+    const store = loadStore();
+    const bucket = store.institutes[actor.instituteId];
+    if (!bucket) {
+      res.status(404).json({ error: 'Institute workspace not found.' });
+      return;
+    }
+
+    if (typeof id === 'string' && id.trim()) {
+      const existing = store.users.find(
+        (u) => u.id === id && u.instituteId === actor.instituteId && u.role === 'admin'
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'Administrator account not found.' });
+        return;
+      }
+      existing.displayName = displayName.trim().slice(0, 80);
+      existing.title =
+        typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : existing.title;
+      if (normEmail) existing.email = normEmail;
+      if (normPhone !== undefined) existing.phone = normPhone;
+      if (typeof password === 'string' && password.trim().length >= 6) {
+        existing.passwordHash = hashPassword(password.trim());
+        existing.mustChangePassword = true;
+      }
+      saveStore(store);
+      res.json({
+        bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+      });
+      return;
+    }
+
+    if (typeof password !== 'string' || password.trim().length < 6) {
+      res.status(400).json({ error: 'Initial password (min 6 characters) is required for a new admin.' });
+      return;
+    }
+
+    const duplicate = store.users.find(
+      (u) =>
+        u.instituteId === actor.instituteId &&
+        ((normEmail && u.email === normEmail) || (normPhone && phonesMatch(u.phone, normPhone)))
+    );
+    if (duplicate) {
+      res.status(409).json({ error: 'An account with this email or phone already exists in this institute.' });
+      return;
+    }
+
+    store.users.push({
+      id: `usr-adm-${Date.now()}`,
+      instituteId: actor.instituteId,
+      displayName: displayName.trim().slice(0, 80),
+      title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : 'Administrator',
+      email: normEmail,
+      phone: normPhone,
+      passwordHash: hashPassword(password.trim()),
+      role: 'admin',
+      linkedStudentIds: [],
+      mustChangePassword: true,
+      createdAt: new Date().toISOString(),
+    });
+    saveStore(store);
+    res.json({
+      bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+    });
+  });
+
+  // Admin: Remove another Administrator account
+  app.delete('/api/admin/admins/:adminId', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator privileges required.' });
+      return;
+    }
+    const adminId = String(req.params.adminId || '');
+    if (adminId === actor.id) {
+      res.status(400).json({ error: 'You cannot remove your own currently signed-in admin account.' });
+      return;
+    }
+    const store = loadStore();
+    const bucket = store.institutes[actor.instituteId];
+    if (!bucket) {
+      res.status(404).json({ error: 'Institute workspace not found.' });
+      return;
+    }
+    const instituteAdmins = store.users.filter(
+      (u) => u.instituteId === actor.instituteId && u.role === 'admin'
+    );
+    if (instituteAdmins.length <= 1) {
+      res.status(400).json({ error: 'Institute must retain at least one administrator account.' });
+      return;
+    }
+    store.users = store.users.filter(
+      (u) => !(u.id === adminId && u.instituteId === actor.instituteId && u.role === 'admin')
+    );
+    saveStore(store);
+    res.json({
+      bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+    });
+  });
+
+  // Admin: Reset a student, parent, or teacher password back to their temporary formula password
+  app.post('/api/admin/reset-temp-password', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator privileges required.' });
+      return;
+    }
+    const { targetRole, targetId } = req.body || {};
+    if (!['student', 'parent', 'teacher'].includes(targetRole) || typeof targetId !== 'string') {
+      res.status(400).json({ error: 'Valid targetRole and targetId are required.' });
+      return;
+    }
+    const store = loadStore();
+    const bucket = store.institutes[actor.instituteId];
+    if (!bucket) {
+      res.status(404).json({ error: 'Institute workspace not found.' });
+      return;
+    }
+    const result = resetAccountToTempPassword(
+      store,
+      bucket,
+      targetRole as 'student' | 'parent' | 'teacher',
+      targetId,
+      hashPassword
+    );
+    if (!result) {
+      res.status(404).json({ error: 'Target account not found.' });
+      return;
+    }
+    saveStore(store);
+    res.json({
+      tempPassword: result.tempPassword,
+      phone: result.user.phone || '',
+      bundle: buildRoleScopedBundle(bucket, actor, getR2Config().isConfigured, store),
+    });
+  });
+
   // Cloudflare R2 Storage Proxy Endpoints (configured in /R2)
   app.get('/api/storage/status', requireAuth, (_req, res) => {
     const cfg = getR2Config();
     res.json({
       r2Configured: cfg.isConfigured,
-      bucket: cfg.isConfigured ? cfg.bucketName : null,
-      endpoint: cfg.isConfigured ? cfg.endpoint : null,
-      fallbackMode: cfg.isConfigured ? 'cloudflare_r2' : 'local_disk_fallback',
+      bucket: cfg.hasWorkerGateway
+        ? 'Cloudflare Worker R2 Gateway'
+        : cfg.hasDirectS3
+        ? cfg.bucketName
+        : null,
+      endpoint: cfg.hasWorkerGateway
+        ? cfg.workerUrl
+        : cfg.hasDirectS3
+        ? cfg.endpoint
+        : null,
+      fallbackMode: cfg.hasWorkerGateway
+        ? 'cloudflare_r2_worker'
+        : cfg.hasDirectS3
+        ? 'cloudflare_r2'
+        : 'local_disk_fallback',
     });
   });
 
   app.post('/api/storage/upload', requireAuth, upload.single('file'), async (req: AuthedRequest, res) => {
     try {
       const user = req.authUser!;
+      if (user.role !== 'admin' && user.role !== 'teacher') {
+        res.status(403).json({ error: 'Only administrators and teachers may upload files.' });
+        return;
+      }
       const categoryRaw = String(req.body?.category || 'homework');
       if (!isValidCategory(categoryRaw)) {
         res.status(400).json({ error: 'Invalid upload category.' });
@@ -495,6 +697,7 @@ async function startServer() {
       }
       const result = await uploadInstituteObject({
         instituteId: user.instituteId,
+        userRole: user.role,
         category: categoryRaw,
         originalName: req.file.originalname,
         mimeType: req.file.mimetype,
@@ -518,6 +721,7 @@ async function startServer() {
       }
       const obj = await fetchInstituteObject({
         instituteId: user.instituteId,
+        userRole: user.role,
         key,
       });
       if (!obj) {
@@ -533,6 +737,12 @@ async function startServer() {
       });
     }
   });
+
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
 
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
@@ -551,8 +761,11 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     fs.mkdirSync(path.resolve(process.cwd(), 'data'), { recursive: true });
-    console.log(`Oakridge Campus server running on http://0.0.0.0:${PORT}`);
+    console.log(`Campus server running on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  void startServer();
+}
+

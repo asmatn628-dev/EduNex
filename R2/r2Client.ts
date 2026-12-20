@@ -9,7 +9,7 @@ let cachedEndpoint = '';
 
 function getS3Client(): S3Client | null {
   const cfg = getR2Config();
-  if (!cfg.isConfigured) {
+  if (!cfg.hasDirectS3) {
     return null;
   }
   if (!cachedClient || cachedEndpoint !== cfg.endpoint) {
@@ -64,11 +64,12 @@ function resolveSafeLocalPath(baseDir: string, objectKey: string): string {
 
 export async function uploadInstituteObject(params: {
   instituteId: string;
+  userRole?: string;
   category: R2Category;
   originalName: string;
   mimeType: string;
   buffer: Buffer;
-}): Promise<{ key: string; storageBackend: 'r2' | 'local'; size: number }> {
+}): Promise<{ key: string; storageBackend: 'r2-worker' | 'r2' | 'local'; size: number }> {
   const cfg = getR2Config();
 
   if (!cfg.allowedMimeTypes.includes(params.mimeType)) {
@@ -78,10 +79,37 @@ export async function uploadInstituteObject(params: {
     throw new Error('File must be between 1 byte and 5 MB.');
   }
 
+  // Priority 1: Cloudflare Worker R2 Gateway (enforces R2 worker rules at edge)
+  if (cfg.hasWorkerGateway) {
+    const safeName = sanitizeSegment(path.basename(params.originalName || 'file'));
+    const headers: Record<string, string> = {
+      'Content-Type': params.mimeType,
+      'X-Institute-Id': params.instituteId,
+      'X-User-Role': params.userRole || 'admin',
+      'X-Category': params.category,
+      'X-File-Name': safeName,
+    };
+    if (cfg.workerSecret) {
+      headers['X-Worker-Secret'] = cfg.workerSecret;
+    }
+
+    const res = await fetch(`${cfg.workerUrl}/upload`, {
+      method: 'POST',
+      headers,
+      body: new Uint8Array(params.buffer),
+    });
+    const data = (await res.json().catch(() => ({}))) as { key?: string; error?: string };
+    if (!res.ok || !data.key) {
+      throw new Error(data.error || `R2 Worker upload failed (${res.status})`);
+    }
+    return { key: data.key, storageBackend: 'r2-worker', size: params.buffer.length };
+  }
+
   const key = buildTenantObjectKey(params.instituteId, params.category, params.originalName);
   const client = getS3Client();
 
-  if (client && cfg.isConfigured) {
+  // Priority 2: Direct R2 S3 API
+  if (client && cfg.hasDirectS3) {
     await client.send(
       new PutObjectCommand({
         Bucket: cfg.bucketName,
@@ -97,7 +125,7 @@ export async function uploadInstituteObject(params: {
     return { key, storageBackend: 'r2', size: params.buffer.length };
   }
 
-  // Safe local fallback when R2 secrets are not yet configured
+  // Priority 3: Local disk fallback when R2 is not configured yet
   const localPath = resolveSafeLocalPath(cfg.localFallbackDir, key);
   fs.mkdirSync(path.dirname(localPath), { recursive: true });
   fs.writeFileSync(localPath, params.buffer);
@@ -110,6 +138,7 @@ export async function uploadInstituteObject(params: {
 
 export async function fetchInstituteObject(params: {
   instituteId: string;
+  userRole?: string;
   key: string;
 }): Promise<{ buffer: Buffer; mimeType: string } | null> {
   if (!isKeyOwnedByInstitute(params.key, params.instituteId)) {
@@ -117,9 +146,32 @@ export async function fetchInstituteObject(params: {
   }
 
   const cfg = getR2Config();
-  const client = getS3Client();
 
-  if (client && cfg.isConfigured) {
+  // Priority 1: Cloudflare Worker R2 Gateway
+  if (cfg.hasWorkerGateway) {
+    const headers: Record<string, string> = {
+      'X-Institute-Id': params.instituteId,
+      'X-User-Role': params.userRole || 'student',
+    };
+    if (cfg.workerSecret) {
+      headers['X-Worker-Secret'] = cfg.workerSecret;
+    }
+    const res = await fetch(
+      `${cfg.workerUrl}/file?key=${encodeURIComponent(params.key)}`,
+      { method: 'GET', headers }
+    );
+    if (res.ok) {
+      const arrayBuf = await res.arrayBuffer();
+      return {
+        buffer: Buffer.from(arrayBuf),
+        mimeType: res.headers.get('Content-Type') || 'application/octet-stream',
+      };
+    }
+  }
+
+  // Priority 2: Direct R2 S3 API
+  const client = getS3Client();
+  if (client && cfg.hasDirectS3) {
     try {
       const response = await client.send(
         new GetObjectCommand({
@@ -138,7 +190,7 @@ export async function fetchInstituteObject(params: {
         mimeType: response.ContentType || 'application/octet-stream',
       };
     } catch {
-      // Fall through to local check if key was stored before R2 was enabled
+      // Fall through to local check
     }
   }
 

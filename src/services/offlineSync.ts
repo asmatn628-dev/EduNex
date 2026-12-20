@@ -65,6 +65,8 @@ export function applyOptimisticMutation(
 ): InstituteBundle {
   const next: InstituteBundle = {
     ...bundle,
+    classes: [...bundle.classes],
+    teachers: [...bundle.teachers],
     attendance: [...bundle.attendance],
     grades: [...bundle.grades],
     homework: [...bundle.homework],
@@ -238,12 +240,76 @@ export function applyOptimisticMutation(
       });
       break;
     }
+    case 'UPSERT_CLASS': {
+      const rec = p as unknown as Partial<InstituteBundle['classes'][number]>;
+      const id = rec.id || `cls-${Date.now()}`;
+      const existing = next.classes.find((c) => c.id === id);
+      const gradeLevel = String(rec.gradeLevel || existing?.gradeLevel || 'Grade 10');
+      const section = String(rec.section || existing?.section || 'A');
+      const item = {
+        id,
+        instituteId: bundle.institute.id,
+        name: String(rec.name || `${gradeLevel} - Section ${section}`),
+        gradeLevel,
+        section,
+        classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
+        room: String(rec.room ?? existing?.room ?? 'Room 101'),
+        subjects: Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || ['Mathematics'],
+        academicYear: String(rec.academicYear || bundle.institute.academicYear),
+      };
+      const idx = next.classes.findIndex((c) => c.id === id);
+      if (idx >= 0) next.classes[idx] = item;
+      else next.classes.push(item);
+      break;
+    }
+    case 'DELETE_CLASS': {
+      const id = String(p.id || '');
+      next.classes = next.classes.filter((c) => c.id !== id);
+      break;
+    }
+    case 'UPSERT_TEACHER': {
+      const rec = p as unknown as Partial<InstituteBundle['teachers'][number]>;
+      const id = rec.id || `tch-${Date.now()}`;
+      const existing = next.teachers.find((t) => t.id === id);
+      const item = {
+        id,
+        instituteId: bundle.institute.id,
+        employeeNo: String(rec.employeeNo || existing?.employeeNo || `FAC-${Date.now().toString().slice(-4)}`),
+        fullName: String(rec.fullName || existing?.fullName || 'Teacher'),
+        email: String(rec.email ?? existing?.email ?? ''),
+        phone: String(rec.phone ?? existing?.phone ?? ''),
+        department: String(rec.department ?? existing?.department ?? 'Academic Faculty'),
+        subjects: Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || ['General'],
+        avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
+        baseSalary: Number(rec.baseSalary ?? existing?.baseSalary ?? 4000),
+        allowances: Number(rec.allowances ?? existing?.allowances ?? 0),
+        deductions: Number(rec.deductions ?? existing?.deductions ?? 0),
+        status: (rec.status === 'on_leave' ? 'on_leave' : 'active') as 'active' | 'on_leave',
+      };
+      const idx = next.teachers.findIndex((t) => t.id === id);
+      if (idx >= 0) next.teachers[idx] = item;
+      else next.teachers.push(item);
+      break;
+    }
+    case 'DELETE_TEACHER': {
+      const id = String(p.id || '');
+      next.teachers = next.teachers.filter((t) => t.id !== id);
+      next.classes = next.classes.map((c) =>
+        c.classTeacherId === id ? { ...c, classTeacherId: '' } : c
+      );
+      break;
+    }
     case 'UPSERT_STUDENT': {
       const rec = p as unknown as StudentRecord;
       const id = rec.id || `stu-${Date.now()}`;
       const idx = next.students.findIndex((s) => s.id === id);
-      if (idx >= 0) next.students[idx] = { ...rec, id };
+      if (idx >= 0) next.students[idx] = { ...next.students[idx], ...rec, id };
       else next.students.push({ ...rec, id });
+      break;
+    }
+    case 'DELETE_STUDENT': {
+      const id = String(p.id || '');
+      next.students = next.students.filter((s) => s.id !== id);
       break;
     }
     case 'UPDATE_INSTITUTE': {

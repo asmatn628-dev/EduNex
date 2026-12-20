@@ -1,26 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
-  GraduationCap,
+  Lock,
+  Phone,
   ShieldCheck,
-  UserCheck,
-  Users,
   WifiOff,
 } from 'lucide-react';
-import { signInWithPopup, type User as FirebaseUser } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
-import {
-  createInstituteInFirestore,
-  joinOrLoadInstituteInFirestore,
-  loadUserActiveMembership,
-} from '../services/firebaseSync';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import type { Institute, SessionUser, UserRole } from '../types/school';
+import type { Institute, SessionUser } from '../types/school';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface PublicInstituteSummary {
   id: string;
   name: string;
+  instituteType?: string;
   code: string;
   tagline: string;
   academicYear: string;
@@ -37,35 +30,30 @@ interface AuthGateProps {
   }) => void;
 }
 
+const INSTITUTE_TYPES = ['School', 'Academy', 'College', 'Coaching Center', 'Training Institute', 'Other'];
+
 export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const isOnline = useOnlineStatus();
   const [institutes, setInstitutes] = useState<PublicInstituteSummary[]>([]);
-  const [selectedInstituteId, setSelectedInstituteId] = useState<string>('inst-oakridge');
-  const [mode, setMode] = useState<'portal' | 'login' | 'join' | 'create' | 'firebase_setup'>('portal');
+  const [institutesLoaded, setInstitutesLoaded] = useState(false);
+  const [selectedInstituteId, setSelectedInstituteId] = useState<string>('all');
+  const [mode, setMode] = useState<'login' | 'create'>('login');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingFbUser, setPendingFbUser] = useState<FirebaseUser | null>(null);
-  const [fbSetupType, setFbSetupType] = useState<'create' | 'join'>('create');
-  const [fbInstName, setFbInstName] = useState('');
-  const [fbInstCode, setFbInstCode] = useState('');
-  const [fbJoinRole, setFbJoinRole] = useState<'teacher' | 'parent' | 'student'>('teacher');
 
-  // Login state
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
+  // Login state (phone number or admin email + password)
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
 
-  // Join existing institute state
-  const [joinCode, setJoinCode] = useState('OAK-2026');
-  const [joinName, setJoinName] = useState('');
-  const [joinEmail, setJoinEmail] = useState('');
-  const [joinPassword, setJoinPassword] = useState('');
-  const [joinRole, setJoinRole] = useState<'teacher' | 'parent' | 'student'>('student');
-  const [joinAdmissionNo, setJoinAdmissionNo] = useState('');
-
-  // Create new institute state
+  // Create new school / academy / institute state
+  const [instType, setInstType] = useState('School');
+  const [customInstType, setCustomInstType] = useState('');
   const [newInstName, setNewInstName] = useState('');
   const [newInstCode, setNewInstCode] = useState('');
+  const [academicYear, setAcademicYear] = useState('2026–2027');
   const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminTitle, setNewAdminTitle] = useState('Principal');
+  const [newAdminPhone, setNewAdminPhone] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
 
@@ -73,143 +61,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     fetch('/api/auth/institutes')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data?.institutes?.length) {
-          setInstitutes(data.institutes);
-          setSelectedInstituteId(data.institutes[0].id);
+        const list: PublicInstituteSummary[] = Array.isArray(data?.institutes) ? data.institutes : [];
+        setInstitutes(list);
+        if (list.length === 0) {
+          setMode('create');
         }
       })
       .catch(() => {
-        // Offline fallback directory for previously visited shell
-        setInstitutes([
-          {
-            id: 'inst-oakridge',
-            name: 'Oakridge Academy',
-            code: 'OAK-2026',
-            tagline: 'Wisdom, Character & Inquiry',
-            academicYear: '2026–2027',
-            studentCount: 6,
-          },
-        ]);
+        setInstitutes([]);
+      })
+      .finally(() => {
+        setInstitutesLoaded(true);
       });
   }, []);
-
-  const selectedInstitute =
-    institutes.find((i) => i.id === selectedInstituteId) || institutes[0];
-
-  const bridgeFirebaseStorageToken = async (
-    fbUser: FirebaseUser,
-    instituteId: string,
-    role: UserRole
-  ): Promise<string> => {
-    try {
-      const idToken = await fbUser.getIdToken();
-      const res = await fetch('/api/auth/firebase-bridge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken, instituteId, role }),
-      });
-      if (res.ok) {
-        const d = await res.json();
-        if (d.token) return d.token;
-      }
-    } catch {
-      // Fallback to Firebase ID token if offline
-    }
-    return fbUser.getIdToken();
-  };
-
-  const handleFirebaseGoogleSignIn = async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      const fbUser = cred.user;
-      const existing = await loadUserActiveMembership(fbUser.uid);
-      if (existing) {
-        const token = await bridgeFirebaseStorageToken(
-          fbUser,
-          existing.institute.id,
-          existing.user.role
-        );
-        onAuthenticated({
-          token,
-          user: existing.user,
-          institute: existing.institute,
-          authMode: 'firebase',
-        });
-      } else {
-        setPendingFbUser(fbUser);
-        setMode('firebase_setup');
-      }
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? `${err.message} (Ensure Google Sign-In & Firestore 'edunex' rules are enabled in Firebase Console, or use the Portals below.)`
-          : 'Firebase sign-in failed'
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCompleteFirebaseSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingFbUser) return;
-    setError(null);
-    setLoading(true);
-    try {
-      const result =
-        fbSetupType === 'create'
-          ? await createInstituteInFirestore({
-              uid: pendingFbUser.uid,
-              adminName: pendingFbUser.displayName || pendingFbUser.email || 'Admin',
-              adminEmail: pendingFbUser.email || '',
-              instituteName: fbInstName,
-              instituteCode: fbInstCode,
-            })
-          : await joinOrLoadInstituteInFirestore({
-              uid: pendingFbUser.uid,
-              displayName: pendingFbUser.displayName || pendingFbUser.email || 'Member',
-              email: pendingFbUser.email || '',
-              instituteCode: fbInstCode,
-              requestedRole: fbJoinRole,
-            });
-      const token = await bridgeFirebaseStorageToken(
-        pendingFbUser,
-        result.institute.id,
-        result.user.role
-      );
-      onAuthenticated({
-        token,
-        user: result.user,
-        institute: result.institute,
-        authMode: 'firebase',
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to initialize Firestore workspace');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDemoLogin = async (role: UserRole) => {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await fetch('/api/auth/demo-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instituteId: selectedInstituteId, role }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Unable to open portal');
-      onAuthenticated({ ...data, authMode: 'server' });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -221,42 +85,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           instituteId: selectedInstituteId,
-          email: loginEmail,
-          password: loginPassword,
+          identifier,
+          password,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Invalid credentials');
-      onAuthenticated(data);
+      onAuthenticated({ ...data, authMode: 'server' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleJoinInstitute = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await fetch('/api/auth/register-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          instituteCode: joinCode,
-          displayName: joinName,
-          email: joinEmail,
-          password: joinPassword,
-          role: joinRole,
-          admissionNo: joinAdmissionNo,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Registration failed');
-      onAuthenticated(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
       setLoading(false);
     }
@@ -266,21 +103,26 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
+    const resolvedType = instType === 'Other' ? customInstType.trim() || 'Institute' : instType;
     try {
       const res = await fetch('/api/auth/register-institute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           instituteName: newInstName,
+          instituteType: resolvedType,
           instituteCode: newInstCode,
+          academicYear,
           adminName: newAdminName,
+          adminTitle: newAdminTitle,
+          phone: newAdminPhone,
           email: newAdminEmail,
           password: newAdminPassword,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not create institute');
-      onAuthenticated(data);
+      onAuthenticated({ ...data, authMode: 'server' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Institute creation failed');
     } finally {
@@ -290,12 +132,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col">
-      {/* Top Bar Contract: Brand — Quiet Context — Primary Install Action */}
+      {/* Top Bar */}
       <header className="border-b border-[#E5DFD3] bg-white/80 backdrop-blur-md px-5 lg:px-10 py-3.5 flex items-center justify-between gap-8">
         <div className="flex items-center gap-3 shrink-0">
           <img
             src="/src/assets/images/school_crest_emblem_1797767946279.jpg"
-            alt="Oakridge Campus Crest"
+            alt="Campus Emblem"
             referrerPolicy="no-referrer"
             className="w-8 h-8 rounded-lg object-cover border border-[#E5DFD3]"
           />
@@ -307,31 +149,27 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         <nav className="hidden md:flex items-center gap-6 text-sm text-[#526071]">
           <button
             type="button"
-            onClick={() => setMode('portal')}
-            className={`whitespace-nowrap hover:text-[#1E293B] transition-colors ${mode === 'portal' ? 'text-[#1B4332] font-semibold' : ''}`}
+            onClick={() => {
+              setMode('login');
+              setError(null);
+            }}
+            className={`whitespace-nowrap hover:text-[#1E293B] transition-colors ${
+              mode === 'login' ? 'text-[#1B4332] font-semibold' : ''
+            }`}
           >
-            Demo Portals
+            Sign In (Phone / Email)
           </button>
           <button
             type="button"
-            onClick={() => setMode('login')}
-            className={`whitespace-nowrap hover:text-[#1E293B] transition-colors ${mode === 'login' ? 'text-[#1B4332] font-semibold' : ''}`}
+            onClick={() => {
+              setMode('create');
+              setError(null);
+            }}
+            className={`whitespace-nowrap hover:text-[#1E293B] transition-colors ${
+              mode === 'create' ? 'text-[#1B4332] font-semibold' : ''
+            }`}
           >
-            Member Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('join')}
-            className={`whitespace-nowrap hover:text-[#1E293B] transition-colors ${mode === 'join' ? 'text-[#1B4332] font-semibold' : ''}`}
-          >
-            Join Institute
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('create')}
-            className={`whitespace-nowrap hover:text-[#1E293B] transition-colors ${mode === 'create' ? 'text-[#1B4332] font-semibold' : ''}`}
-          >
-            Register School
+            Create School / Academy
           </button>
         </nav>
 
@@ -348,72 +186,76 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-10 py-8 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         {/* Left Editorial Hero Column */}
-        <section className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-[#E5DFD3] min-h-[300px] lg:min-h-[580px] flex flex-col justify-end">
+        <section className="lg:col-span-5 relative rounded-2xl overflow-hidden border border-[#E5DFD3] min-h-[300px] lg:min-h-[600px] flex flex-col justify-end">
           <img
             src="/src/assets/images/campus_hero_banner_1797767946228.jpg"
             alt="Sunlit school campus courtyard"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-slate-950/15" />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/50 to-slate-950/15" />
 
-          <div className="relative z-10 p-6 sm:p-8 lg:p-10 text-[#FAF8F4]">
+          <div className="relative z-10 p-6 sm:p-8 text-[#FAF8F4]">
             <p className="text-xs font-medium tracking-wide text-[#D4A373]">
-              Multi-Institute Academic Platform · Offline Ready · Cloudflare R2 Storage
+              Admin-Managed Campus Platform · Multi-Institute · Installable PWA
             </p>
-            <h1 className="mt-3 font-display text-3xl sm:text-4xl font-semibold leading-tight text-balance">
-              One calm campus hub for grading, attendance, fees, and families.
+            <h1 className="mt-3 font-display text-3xl font-semibold leading-tight text-balance">
+              Create your school or academy and manage every class, teacher, student & parent.
             </h1>
-            <p className="mt-3 text-sm text-slate-200 max-w-xl leading-relaxed">
-              Manage multiple independent institutes with isolated records, automated A–F and 4.0 GPA PDF report cards, teacher payroll, WhatsApp parent alerts, and offline-first sync.
+            <p className="mt-3 text-sm text-slate-200 leading-relaxed">
+              Principals and administrators provision classes, sections, staff, students, fees, and payroll. Students, teachers, and parents sign in securely using their phone number and temporary password, then set a personal password.
             </p>
 
-            <div className="mt-6 pt-5 border-t border-white/15 grid grid-cols-3 gap-4 text-xs">
-              <div>
-                <div className="font-mono text-lg font-semibold text-white tabular-nums">4</div>
-                <div className="text-slate-300 mt-0.5">Role Portals</div>
+            <div className="mt-6 pt-5 border-t border-white/15 space-y-2 text-xs text-slate-200">
+              <div className="flex items-center justify-between gap-3">
+                <span>Student Temporary Password</span>
+                <span className="font-mono text-white">ClassRollNoFirstName</span>
               </div>
-              <div>
-                <div className="font-mono text-lg font-semibold text-white tabular-nums">A–F · 4.0</div>
-                <div className="text-slate-300 mt-0.5">Automated PDF Cards</div>
+              <div className="flex items-center justify-between gap-3">
+                <span>Parent Temporary Password</span>
+                <span className="font-mono text-white">ClassRollNoParentFirstName</span>
               </div>
-              <div>
-                <div className="font-mono text-lg font-semibold text-white tabular-nums">R2 + Sync</div>
-                <div className="text-slate-300 mt-0.5">Offline & Cloud Ready</div>
+              <div className="flex items-center justify-between gap-3">
+                <span>Teacher Temporary Password</span>
+                <span className="font-mono text-white">AmountofpayrollFirstname</span>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Right Interactive Auth & Institute Panel */}
-        <section className="lg:col-span-6 bg-white rounded-2xl border border-[#E5DFD3] p-6 sm:p-8 flex flex-col justify-between">
+        {/* Right Interactive Auth & Create School Panel */}
+        <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6 sm:p-8 flex flex-col justify-between">
           <div>
-            {/* Segmented Mode Tabs (Mobile + Desktop) */}
-            <div className="grid grid-cols-4 gap-1 p-1 bg-[#F3EFE6] rounded-xl mb-6">
-              {(
-                [
-                  { id: 'portal', label: 'Portals' },
-                  { id: 'login', label: 'Sign In' },
-                  { id: 'join', label: 'Join' },
-                  { id: 'create', label: 'New School' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setMode(tab.id);
-                    setError(null);
-                  }}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-                    mode === tab.id
-                      ? 'bg-white text-[#1B4332] shadow-sm'
-                      : 'text-[#526071] hover:text-[#1E293B]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+            {/* Segmented Mode Tabs: Sign In | Create School / Academy */}
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl mb-6">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError(null);
+                }}
+                className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[40px] ${
+                  mode === 'login'
+                    ? 'bg-white text-[#1B4332] shadow-sm'
+                    : 'text-[#526071] hover:text-[#1E293B]'
+                }`}
+              >
+                Sign In (Phone / Email)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('create');
+                  setError(null);
+                }}
+                className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[40px] ${
+                  mode === 'create'
+                    ? 'bg-white text-[#1B4332] shadow-sm'
+                    : 'text-[#526071] hover:text-[#1E293B]'
+                }`}
+              >
+                Create School / Academy
+              </button>
             </div>
 
             {error && (
@@ -422,418 +264,255 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               </div>
             )}
 
-            {(mode === 'portal' || mode === 'login') && (
-              <div className="mb-6">
-                <label className="block text-xs font-semibold text-[#526071] mb-2">
-                  Select Institute Workspace
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {institutes.map((inst) => (
-                    <button
-                      key={inst.id}
-                      type="button"
-                      onClick={() => setSelectedInstituteId(inst.id)}
-                      className={`text-left rounded-xl border p-3.5 transition-colors min-h-[64px] ${
-                        selectedInstituteId === inst.id
-                          ? 'border-[#1B4332] bg-[#FAF8F4]'
-                          : 'border-[#E5DFD3] bg-white hover:bg-[#FAF8F4]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-[#1E293B] truncate">
-                          {inst.name}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#1B4332] shrink-0">
-                          {inst.code}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-xs text-[#526071] truncate">
-                        {inst.academicYear} · {inst.studentCount} students
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {mode === 'portal' && (
-              <div>
-                <div className="mb-5">
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={handleFirebaseGoogleSignIn}
-                    className="w-full rounded-xl border border-[#1B4332] bg-white hover:bg-[#FAF8F4] text-[#1B4332] py-3 px-4 text-sm font-semibold transition-colors flex items-center justify-center gap-2 min-h-[44px]"
-                  >
-                    <span>Sign in with Google (Firebase · edunex)</span>
-                  </button>
-                </div>
-
-                <h2 className="font-display text-xl font-semibold text-[#1E293B]">
-                  Open {selectedInstitute?.name || 'Institute'} Portal
-                </h2>
-                <p className="mt-1 text-xs text-[#526071]">
-                  Choose a role below to launch the live workspace with isolated institute records.
-                </p>
-
-                <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleDemoLogin('admin')}
-                    className="group text-left rounded-xl border border-[#E5DFD3] hover:border-[#1B4332] bg-[#FAF8F4] hover:bg-white p-4 transition-all min-h-[92px]"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-[#1E293B]">Administrator</span>
-                      <ShieldCheck className="w-4 h-4 text-[#1B4332]" />
-                    </div>
-                    <p className="mt-1.5 text-xs text-[#526071] leading-relaxed">
-                      Testing reports, attendance, fees, teacher payroll, ID cards & R2 setup.
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleDemoLogin('teacher')}
-                    className="group text-left rounded-xl border border-[#E5DFD3] hover:border-[#1B4332] bg-[#FAF8F4] hover:bg-white p-4 transition-all min-h-[92px]"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-[#1E293B]">Teacher</span>
-                      <UserCheck className="w-4 h-4 text-[#1B4332]" />
-                    </div>
-                    <p className="mt-1.5 text-xs text-[#526071] leading-relaxed">
-                      Gradebook, attendance alerts, WhatsApp parent notices & homework.
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleDemoLogin('parent')}
-                    className="group text-left rounded-xl border border-[#E5DFD3] hover:border-[#1B4332] bg-[#FAF8F4] hover:bg-white p-4 transition-all min-h-[92px]"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-[#1E293B]">Parent Portal</span>
-                      <Users className="w-4 h-4 text-[#1B4332]" />
-                    </div>
-                    <p className="mt-1.5 text-xs text-[#526071] leading-relaxed">
-                      Real-time child attendance, report card PDFs, fees & school calendar.
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleDemoLogin('student')}
-                    className="group text-left rounded-xl border border-[#E5DFD3] hover:border-[#1B4332] bg-[#FAF8F4] hover:bg-white p-4 transition-all min-h-[92px]"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-[#1E293B]">Student Portal</span>
-                      <GraduationCap className="w-4 h-4 text-[#1B4332]" />
-                    </div>
-                    <p className="mt-1.5 text-xs text-[#526071] leading-relaxed">
-                      Homework tracker, personal grades, GPA analytics & Student ID card.
-                    </p>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {mode === 'firebase_setup' && pendingFbUser && (
-              <form onSubmit={handleCompleteFirebaseSetup} className="space-y-4">
-                <h2 className="font-display text-xl font-semibold text-[#1E293B]">
-                  Connect {pendingFbUser.displayName || pendingFbUser.email} to Firestore (edunex)
-                </h2>
-                <div className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => setFbSetupType('create')}
-                    className={`py-2 rounded-lg text-xs font-semibold ${
-                      fbSetupType === 'create' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
-                    }`}
-                  >
-                    Create Institute
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFbSetupType('join')}
-                    className={`py-2 rounded-lg text-xs font-semibold ${
-                      fbSetupType === 'join' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
-                    }`}
-                  >
-                    Join by Code
-                  </button>
-                </div>
-
-                {fbSetupType === 'create' ? (
-                  <>
-                    <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
-                        Institute Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={fbInstName}
-                        onChange={(e) => setFbInstName(e.target.value)}
-                        placeholder="Edunex Academy"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
-                        Join Code
-                      </label>
-                      <input
-                        type="text"
-                        value={fbInstCode}
-                        onChange={(e) => setFbInstCode(e.target.value)}
-                        placeholder="EDU-2026"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono uppercase"
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">
-                        Institute Code
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={fbInstCode}
-                        onChange={(e) => setFbInstCode(e.target.value)}
-                        placeholder="EDU-2026"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm font-mono uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-[#526071] mb-1">Role</label>
-                      <select
-                        value={fbJoinRole}
-                        onChange={(e) => setFbJoinRole(e.target.value as 'teacher' | 'parent' | 'student')}
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm"
-                      >
-                        <option value="teacher">Teacher</option>
-                        <option value="parent">Parent</option>
-                        <option value="student">Student</option>
-                      </select>
-                    </div>
-                  </>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 text-sm font-semibold min-h-[44px]"
-                >
-                  {loading ? 'Connecting to Firestore...' : 'Enter Workspace'}
-                </button>
-              </form>
-            )}
-
             {mode === 'login' && (
               <form onSubmit={handlePasswordLogin} className="space-y-4">
-                <h2 className="font-display text-xl font-semibold text-[#1E293B]">
-                  Sign In to {selectedInstitute?.name}
-                </h2>
                 <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Registered Email
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="you@school.edu"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
-                  />
+                  <h2 className="font-display text-2xl font-semibold text-[#1E293B]">
+                    Campus Sign In
+                  </h2>
+                  <p className="mt-1 text-xs text-[#526071]">
+                    Students, teachers, and parents sign in with their registered phone number and password. Principals and admins may use phone or email.
+                  </p>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 text-sm font-semibold transition-colors min-h-[44px]"
-                >
-                  {loading ? 'Signing in...' : 'Sign In'}
-                </button>
-              </form>
-            )}
 
-            {mode === 'join' && (
-              <form onSubmit={handleJoinInstitute} className="space-y-3.5">
-                <h2 className="font-display text-xl font-semibold text-[#1E293B]">
-                  Join an Existing Institute
-                </h2>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Institute Code
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={joinCode}
-                      onChange={(e) => setJoinCode(e.target.value)}
-                      placeholder="OAK-2026"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:border-[#1B4332]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Portal Role
-                    </label>
-                    <select
-                      value={joinRole}
-                      onChange={(e) => setJoinRole(e.target.value as 'teacher' | 'parent' | 'student')}
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+                {institutesLoaded && institutes.length === 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>No schools or academies have been registered yet.</span>
+                    <button
+                      type="button"
+                      onClick={() => setMode('create')}
+                      className="font-semibold text-[#1B4332] underline"
                     >
-                      <option value="student">Student</option>
-                      <option value="parent">Parent / Guardian</option>
-                      <option value="teacher">Teacher</option>
-                    </select>
+                      Register first school
+                    </button>
                   </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1.5">
+                    School / Academy Workspace
+                  </label>
+                  <select
+                    value={selectedInstituteId}
+                    onChange={(e) => setSelectedInstituteId(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
+                  >
+                    <option value="all">Auto-detect by Phone / Email</option>
+                    {institutes.map((inst) => (
+                      <option key={inst.id} value={inst.id}>
+                        {inst.name} ({inst.instituteType || 'School'} · {inst.code})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1.5">
+                    Phone Number or Admin Email
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       required
-                      value={joinName}
-                      onChange={(e) => setJoinName(e.target.value)}
-                      placeholder="Jordan Rivera"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Student Admission No (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={joinAdmissionNo}
-                      onChange={(e) => setJoinAdmissionNo(e.target.value)}
-                      placeholder="OAK-2026-001"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      placeholder="+15550101234 or principal@school.edu"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={joinEmail}
-                      onChange={(e) => setJoinEmail(e.target.value)}
-                      placeholder="name@example.com"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Password (min 6 chars)
-                    </label>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1.5">
+                    Password (or First-Time Temporary Password)
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="password"
                       required
-                      minLength={6}
-                      value={joinPassword}
-                      onChange={(e) => setJoinPassword(e.target.value)}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
                     />
                   </div>
                 </div>
+
                 <button
                   type="submit"
                   disabled={loading}
                   className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 text-sm font-semibold transition-colors min-h-[44px]"
                 >
-                  {loading ? 'Creating Account...' : 'Create Account & Join'}
+                  {loading ? 'Verifying Credentials...' : 'Sign In'}
                 </button>
+
+                <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4">
+                  <div className="flex items-start gap-2.5 text-xs text-[#526071]">
+                    <ShieldCheck className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+                    <span>
+                      <strong className="text-[#1E293B]">Admin-controlled accounts:</strong>{' '}
+                      Students, teachers, and parents cannot self-register. Your Principal or Administrator adds your record and assigns your phone number & temporary password. You will be prompted to set a new personal password immediately on first sign-in.
+                    </span>
+                  </div>
+                </div>
               </form>
             )}
 
             {mode === 'create' && (
-              <form onSubmit={handleCreateInstitute} className="space-y-3.5">
-                <div className="flex items-center gap-2">
-                  <Building2 className="w-5 h-5 text-[#1B4332]" />
-                  <h2 className="font-display text-xl font-semibold text-[#1E293B]">
-                    Register New Institute
-                  </h2>
+              <form onSubmit={handleCreateInstitute} className="space-y-4">
+                <div className="flex items-start gap-2.5">
+                  <Building2 className="w-5 h-5 text-[#1B4332] shrink-0 mt-1" />
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-[#1E293B]">
+                      Create Your School, Academy, or Institute
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#526071]">
+                      Set up an isolated workspace as Principal or Administrator. Manage admins, teachers, students, classes, sections, attendance, fees, and payroll.
+                    </p>
+                  </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Institute / School Name
+                      Institution Type
+                    </label>
+                    <select
+                      value={instType}
+                      onChange={(e) => setInstType(e.target.value)}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+                    >
+                      {INSTITUTE_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      School / Academy Name
                     </label>
                     <input
                       type="text"
                       required
                       value={newInstName}
                       onChange={(e) => setNewInstName(e.target.value)}
-                      placeholder="Willowbrook High"
+                      placeholder="Enter school or academy name"
                       className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
                     />
                   </div>
+                </div>
+
+                {instType === 'Other' && (
                   <div>
                     <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Join Code (e.g. WILLOW-26)
+                      Custom Institution Type
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={customInstType}
+                      onChange={(e) => setCustomInstType(e.target.value)}
+                      placeholder="e.g. Conservatory, Coding Bootcamp, Seminary"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Campus Code (Optional)
                     </label>
                     <input
                       type="text"
                       value={newInstCode}
                       onChange={(e) => setNewInstCode(e.target.value)}
-                      placeholder="WILLOW-26"
+                      placeholder="e.g. CAMPUS-26"
                       className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:border-[#1B4332]"
                     />
                   </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Administrator Full Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newAdminName}
-                    onChange={(e) => setNewAdminName(e.target.value)}
-                    placeholder="Dr. Samuel Vance"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">Admin Email</label>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Academic Year
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={academicYear}
+                      onChange={(e) => setAcademicYear(e.target.value)}
+                      placeholder="2026–2027"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[#E5DFD3]">
+                  <p className="text-xs font-semibold text-[#1E293B] mb-2.5">
+                    Principal / Founding Administrator Account
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Full Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newAdminName}
+                        onChange={(e) => setNewAdminName(e.target.value)}
+                        placeholder="Full name"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Designation / Title
+                      </label>
+                      <input
+                        type="text"
+                        value={newAdminTitle}
+                        onChange={(e) => setNewAdminTitle(e.target.value)}
+                        placeholder="Principal"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Phone Number
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newAdminPhone}
+                      onChange={(e) => setNewAdminPhone(e.target.value)}
+                      placeholder="+15550101234"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">
+                      Admin Email
+                    </label>
                     <input
                       type="email"
                       required
                       value={newAdminEmail}
                       onChange={(e) => setNewAdminEmail(e.target.value)}
-                      placeholder="principal@willowbrook.edu"
+                      placeholder="principal@school.edu"
                       className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Admin Password
+                      Password (min 6 chars)
                     </label>
                     <input
                       type="password"
@@ -846,20 +525,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                     />
                   </div>
                 </div>
+
                 <button
                   type="submit"
                   disabled={loading}
                   className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 text-sm font-semibold transition-colors min-h-[44px]"
                 >
-                  {loading ? 'Provisioning Institute...' : 'Create Isolated Institute'}
+                  {loading ? 'Provisioning Campus...' : 'Create School / Academy & Sign In'}
                 </button>
               </form>
             )}
           </div>
 
           <div className="mt-6 pt-4 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-xs text-[#526071]">
-            <span>Each institute runs in an isolated tenant namespace.</span>
-            <span className="font-mono">Android Kotlin app in /android</span>
+            <span>Each school/academy runs in an isolated tenant namespace.</span>
+            <span className="font-mono">Offline-First · R2 Worker Storage</span>
           </div>
         </section>
       </main>
