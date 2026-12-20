@@ -133,14 +133,14 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   ).slice(0, 5);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-6">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
-          <p className="text-xs font-medium text-[#526071]">
-            {bundle.institute.name} · {bundle.institute.academicYear} · Code {bundle.institute.code} · {todayFormatted}
+          <p className="text-xs font-medium text-[#526071] tabular-nums">
+            {bundle.institute.name} · {bundle.institute.academicYear} · {todayFormatted}
           </p>
-          <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-semibold text-[#1E293B]">
+          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold text-[#1E293B]">
             {effectiveRole === 'admin' && `${greeting}, ${user.displayName}`}
             {effectiveRole === 'teacher' && `${greeting}, ${user.displayName}`}
             {effectiveRole === 'parent' && `Family Portal · ${focusStudent?.fullName || 'Student Progress'}`}
@@ -150,23 +150,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           {effectiveRole === 'admin' && (
-            <>
-              <button
-                type="button"
-                onClick={() => onNavigate('subjects')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-[#1B4332]" />
-                <span>Subjects</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('manage')}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
-              >
-                <span>Manage Campus</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => onNavigate('manage')}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[42px]"
+            >
+              <span>Manage Campus</span>
+            </button>
           )}
           {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
             <button
@@ -200,140 +190,93 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         </div>
       </div>
 
-      {/* Daily Quick Actions Bar — Most-used daily tasks 1 tap away */}
-      <section aria-label="Daily quick actions" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Compact Daily Jump Strip */}
+      <div
+        aria-label="Daily shortcuts"
+        className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
+      >
         {(effectiveRole === 'admin' || effectiveRole === 'teacher') ? (
           <>
             <button
               type="button"
               onClick={() => onNavigate('attendance')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#1B4332]/20 bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <CheckSquare className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">Daily Roll Call</span>
-                  <span className="block text-[11px] text-[#526071] truncate">Attendance &amp; leaves</span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <CheckSquare className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Daily Roll Call</span>
             </button>
-
             <button
               type="button"
               onClick={() => onNavigate('grades')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <BookOpen className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">Grades &amp; Homework</span>
-                  <span className="block text-[11px] text-[#526071] truncate">Scores &amp; assignments</span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <BookOpen className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Grades &amp; Homework</span>
             </button>
-
             <button
               type="button"
               onClick={() => onNavigate('calendar')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Clock className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">Today&apos;s Timetable</span>
-                  <span className="block text-[11px] text-[#526071] truncate">{todaysSlots.length} class slots today</span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <Clock className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Timetable ({todaysSlots.length} today)</span>
             </button>
-
             <button
               type="button"
               onClick={() => onNavigate(effectiveRole === 'admin' ? 'fees' : 'analytics')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Wallet className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">
-                    {effectiveRole === 'admin' ? 'Fee Ledger' : 'Class Analytics'}
-                  </span>
-                  <span className="block text-[11px] text-[#526071] truncate">
-                    {effectiveRole === 'admin' ? 'Record payments & dues' : 'Performance trends'}
-                  </span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <Wallet className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>{effectiveRole === 'admin' ? 'Fee Ledger' : 'Analytics'}</span>
             </button>
+            {effectiveRole === 'admin' && (
+              <button
+                type="button"
+                onClick={() => onNavigate('subjects')}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#1B4332]" />
+                <span>Subjects</span>
+              </button>
+            )}
           </>
         ) : (
           <>
             <button
               type="button"
               onClick={() => onNavigate('grades')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#1B4332]/20 bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <BookOpen className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">Homework &amp; Grades</span>
-                  <span className="block text-[11px] text-[#526071] truncate">{scopedHomework.length} active tasks</span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <BookOpen className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Homework &amp; Grades ({scopedHomework.length})</span>
             </button>
-
             <button
               type="button"
               onClick={() => onNavigate('attendance')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <CheckSquare className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">Attendance &amp; Leave</span>
-                  <span className="block text-[11px] text-[#526071] truncate">{focusAttSummary?.rate ?? 100}% overall rate</span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <CheckSquare className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Attendance &amp; Leave</span>
             </button>
-
             <button
               type="button"
               onClick={() => onNavigate('calendar')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Clock className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">Class Timetable</span>
-                  <span className="block text-[11px] text-[#526071] truncate">{todaysSlots.length} classes today</span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <Clock className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Timetable ({todaysSlots.length} today)</span>
             </button>
-
             <button
               type="button"
               onClick={() => onNavigate('fees')}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-4 py-3 text-left transition-colors card-interactive min-h-[52px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Wallet className="w-4 h-4 text-[#1B4332] shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#1E293B] truncate">Fee Ledger</span>
-                  <span className="block text-[11px] text-[#526071] truncate">
-                    {focusOutstanding > 0 ? `${formatCurrency(focusOutstanding)} due` : 'All settled'}
-                  </span>
-                </span>
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#526071] shrink-0" />
+              <Wallet className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Fee Ledger</span>
             </button>
           </>
         )}
-      </section>
+      </div>
 
       {/* KPI Grid (Interactive Single-Elevation Cards) */}
       {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
@@ -544,8 +487,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </div>
 
               {alertStudents.length === 0 ? (
-                <div className="mt-5 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] p-5 text-sm text-[#526071] flex items-center gap-3">
-                  <CheckCircle2 className="w-5 h-5 text-[#16A34A] shrink-0" />
+                <div className="mt-4 rounded-xl bg-[#FAF8F4] px-4 py-3.5 text-sm text-[#526071] flex items-center gap-3">
+                  <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
                   <span>All students are currently above the 80% attendance threshold.</span>
                 </div>
               ) : (

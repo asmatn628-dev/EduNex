@@ -585,39 +585,39 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Letter Grades (A–F) · Percentage · 4.0 GPA · Automated PDFs
+            Marks, Report Cards &amp; Assignments
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Grades, Testing Reports & Homework
+            Grades &amp; Homework
           </h1>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
+        <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => setSubTab('gradebook')}
             className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-              subTab === 'gradebook' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+              subTab === 'gradebook' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
             }`}
           >
-            Gradebook & Report Cards
+            Gradebook
           </button>
           {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
             <button
               type="button"
               onClick={() => setSubTab('testing')}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-                subTab === 'testing' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                subTab === 'testing' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
               }`}
             >
-              Section Testing Reports
+              Class Tests
             </button>
           )}
           <button
             type="button"
             onClick={() => setSubTab('homework')}
             className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-              subTab === 'homework' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+              subTab === 'homework' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
             }`}
           >
             Homework ({bundle.homework.length})

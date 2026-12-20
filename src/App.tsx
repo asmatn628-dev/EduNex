@@ -1047,40 +1047,41 @@ export default function App() {
 
       {/* Main Content Wrapper */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
-        {/* Top Bar (Compact 56px on mobile, clean 3-zone header on desktop) */}
-        <header className="sticky top-0 z-20 h-14 bg-white/90 backdrop-blur-md border-b border-[#E5DFD3] px-4 lg:px-8 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Top Bar (Compact 56px) */}
+        <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5DFD3] px-4 lg:px-8 flex items-center justify-between gap-4 no-print">
+          <div className="flex items-center gap-2.5 min-w-0">
             <span className="lg:hidden font-display text-base font-semibold text-[#1E293B] truncate">
               {bundle.institute.name}
             </span>
             <span className="hidden lg:inline text-xs text-[#526071] whitespace-nowrap truncate">
-              <strong className="text-[#1B4332]">EduNex</strong> · {bundle.institute.name} /{' '}
+              <strong className="text-[#1B4332]">EduNex</strong> / {bundle.institute.name} /{' '}
               <strong className="text-[#1E293B]">{currentTitle}</strong>
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSearchModalOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs text-[#526071] min-h-[36px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 sm:px-3 py-1.5 text-xs text-[#526071] min-h-[38px]"
               title="Quick Search (Ctrl/Cmd + K)"
+              aria-label="Quick Search"
             >
               <Search className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span className="hidden sm:inline">Quick Search</span>
+              <span className="hidden sm:inline">Search</span>
               <kbd className="hidden md:inline font-mono text-[10px] text-[#526071]">⌘K</kbd>
             </button>
 
             {!isOnline ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 whitespace-nowrap px-1.5">
                 <WifiOff className="w-3.5 h-3.5" />
-                <span>Offline ({pendingQueue.length} queued)</span>
+                <span className="hidden sm:inline">Offline ({pendingQueue.length})</span>
               </span>
             ) : pendingQueue.length > 0 || syncing ? (
               <button
                 type="button"
                 onClick={() => flushSyncQueue(token, user)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] whitespace-nowrap px-2 py-1.5 rounded-lg hover:bg-[#FAF8F4] min-h-[38px]"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                 <span>{syncing ? 'Syncing...' : `Sync ${pendingQueue.length}`}</span>
@@ -1092,7 +1093,7 @@ export default function App() {
                   void flushSyncQueue(token, user, undefined, undefined, true);
                   showToast('Refreshing workspace data...');
                 }}
-                className="p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332]"
+                className="hidden sm:inline-flex items-center justify-center p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332] min-h-[38px] min-w-[38px]"
                 title="Refresh Workspace"
                 aria-label="Refresh Workspace"
               >
@@ -1100,12 +1101,14 @@ export default function App() {
               </button>
             )}
 
-            <PWAInstallButton compact />
+            <div className="hidden lg:block">
+              <PWAInstallButton compact />
+            </div>
 
             <button
               type="button"
               onClick={() => setShowChangePasswordModal(true)}
-              className="lg:hidden inline-flex items-center justify-center rounded-lg border border-[#E5DFD3] p-2 text-[#1B4332] min-h-[38px] min-w-[38px]"
+              className="lg:hidden inline-flex items-center justify-center rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] p-2 text-[#1B4332] min-h-[38px] min-w-[38px]"
               title="Edit Password"
               aria-label="Edit Password"
             >
@@ -1115,8 +1118,9 @@ export default function App() {
             <button
               type="button"
               onClick={handleLogout}
-              className="lg:hidden inline-flex items-center justify-center rounded-lg border border-[#E5DFD3] p-2 text-[#526071] min-h-[38px] min-w-[38px]"
+              className="lg:hidden inline-flex items-center justify-center rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] p-2 text-[#526071] min-h-[38px] min-w-[38px]"
               aria-label="Sign out"
+              title="Sign out"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -1452,10 +1456,13 @@ export default function App() {
                 setActiveTab(item.id);
                 setMobileMenuOpen(false);
               }}
-              className={`flex flex-col items-center justify-center h-full min-h-[44px] ${
+              className={`relative flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
                 active ? 'text-[#1B4332] font-semibold' : 'text-[#526071]'
               }`}
             >
+              {active && (
+                <span className="absolute top-0 w-7 h-0.5 rounded-full bg-[#1B4332]" />
+              )}
               <Icon className="w-5 h-5" />
               <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">
                 {item.mobileLabel || item.label}
@@ -1467,10 +1474,13 @@ export default function App() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen((v) => !v)}
-          className={`flex flex-col items-center justify-center h-full min-h-[44px] ${
+          className={`relative flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
             mobileMenuOpen || isOverflowTabActive ? 'text-[#1B4332] font-semibold' : 'text-[#526071]'
           }`}
         >
+          {(mobileMenuOpen || isOverflowTabActive) && (
+            <span className="absolute top-0 w-7 h-0.5 rounded-full bg-[#1B4332]" />
+          )}
           <Menu className="w-5 h-5" />
           <span className="text-[10px] mt-1 tracking-tight">More</span>
         </button>
@@ -1486,18 +1496,21 @@ export default function App() {
             className="w-full max-h-[85dvh] overflow-y-auto rounded-t-3xl bg-[#FAF8F4] border-t border-[#E5DFD3] p-5 pb-8 space-y-4 animate-drawer-up"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-display text-lg font-semibold text-[#1E293B]">
                 EduNex Modules
               </span>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="p-2 rounded-lg text-[#526071]"
-                aria-label="Close menu"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <PWAInstallButton compact />
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="p-2 rounded-lg text-[#526071]"
+                  aria-label="Close menu"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">

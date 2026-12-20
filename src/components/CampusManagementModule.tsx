@@ -650,21 +650,21 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            {bundle.institute.instituteType || 'School'} Structure · Accounts & Temporary Passwords
+            {bundle.institute.instituteType || 'School'} Directory &amp; Accounts
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Campus Management Control Center
+            Manage Campus
           </h1>
         </div>
 
         <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
           {(
             [
-              { id: 'classes', label: `Classes & Sections (${bundle.classes.length})`, icon: BookOpen },
+              { id: 'classes', label: `Classes (${bundle.classes.length})`, icon: BookOpen },
               { id: 'subjects', label: `Subjects (${(bundle.subjects || []).length})`, icon: BookMarked },
-              { id: 'students', label: `Students & Parents (${bundle.students.length})`, icon: GraduationCap },
+              { id: 'students', label: `Students (${bundle.students.length})`, icon: GraduationCap },
               { id: 'teachers', label: `Teachers (${bundle.teachers.length})`, icon: Users },
-              { id: 'admins', label: `Admins & Principals (${bundle.admins?.length ?? 1})`, icon: ShieldCheck },
+              { id: 'admins', label: `Admins (${bundle.admins?.length ?? 1})`, icon: ShieldCheck },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -678,7 +678,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   setErrorNotice(null);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-                  tab === item.id ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                  tab === item.id ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />

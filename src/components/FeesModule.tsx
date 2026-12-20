@@ -170,10 +170,10 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Tuition Billing · Payment Tracking · PDF Receipts · WhatsApp Reminders
+            Tuition, Receipts &amp; Reminders
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Fee Management & Ledger
+            Fee Ledger
           </h1>
         </div>
 

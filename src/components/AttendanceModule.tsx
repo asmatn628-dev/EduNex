@@ -267,12 +267,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            {canEdit
-              ? 'Daily Roll Call · Absence Alerts · Student Leave Requests'
-              : 'Personal Attendance History & Leave Requests'}
+            {canEdit ? 'Daily Roll Call & Leaves' : 'Attendance & Leave History'}
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Attendance & Leave Register
+            Attendance
           </h1>
         </div>
 
@@ -334,22 +332,39 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
       {subTab === 'rollcall' && (
         <>
-          {/* Section Attendance Summary (Admin/Teacher) */}
-          {canEdit && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {classSummaries.map(({ cls, rate, studentCount }) => (
-                <div key={cls.id} className="bg-white rounded-2xl border border-[#E5DFD3] p-4 card-interactive">
-                  <div className="text-xs text-[#526071]">
-                    {cls.room} · {studentCount} students
-                  </div>
-                  <div className="mt-1 flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#1E293B] truncate">{cls.name}</span>
-                    <span className="font-mono text-lg font-semibold text-[#1B4332] tabular-nums">
-                      {rate}%
-                    </span>
-                  </div>
-                </div>
-              ))}
+          {/* Interactive Section Attendance Filter Cards (Admin/Teacher) */}
+          {canEdit && classSummaries.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              {classSummaries.map(({ cls, rate, studentCount }) => {
+                const isSelected = selectedClassId === cls.id;
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedClassId((prev) => (prev === cls.id ? 'all' : cls.id));
+                      setPage(1);
+                    }}
+                    className={`text-left rounded-2xl border p-4 card-interactive transition-colors ${
+                      isSelected
+                        ? 'border-[#1B4332] bg-[#F3EFE6]/60'
+                        : 'border-[#E5DFD3] bg-white hover:bg-[#FAF8F4]'
+                    }`}
+                  >
+                    <div className="text-xs text-[#526071] tabular-nums">
+                      {cls.room ? `${cls.room} · ` : ''}{studentCount} students
+                    </div>
+                    <div className="mt-1 flex items-baseline justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#1E293B] truncate">
+                        {cls.name}
+                      </span>
+                      <span className="font-mono text-lg font-semibold text-[#1B4332] tabular-nums shrink-0">
+                        {rate}%
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
 

@@ -442,15 +442,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col">
       {/* Three-Zone Top Bar */}
-      <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
-        <div className="flex items-baseline gap-3 min-w-0">
-          <span className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0">
-            EduNex
-          </span>
-          <span className="hidden sm:inline text-xs font-medium text-[#526071] truncate">
-            One Platform. Every Institution.
-          </span>
-        </div>
+      <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-5 sm:px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
+        <span className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0">
+          EduNex
+        </span>
 
         <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#526071]">
           <button
@@ -516,24 +511,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           </div>
 
           {/* Contextual Guide Body (Seamless Dark Forest Surface, No Nested Cards) */}
-          <div className="p-6 sm:p-8 pt-3 flex-1 flex flex-col justify-between gap-6">
+          <div className="p-6 sm:p-8 pt-4 flex-1 flex flex-col justify-between gap-6">
             <div className="space-y-5">
               <p className="text-sm text-slate-200 leading-relaxed">
                 {mode === 'create'
-                  ? 'Provision an isolated campus environment with classes, sections, attendance tracking, automated PDF report cards, tuition fees, and payroll.'
+                  ? 'Provision an isolated campus workspace with classes, attendance tracking, automated PDF report cards, fees, and payroll.'
                   : activeGuide.heroSummary}
               </p>
 
               {/* Step-by-Step Instructions */}
-              <div className="border-t border-white/15 pt-5 space-y-3">
+              <div className="border-t border-white/15 pt-4 space-y-2.5">
                 <p className="text-xs font-semibold text-[#D4A373]">
-                  {mode === 'create'
-                    ? 'How Workspace Setup Works'
-                    : `${activeGuide.label} Sign-In Instructions`}
+                  {mode === 'create' ? 'Setup Checklist' : 'Quick Access'}
                 </p>
-                <ol className="space-y-2.5 text-xs sm:text-[13px] text-slate-200 leading-relaxed">
+                <ol className="space-y-2 text-xs sm:text-[13px] text-slate-200 leading-relaxed">
                   {(mode === 'create' ? ADMIN_SETUP_STEPS : activeGuide.steps).map((step, idx) => (
-                    <li key={step} className="flex items-start gap-3">
+                    <li key={step} className="flex items-start gap-2.5">
                       <span className="font-mono tabular-nums text-[#D4A373] font-semibold shrink-0 pt-0.5">
                         0{idx + 1}.
                       </span>
@@ -545,7 +538,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
               {/* Temporary Password Formula Breakdown (Shown Exclusively for Teacher, Parent, Student) */}
               {mode === 'login' && activeGuide.formula && (
-                <div className="border-t border-white/15 pt-5 space-y-3">
+                <div className="border-t border-white/15 pt-4 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#D4A373]">
                       {activeGuide.formula.label}
@@ -567,7 +560,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                   </div>
 
                   <div className="flex items-center justify-between text-xs pt-1 text-slate-200">
-                    <span>Example first login password</span>
+                    <span>Example first password</span>
                     <span className="font-mono font-semibold text-[#D4A373]">
                       {activeGuide.formula.result}
                     </span>
@@ -578,7 +571,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
             <div className="pt-4 border-t border-white/15 text-xs text-slate-300 leading-relaxed">
               {mode === 'create'
-                ? 'Teachers, parents, and students do not register here. Once your workspace is active, add them inside Manage Campus.'
+                ? 'Staff, parents, and students are added by an Admin inside Manage Campus.'
                 : activeGuide.policyNote}
             </div>
           </div>
@@ -587,12 +580,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         {/* Right Panel: Focused Sign-In or Admin Registration Form */}
         <section className="lg:col-span-7 order-1 lg:order-2 bg-white rounded-2xl border border-[#E5DFD3] p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
           <div>
-            {/* Workspace Switcher */}
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl mb-7">
+            {/* Mobile-Only Mode Switcher (Desktop uses Top Bar Nav) */}
+            <div className="md:hidden grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl mb-6">
               <button
                 type="button"
                 onClick={() => switchMode('login')}
-                className={`py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
+                className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
                   mode === 'login'
                     ? 'bg-white text-[#1B4332] shadow-sm'
                     : 'text-[#526071] hover:text-[#1E293B]'
@@ -603,7 +596,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               <button
                 type="button"
                 onClick={() => switchMode('create')}
-                className={`py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
+                className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
                   mode === 'create'
                     ? 'bg-white text-[#1B4332] shadow-sm'
                     : 'text-[#526071] hover:text-[#1E293B]'

@@ -347,27 +347,27 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
-              <div className="text-[11px] font-medium text-[#526071]">Institution Type & Name</div>
+            <div className="rounded-xl bg-[#FAF8F4] p-3.5">
+              <div className="text-[11px] font-medium text-[#526071]">Institution Type &amp; Name</div>
               <div className="mt-1 font-semibold text-[#1E293B]">
                 {bundle.institute.instituteType || 'School'} · {bundle.institute.name}
               </div>
             </div>
-            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
+            <div className="rounded-xl bg-[#FAF8F4] p-3.5">
               <div className="text-[11px] font-medium text-[#526071]">Academic Year</div>
-              <div className="mt-1 font-mono font-semibold text-[#1E293B]">
+              <div className="mt-1 font-mono font-semibold text-[#1E293B] tabular-nums">
                 {bundle.institute.academicYear || '—'}
               </div>
             </div>
-            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5 sm:col-span-2">
+            <div className="rounded-xl bg-[#FAF8F4] p-3.5 sm:col-span-2">
               <div className="text-[11px] font-medium text-[#526071]">Tagline</div>
               <div className="mt-1 text-[#1E293B]">{bundle.institute.tagline || '—'}</div>
             </div>
-            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
+            <div className="rounded-xl bg-[#FAF8F4] p-3.5">
               <div className="text-[11px] font-medium text-[#526071]">Phone</div>
-              <div className="mt-1 font-mono text-[#1E293B]">{bundle.institute.phone || '—'}</div>
+              <div className="mt-1 font-mono text-[#1E293B] tabular-nums">{bundle.institute.phone || '—'}</div>
             </div>
-            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
+            <div className="rounded-xl bg-[#FAF8F4] p-3.5">
               <div className="text-[11px] font-medium text-[#526071]">Address</div>
               <div className="mt-1 text-[#1E293B]">{bundle.institute.address || '—'}</div>
             </div>
@@ -563,18 +563,18 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
             <p className="text-xs text-[#526071] leading-relaxed">
               Manage your campus identity, official academic year, and uploaded student photos, worksheets, and report card assets in one workspace.
             </p>
-            <div className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] p-3.5 grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded-xl bg-[#FAF8F4] p-3.5 grid grid-cols-3 gap-2 text-xs">
               <div>
                 <div className="text-[11px] text-[#526071]">Classes</div>
-                <div className="font-mono font-semibold text-[#1E293B]">{bundle.classes.length}</div>
+                <div className="font-mono font-semibold text-[#1E293B] tabular-nums">{bundle.classes.length}</div>
               </div>
               <div>
                 <div className="text-[11px] text-[#526071]">Students</div>
-                <div className="font-mono font-semibold text-[#1E293B]">{bundle.students.length}</div>
+                <div className="font-mono font-semibold text-[#1E293B] tabular-nums">{bundle.students.length}</div>
               </div>
               <div>
                 <div className="text-[11px] text-[#526071]">Faculty</div>
-                <div className="font-mono font-semibold text-[#1E293B]">{bundle.teachers.length}</div>
+                <div className="font-mono font-semibold text-[#1E293B] tabular-nums">{bundle.teachers.length}</div>
               </div>
             </div>
           </div>
