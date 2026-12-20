@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarX2, CheckCircle2, Clock, Plus, XCircle } from 'lucide-react';
+import { CalendarX2, CheckCircle2, Clock, Edit3, Plus, XCircle } from 'lucide-react';
 import type {
   InstituteBundle,
   LeaveRequest,
@@ -9,6 +9,7 @@ import type {
 } from '../types/school';
 import { formatCurrency } from '../utils/grading';
 import { AvatarBox } from './AvatarBox';
+import { FormModal } from './FormModal';
 
 interface PayrollModuleProps {
   bundle: InstituteBundle;
@@ -37,6 +38,15 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
   const [leaveTo, setLeaveTo] = useState(today);
   const [leaveReason, setLeaveReason] = useState('');
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [editingPayroll, setEditingPayroll] = useState<{
+    id?: string;
+    teacherId: string;
+    teacherName: string;
+    baseSalary: string;
+    allowances: string;
+    deductions: string;
+    paymentStatus: 'pending' | 'paid';
+  } | null>(null);
 
   const totalNetPayroll = bundle.payroll
     .filter((p) => p.month === selectedMonth)
@@ -117,15 +127,14 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
         </div>
       </div>
 
-      {showLeaveForm && onSubmitLeave && (
-        <form
-          onSubmit={handleSubmitStaffLeave}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
-        >
-          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-            Faculty Leave Request
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <FormModal
+        isOpen={showLeaveForm && Boolean(onSubmitLeave)}
+        onClose={() => setShowLeaveForm(false)}
+        title="Faculty Leave Request"
+        size="lg"
+      >
+        <form onSubmit={handleSubmitStaffLeave} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">From Date</label>
               <input
@@ -147,7 +156,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
               />
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#526071] mb-1">Reason</label>
               <input
                 type="text"
@@ -159,7 +168,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
               />
             </div>
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setShowLeaveForm(false)}
@@ -175,7 +184,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
             </button>
           </div>
         </form>
-      )}
+      </FormModal>
 
       {/* Faculty Daily Attendance & Attention */}
       <section className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
@@ -419,31 +428,51 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                       </td>
                       {isAdmin && (
                         <td className="py-3 px-4 text-right">
-                          {status !== 'paid' ? (
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() =>
-                                onDisbursePayroll({
+                                setEditingPayroll({
                                   id: rec?.id,
                                   teacherId: tch.id,
-                                  month: selectedMonth,
-                                  baseSalary: base,
-                                  allowances: allow,
-                                  deductions: deduct,
-                                  netPay: net,
-                                  paymentStatus: 'paid',
+                                  teacherName: tch.fullName,
+                                  baseSalary: String(base),
+                                  allowances: String(allow),
+                                  deductions: String(deduct),
+                                  paymentStatus: status,
                                 })
                               }
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B]"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Disburse</span>
+                              <Edit3 className="w-3.5 h-3.5 text-[#1B4332]" />
+                              <span>Edit</span>
                             </button>
-                          ) : (
-                            <span className="font-mono text-xs text-[#526071]">
-                              {rec?.referenceNo}
-                            </span>
-                          )}
+                            {status !== 'paid' ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onDisbursePayroll({
+                                    id: rec?.id,
+                                    teacherId: tch.id,
+                                    month: selectedMonth,
+                                    baseSalary: base,
+                                    allowances: allow,
+                                    deductions: deduct,
+                                    netPay: net,
+                                    paymentStatus: 'paid',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Disburse</span>
+                              </button>
+                            ) : (
+                              <span className="font-mono text-xs text-[#526071]">
+                                {rec?.referenceNo}
+                              </span>
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -453,6 +482,129 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
           </table>
         </div>
       </section>
+
+      <FormModal
+        isOpen={Boolean(editingPayroll) && isAdmin}
+        onClose={() => setEditingPayroll(null)}
+        title={
+          editingPayroll ? `Edit Payroll · ${editingPayroll.teacherName}` : 'Edit Payroll'
+        }
+        subtitle={`Payroll month: ${selectedMonth}`}
+        size="md"
+      >
+        {editingPayroll && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const baseSalary = Math.max(0, Number(editingPayroll.baseSalary || 0));
+              const allowances = Math.max(0, Number(editingPayroll.allowances || 0));
+              const deductions = Math.max(0, Number(editingPayroll.deductions || 0));
+              onDisbursePayroll({
+                id: editingPayroll.id,
+                teacherId: editingPayroll.teacherId,
+                month: selectedMonth,
+                baseSalary,
+                allowances,
+                deductions,
+                netPay: Math.max(0, baseSalary + allowances - deductions),
+                paymentStatus: editingPayroll.paymentStatus,
+              });
+              setEditingPayroll(null);
+            }}
+            className="space-y-4"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">
+                  Base Salary ($)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editingPayroll.baseSalary}
+                  onChange={(e) =>
+                    setEditingPayroll((prev) =>
+                      prev ? { ...prev, baseSalary: e.target.value } : null
+                    )
+                  }
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">
+                  Allowances ($)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editingPayroll.allowances}
+                  onChange={(e) =>
+                    setEditingPayroll((prev) =>
+                      prev ? { ...prev, allowances: e.target.value } : null
+                    )
+                  }
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">
+                  Deductions ($)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editingPayroll.deductions}
+                  onChange={(e) =>
+                    setEditingPayroll((prev) =>
+                      prev ? { ...prev, deductions: e.target.value } : null
+                    )
+                  }
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Payment Status
+              </label>
+              <select
+                value={editingPayroll.paymentStatus}
+                onChange={(e) =>
+                  setEditingPayroll((prev) =>
+                    prev
+                      ? { ...prev, paymentStatus: e.target.value as 'pending' | 'paid' }
+                      : null
+                  )
+                }
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              >
+                <option value="pending">Pending</option>
+                <option value="paid">Paid / Disbursed</option>
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingPayroll(null)}
+                className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+              >
+                Save Payroll Entry
+              </button>
+            </div>
+          </form>
+        )}
+      </FormModal>
     </div>
   );
 };

@@ -154,7 +154,7 @@ let cachedHealth: { status: CloudPersistenceStatus; checkedAt: number } | null =
 const instituteCache = new Map<string, CachedInstituteState>();
 
 const COLS_CLASS = ['id', 'name', 'gradeLevel', 'section', 'classTeacherId', 'room', 'subjects', 'academicYear'];
-const COLS_SUBJECT = ['id', 'code', 'name', 'department', 'description', 'credits', 'weeklyPeriods', 'passingScore', 'maxScore', 'teacherIds', 'classIds', 'status', 'createdAt'];
+const COLS_SUBJECT = ['id', 'code', 'name', 'gradeLevel', 'department', 'description', 'credits', 'weeklyPeriods', 'passingScore', 'maxScore', 'teacherIds', 'classIds', 'status', 'createdAt'];
 const COLS_TEACHER = ['id', 'employeeNo', 'fullName', 'email', 'phone', 'department', 'subjects', 'avatarUrl', 'baseSalary', 'allowances', 'deductions', 'status'];
 const COLS_STUDENT = ['id', 'admissionNo', 'fullName', 'classId', 'section', 'rollNo', 'phone', 'guardianName', 'guardianEmail', 'guardianPhone', 'bloodGroup', 'dob', 'address', 'photoUrl', 'photoKey', 'status'];
 const COLS_TIMETABLE = ['id', 'classId', 'dayOfWeek', 'periodNumber', 'startTime', 'endTime', 'subject', 'teacherId', 'room'];
@@ -897,14 +897,14 @@ export async function loadInstituteSnapshot(
 export async function createInstituteSnapshot(params: {
   institute: Institute;
   adminUser: StoredUser;
-  starterClass: ClassSection;
+  starterClass?: ClassSection;
   starterSubjects?: SubjectRecord[];
   starterTimetable?: TimetableSlot[];
-  welcomeAnnouncement: Announcement;
+  welcomeAnnouncement?: Announcement;
 }): Promise<void> {
   const bucket: InstituteDataBucket = {
     institute: params.institute,
-    classes: [params.starterClass],
+    classes: params.starterClass ? [params.starterClass] : [],
     subjects: params.starterSubjects || [],
     timetable: params.starterTimetable || [],
     students: [],
@@ -917,7 +917,7 @@ export async function createInstituteSnapshot(params: {
     payroll: [],
     teacherAttendance: [],
     calendarEvents: [],
-    announcements: [params.welcomeAnnouncement],
+    announcements: params.welcomeAnnouncement ? [params.welcomeAnnouncement] : [],
     processedMutationIds: [],
   };
   const users = [params.adminUser];
@@ -925,12 +925,16 @@ export async function createInstituteSnapshot(params: {
   if (canUseCloud()) {
     const db = getAdminFirestore()!;
     try {
-      // Sparse initialization: skip writing completely empty shards (attendance, grades, finance stay version 0 until needed)
-      const storageModes = await Promise.all([
+      // Sparse initialization: skip writing empty shards until data is actually added
+      const writes: Array<Promise<'r2-worker' | 'firestore-shards'>> = [
         writeShard(db, params.institute.id, 'roster', packRoster(params.institute, bucket)),
-        writeShard(db, params.institute.id, 'notices', packNotices(bucket)),
         writeShard(db, params.institute.id, 'accounts', packAccounts(users)),
-      ]);
+      ];
+      const hasNotices = bucket.announcements.length > 0 || bucket.calendarEvents.length > 0;
+      if (hasNotices) {
+        writes.push(writeShard(db, params.institute.id, 'notices', packNotices(bucket)));
+      }
+      const storageModes = await Promise.all(writes);
 
       const storageBackend = storageModes.every((m) => m === 'r2-worker')
         ? 'r2-worker'
@@ -941,7 +945,7 @@ export async function createInstituteSnapshot(params: {
         attendance: 0,
         grades: 0,
         finance: 0,
-        notices: 1,
+        notices: hasNotices ? 1 : 0,
         accounts: 1,
       };
 
@@ -955,7 +959,7 @@ export async function createInstituteSnapshot(params: {
           academicYear: params.institute.academicYear,
           createdAt: params.institute.createdAt,
         }) as unknown as Institute,
-        counts: { students: 0, teachers: 0, classes: 1 },
+        counts: { students: 0, teachers: 0, classes: bucket.classes.length },
         versions,
         processedMutationIds: [],
         storageBackend,

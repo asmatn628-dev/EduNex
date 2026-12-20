@@ -717,10 +717,125 @@ describe('Role-scoped bundles & optimistic client updates', () => {
     assert.equal(afterGrades.grades[0].percentage, 90);
     assert.equal(afterGrades.grades[0].letterGrade, 'A-');
   });
+
+  it('does not auto-add default subjects or rooms when creating classes or teachers', () => {
+    const { bucket, admin } = createFixtures();
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-clean',
+        gradeLevel: 'Grade 8',
+        section: 'C',
+      })
+    );
+    const cls = bucket.classes.find((c) => c.id === 'cls-clean');
+    assert.ok(cls);
+    assert.deepEqual(cls.subjects, []);
+    assert.equal(cls.room, '');
+
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_TEACHER', {
+        id: 'tch-clean',
+        fullName: 'Sam Patel',
+      })
+    );
+    const tch = bucket.teachers.find((t) => t.id === 'tch-clean');
+    assert.ok(tch);
+    assert.deepEqual(tch.subjects, []);
+  });
+
+  it('persists subject gradeLevel and supports bidirectional syncLinkedSubjects on sections', () => {
+    const { bucket, admin, store } = createFixtures();
+
+    // Add a second section under Grade 10 and two Grade 10 subjects
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-10b',
+        gradeLevel: 'Grade 10',
+        section: 'B',
+      })
+    );
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_SUBJECT', {
+        id: 'sub-phy',
+        code: 'PHY-10',
+        name: 'Physics',
+        gradeLevel: 'Grade 10',
+        classIds: ['cls-10a'],
+        teacherIds: ['tch-1'],
+        status: 'active',
+      })
+    );
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_SUBJECT', {
+        id: 'sub-chem',
+        code: 'CHEM-10',
+        name: 'Chemistry',
+        gradeLevel: 'Grade 10',
+        classIds: ['cls-10a'],
+        teacherIds: ['tch-1'],
+        status: 'active',
+      })
+    );
+
+    assert.equal(bucket.subjects.find((s) => s.id === 'sub-phy')?.gradeLevel, 'Grade 10');
+
+    // Sync section cls-10a to keep Chemistry and drop Physics & Mathematics
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-10a',
+        gradeLevel: 'Grade 10',
+        section: 'A',
+        linkSubjectIds: ['sub-chem'],
+        syncLinkedSubjects: true,
+      })
+    );
+
+    const cls10a = bucket.classes.find((c) => c.id === 'cls-10a');
+    assert.ok(cls10a);
+    assert.deepEqual(cls10a.subjects, ['Chemistry']);
+    assert.ok(bucket.subjects.find((s) => s.id === 'sub-chem')?.classIds.includes('cls-10a'));
+    assert.ok(!bucket.subjects.find((s) => s.id === 'sub-phy')?.classIds.includes('cls-10a'));
+    assert.ok(!bucket.subjects.find((s) => s.id === 'sub-math')?.classIds.includes('cls-10a'));
+
+    // Mirror optimistic behavior on client bundle
+    const bundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    const optimisticAfter = applyOptimisticMutation(
+      bundle,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-10a',
+        gradeLevel: 'Grade 10',
+        section: 'A',
+        linkSubjectIds: ['sub-phy', 'sub-chem'],
+        syncLinkedSubjects: true,
+      }),
+      admin.displayName
+    );
+    const optCls = optimisticAfter.classes.find((c) => c.id === 'cls-10a');
+    assert.ok(optCls?.subjects.includes('Physics'));
+    assert.ok(optCls?.subjects.includes('Chemistry'));
+    assert.ok(optimisticAfter.subjects.find((s) => s.id === 'sub-phy')?.classIds.includes('cls-10a'));
+  });
 });
 
 describe('Express API surface', () => {
-  it('serves /api/health and enforces auth on protected endpoints', async () => {
+  it('serves /api/health, enforces auth, and renews saved session via /api/auth/me', async () => {
+    const fs = await import('fs');
+    const os = await import('os');
+    const path = await import('path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-test-'));
+    process.env.STORE_DIR = tmpDir;
     process.env.DISABLE_SERVER_LISTEN = 'true';
     const { createApiApp } = await import('../server.ts');
     const app = createApiApp();
@@ -737,8 +852,47 @@ describe('Express API surface', () => {
 
       const unauthedBundle = await fetch(`http://127.0.0.1:${port}/api/institute/bundle`);
       assert.equal(unauthedBundle.status, 401);
+
+      // Register a temporary test campus and verify /api/auth/me issues a refreshed sliding token
+      const uniqueSuffix = Date.now().toString(36);
+      const regRes = await fetch(`http://127.0.0.1:${port}/api/auth/register-institute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instituteName: `EduNex Test Academy ${uniqueSuffix}`,
+          instituteType: 'K-12 School',
+          academicYear: '2026-2027',
+          adminName: 'Test Principal',
+          adminTitle: 'Principal',
+          email: `principal.${uniqueSuffix}@example.com`,
+          phone: `+1555${Math.floor(1000000 + Math.random() * 8999999)}`,
+          password: 'TestPassword123!',
+        }),
+      });
+      assert.equal(regRes.status, 200);
+      const regJson = (await regRes.json()) as {
+        token: string;
+        user: { id: string; instituteId: string; role: string };
+        institute: { id: string; name: string };
+      };
+      assert.ok(regJson.token);
+      assert.equal(regJson.user.role, 'admin');
+
+      const meRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${regJson.token}` },
+      });
+      assert.equal(meRes.status, 200);
+      const meJson = (await meRes.json()) as {
+        token: string;
+        user: { id: string; instituteId: string; role: string };
+        institute?: { id: string; name: string };
+      };
+      assert.ok(meJson.token);
+      assert.equal(meJson.user.id, regJson.user.id);
+      assert.equal(meJson.institute?.id, regJson.institute.id);
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
 });
+

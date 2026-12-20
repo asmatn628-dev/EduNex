@@ -104,80 +104,6 @@ export async function createInstituteInFirestore(params: {
     linkedStudentIds: [],
   };
 
-  const classId = `cls-${Date.now()}`;
-  const starterClass: ClassSection = {
-    id: classId,
-    instituteId,
-    name: 'Grade 10 - Section A',
-    gradeLevel: 'Grade 10',
-    section: 'A',
-    classTeacherId: '',
-    room: 'Room 101',
-    subjects: ['Mathematics', 'Physics', 'English Literature', 'Chemistry'],
-    academicYear: institute.academicYear,
-  };
-
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const starterSubjects: SubjectRecord[] = [
-    {
-      id: `sub-${Date.now()}-1`,
-      instituteId,
-      code: 'MATH-101',
-      name: 'Mathematics',
-      department: 'Mathematics & Logic',
-      description: 'Algebra, geometry, and problem solving.',
-      credits: 4,
-      weeklyPeriods: 5,
-      passingScore: 60,
-      maxScore: 100,
-      teacherIds: [],
-      classIds: [classId],
-      status: 'active',
-      createdAt: todayStr,
-    },
-    {
-      id: `sub-${Date.now()}-2`,
-      instituteId,
-      code: 'PHYS-101',
-      name: 'Physics',
-      department: 'Natural Sciences',
-      description: 'Mechanics, waves, and scientific inquiry.',
-      credits: 4,
-      weeklyPeriods: 4,
-      passingScore: 60,
-      maxScore: 100,
-      teacherIds: [],
-      classIds: [classId],
-      status: 'active',
-      createdAt: todayStr,
-    },
-  ];
-
-  const starterTimetable: TimetableSlot[] = [
-    {
-      id: `tt-${classId}-Mon-1`,
-      instituteId,
-      classId,
-      dayOfWeek: 'Mon',
-      periodNumber: 1,
-      startTime: '08:30',
-      endTime: '09:20',
-      subject: 'Mathematics',
-      room: 'Room 101',
-    },
-    {
-      id: `tt-${classId}-Tue-1`,
-      instituteId,
-      classId,
-      dayOfWeek: 'Tue',
-      periodNumber: 1,
-      startTime: '08:30',
-      endTime: '09:20',
-      subject: 'Physics',
-      room: 'Lab A',
-    },
-  ];
-
   try {
     const batch = writeBatch(db);
     batch.set(
@@ -195,13 +121,6 @@ export async function createInstituteInFirestore(params: {
       displayName: params.adminName.trim(),
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'institutes', instituteId, 'classes', classId), starterClass);
-    for (const sub of starterSubjects) {
-      batch.set(doc(db, 'institutes', instituteId, 'subjects', sub.id), sub);
-    }
-    for (const slot of starterTimetable) {
-      batch.set(doc(db, 'institutes', instituteId, 'timetable', slot.id), slot);
-    }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `institutes/${instituteId}`);
@@ -246,7 +165,7 @@ export async function joinOrLoadInstituteInFirestore(params: {
   }
 
   if (!institute) {
-    throw new Error(`No institute found in Firestore with code ${params.instituteCode}`);
+    throw new Error(`No school found with code ${params.instituteCode}`);
   }
 
   const memberPath = `institutes/${institute.id}/members/${params.uid}`;
@@ -373,7 +292,7 @@ export async function loadBundleFromFirestore(
   try {
     const instSnap = await getDoc(doc(db, 'institutes', instituteId));
     if (!instSnap.exists()) {
-      throw new Error('Institute document not found in Firestore database edunex');
+      throw new Error('School workspace not found.');
     }
     const institute = { id: instSnap.id, ...(instSnap.data() as Omit<Institute, 'id'>) };
 

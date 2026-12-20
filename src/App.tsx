@@ -27,6 +27,7 @@ import { AvatarBox } from './components/AvatarBox';
 import { CalendarAndNoticesModule } from './components/CalendarAndNoticesModule';
 import { CampusManagementModule } from './components/CampusManagementModule';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ConfirmActionModal, type ConfirmActionState } from './components/ConfirmActionModal';
 import { DashboardOverview } from './components/DashboardOverview';
 import { FeesModule } from './components/FeesModule';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
@@ -45,10 +46,13 @@ import {
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   applyOptimisticMutation,
+  clearSavedSession,
   loadCachedBundle,
   loadPendingQueue,
+  loadSavedSession,
   saveCachedBundle,
   savePendingQueue,
+  saveSavedSession,
 } from './services/offlineSync';
 import type {
   Institute,
@@ -71,30 +75,69 @@ type NavTab =
   | 'calendar'
   | 'settings';
 
+const VALID_TABS: NavTab[] = [
+  'overview',
+  'manage',
+  'subjects',
+  'attendance',
+  'grades',
+  'analytics',
+  'cards',
+  'fees',
+  'payroll',
+  'calendar',
+  'settings',
+];
+
 export default function App() {
   const isOnline = useOnlineStatus();
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [bundle, setBundle] = useState<InstituteBundle | null>(null);
-  const [pendingQueue, setPendingQueue] = useState<PendingSyncMutation[]>([]);
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const initialSessionRef = useRef(loadSavedSession());
+  const initialSession = initialSessionRef.current;
+
+  const [token, setToken] = useState<string | null>(() => initialSession?.token ?? null);
+  const [user, setUser] = useState<SessionUser | null>(() => initialSession?.user ?? null);
+  const [bundle, setBundle] = useState<InstituteBundle | null>(() =>
+    initialSession
+      ? loadCachedBundle(initialSession.user.instituteId, initialSession.user.id)
+      : null
+  );
+  const [pendingQueue, setPendingQueue] = useState<PendingSyncMutation[]>(() =>
+    initialSession
+      ? loadPendingQueue(initialSession.user.instituteId, initialSession.user.id)
+      : []
+  );
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    const savedTab = initialSession?.activeTab as NavTab | undefined;
+    return savedTab && VALID_TABS.includes(savedTab) ? savedTab : 'overview';
+  });
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<'firebase' | 'server'>('server');
+  const [authMode, setAuthMode] = useState<'firebase' | 'server'>(
+    () => initialSession?.authMode ?? 'server'
+  );
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [preselectedTestSubject, setPreselectedTestSubject] = useState<string | null>(null);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    (ConfirmActionState & {
+      type: PendingSyncMutation['type'];
+      payloadData: unknown;
+      notice?: string;
+    }) | null
+  >(null);
 
-  const tokenRef = useRef<string | null>(null);
+  const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
-  const authModeRef = useRef<'firebase' | 'server'>('server');
+  const authModeRef = useRef<'firebase' | 'server'>(authMode);
   authModeRef.current = authMode;
-  const bundleRef = useRef<InstituteBundle | null>(null);
+  const bundleRef = useRef<InstituteBundle | null>(bundle);
   bundleRef.current = bundle;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeTabRef = useRef<NavTab>(activeTab);
+  activeTabRef.current = activeTab;
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -207,6 +250,14 @@ export default function App() {
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
+            if (res.status === 401 && queue.length === 0) {
+              clearSavedSession();
+              setToken(null);
+              setUser(null);
+              bundleRef.current = null;
+              setBundle(null);
+              return;
+            }
             throw new Error(
               (data as { error?: string }).error ||
                 (res.status === 401
@@ -231,7 +282,7 @@ export default function App() {
         setSyncError(
           err instanceof Error
             ? err.message
-            : 'Unable to synchronize workspace records. Please check your connection or Firestore rules.'
+            : 'Unable to synchronize workspace records. Please check your connection and try again.'
         );
       } finally {
         setSyncing(false);
@@ -239,6 +290,67 @@ export default function App() {
     },
     []
   );
+
+  // Silently validate & sliding-refresh restored server session on startup
+  useEffect(() => {
+    const restored = initialSessionRef.current;
+    if (!restored || restored.authMode !== 'server' || !navigator.onLine) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${restored.token}` },
+        });
+        if (cancelled) return;
+        if (res.status === 401) {
+          clearSavedSession();
+          setToken(null);
+          setUser(null);
+          bundleRef.current = null;
+          setBundle(null);
+          setPendingQueue([]);
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          token?: string;
+          user?: SessionUser;
+          institute?: Institute;
+        } | null;
+        if (!data?.user) return;
+        const nextToken = data.token || restored.token;
+        setToken(nextToken);
+        tokenRef.current = nextToken;
+        setUser(data.user);
+        saveSavedSession({
+          token: nextToken,
+          user: data.user,
+          institute: data.institute ?? restored.institute,
+          authMode: 'server',
+          activeTab: activeTabRef.current,
+          savedAt: new Date().toISOString(),
+        });
+      } catch {
+        // Offline or transient network error — keep restored session active
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist active tab in saved session
+  useEffect(() => {
+    if (!token || !user) return;
+    saveSavedSession({
+      token,
+      user,
+      institute: bundleRef.current?.institute ?? initialSessionRef.current?.institute,
+      authMode,
+      activeTab,
+      savedAt: new Date().toISOString(),
+    });
+  }, [token, user, authMode, activeTab]);
 
   // Sync automatically when coming back online
   useEffect(() => {
@@ -271,9 +383,18 @@ export default function App() {
     authModeRef.current = nextMode;
     setSyncError(null);
     setToken(payload.token);
+    tokenRef.current = payload.token;
     setUser(payload.user);
     setPreviewRole(null);
     setActiveTab('overview');
+    saveSavedSession({
+      token: payload.token,
+      user: payload.user,
+      institute: payload.institute,
+      authMode: nextMode,
+      activeTab: 'overview',
+      savedAt: new Date().toISOString(),
+    });
 
     const cached = loadCachedBundle(payload.user.instituteId, payload.user.id);
     const queued = loadPendingQueue(payload.user.instituteId, payload.user.id);
@@ -289,9 +410,11 @@ export default function App() {
     if (authMode === 'firebase' || auth.currentUser) {
       void signOut(auth).catch(() => {});
     }
+    clearSavedSession();
     setAuthMode('server');
     authModeRef.current = 'server';
     setToken(null);
+    tokenRef.current = null;
     setUser(null);
     bundleRef.current = null;
     setBundle(null);
@@ -300,7 +423,7 @@ export default function App() {
     setSearchModalOpen(false);
   };
 
-  const enqueueMutation = useCallback(
+  const commitMutation = useCallback(
     (type: PendingSyncMutation['type'], payloadData: unknown, notice?: string) => {
       if (!user || !bundle) return;
       const mutation: PendingSyncMutation = {
@@ -315,6 +438,17 @@ export default function App() {
       setBundle(optimisticBundle);
       saveCachedBundle(user.instituteId, user.id, optimisticBundle);
 
+      if (type === 'UPDATE_INSTITUTE' && tokenRef.current) {
+        saveSavedSession({
+          token: tokenRef.current,
+          user,
+          institute: optimisticBundle.institute,
+          authMode: authModeRef.current,
+          activeTab: activeTabRef.current,
+          savedAt: new Date().toISOString(),
+        });
+      }
+
       const nextQueue = savePendingQueue(user.instituteId, user.id, [...pendingQueue, mutation]);
       setPendingQueue(nextQueue);
 
@@ -325,6 +459,269 @@ export default function App() {
       }
     },
     [user, bundle, pendingQueue, flushSyncQueue, showToast]
+  );
+
+  const describeMutation = useCallback(
+    (type: PendingSyncMutation['type'], payloadData: unknown): ConfirmActionState => {
+      const p = (payloadData || {}) as Record<string, unknown>;
+      const label =
+        (typeof p.name === 'string' && p.name.trim()) ||
+        (typeof p.fullName === 'string' && p.fullName.trim()) ||
+        (typeof p.title === 'string' && p.title.trim()) ||
+        (typeof p.subject === 'string' && p.subject.trim()) ||
+        (typeof p.assessmentName === 'string' && p.assessmentName.trim()) ||
+        '';
+
+      switch (type) {
+        case 'DELETE_CLASS':
+          return {
+            variant: 'delete',
+            title: 'Delete Class & Section?',
+            description:
+              'Removing this class will delete its timetable slots and unlink it from any subjects. Are you sure you want to continue?',
+            confirmLabel: 'Delete Class',
+          };
+        case 'DELETE_STUDENT':
+          return {
+            variant: 'delete',
+            title: 'Delete Student Record?',
+            description:
+              'Removing this student will also delete their attendance, grades, fee invoices, and leave requests.',
+            confirmLabel: 'Delete Student',
+          };
+        case 'DELETE_TEACHER':
+          return {
+            variant: 'delete',
+            title: 'Remove Faculty Member?',
+            description:
+              'Removing this teacher will unassign them from classes, subjects, and scheduled timetable periods.',
+            confirmLabel: 'Delete Faculty',
+          };
+        case 'DELETE_SUBJECT':
+          return {
+            variant: 'delete',
+            title: 'Delete Subject?',
+            description:
+              'This subject will be removed from the campus catalog and unassigned from linked classes and teachers.',
+            confirmLabel: 'Delete Subject',
+          };
+        case 'DELETE_GRADE':
+          return {
+            variant: 'delete',
+            title: 'Delete Grade Entry?',
+            description:
+              'This assessment score will be permanently removed from the student gradebook and GPA calculations.',
+            confirmLabel: 'Delete Grade',
+          };
+        case 'DELETE_CALENDAR_EVENT':
+          return {
+            variant: 'delete',
+            title: 'Delete Calendar Event?',
+            description: 'This event will be removed from the campus schedule.',
+            confirmLabel: 'Delete Event',
+          };
+        case 'DELETE_TIMETABLE_SLOT':
+          return {
+            variant: 'delete',
+            title: 'Delete Timetable Period?',
+            description: 'This class period will be removed from the weekly timetable.',
+            confirmLabel: 'Delete Slot',
+          };
+        case 'UPSERT_CLASS':
+          return {
+            variant: 'save',
+            title: 'Save Class & Section?',
+            description: label
+              ? `Save changes for class "${label}"?`
+              : 'Save this class section record?',
+            confirmLabel: 'Save Class',
+          };
+        case 'UPSERT_SUBJECT':
+          return {
+            variant: 'save',
+            title: 'Save Subject?',
+            description: label
+              ? `Save subject "${label}" and its class/faculty assignments?`
+              : 'Save changes to this subject?',
+            confirmLabel: 'Save Subject',
+          };
+        case 'UPSERT_STUDENT':
+          return {
+            variant: 'save',
+            title: 'Save Student Profile?',
+            description: label
+              ? `Save student details for "${label}"?`
+              : 'Save changes to this student record?',
+            confirmLabel: 'Save Student',
+          };
+        case 'UPSERT_TEACHER':
+          return {
+            variant: 'save',
+            title: 'Save Faculty Profile?',
+            description: label
+              ? `Save faculty profile for "${label}"?`
+              : 'Save changes to this faculty profile?',
+            confirmLabel: 'Save Faculty',
+          };
+        case 'UPSERT_ATTENDANCE':
+          return {
+            variant: 'save',
+            title: 'Save Attendance?',
+            description: `Record "${String(p.status || 'present')}" attendance for ${String(
+              p.date || 'today'
+            )}?`,
+            confirmLabel: 'Save Attendance',
+          };
+        case 'UPSERT_BATCH_ATTENDANCE': {
+          const count = Array.isArray(p.entries) ? p.entries.length : 0;
+          return {
+            variant: 'save',
+            title: 'Save Batch Attendance?',
+            description: `Mark ${count} visible student(s) present for daily roll call?`,
+            confirmLabel: 'Save Roll Call',
+          };
+        }
+        case 'UPSERT_TEACHER_ATTENDANCE':
+          return {
+            variant: 'save',
+            title: 'Save Faculty Attendance?',
+            description: `Record faculty attendance status "${String(p.status || 'present')}"?`,
+            confirmLabel: 'Save Attendance',
+          };
+        case 'UPSERT_GRADE':
+          return {
+            variant: 'save',
+            title: 'Save Grade?',
+            description: label
+              ? `Save assessment grade for "${label}"?`
+              : 'Save this assessment grade?',
+            confirmLabel: 'Save Grade',
+          };
+        case 'UPSERT_BATCH_GRADES': {
+          const count = Array.isArray(p.entries) ? p.entries.length : 0;
+          return {
+            variant: 'save',
+            title: 'Save Section Test Scores?',
+            description: `Save ${count} student score(s) to the gradebook?`,
+            confirmLabel: 'Save Scores',
+          };
+        }
+        case 'UPSERT_HOMEWORK':
+          return {
+            variant: 'save',
+            title: 'Save Homework Assignment?',
+            description: label
+              ? `Save homework assignment "${label}"?`
+              : 'Save this homework assignment?',
+            confirmLabel: 'Save Homework',
+          };
+        case 'TOGGLE_HOMEWORK_SUBMISSION':
+          return {
+            variant: 'save',
+            title: 'Update Homework Status?',
+            description: `Mark this homework submission as "${String(p.status || 'submitted')}"?`,
+            confirmLabel: 'Save Status',
+          };
+        case 'UPSERT_FEE':
+          return {
+            variant: 'save',
+            title: 'Save Fee Invoice?',
+            description: label
+              ? `Save fee invoice "${label}"?`
+              : 'Save this student fee invoice?',
+            confirmLabel: 'Save Invoice',
+          };
+        case 'RECORD_FEE_PAYMENT':
+          return {
+            variant: 'save',
+            title: 'Record Fee Payment?',
+            description: `Record a payment of $${Number(p.paymentAmount || 0)} via ${String(
+              p.paymentMethod || 'payment'
+            )}?`,
+            confirmLabel: 'Save Payment',
+          };
+        case 'UPSERT_PAYROLL':
+          return {
+            variant: 'save',
+            title: 'Save Payroll Record?',
+            description: `Confirm saving payroll for ${String(p.month || 'this month')}?`,
+            confirmLabel: 'Save Payroll',
+          };
+        case 'UPSERT_CALENDAR_EVENT':
+          return {
+            variant: 'save',
+            title: 'Save Calendar Event?',
+            description: label
+              ? `Save calendar event "${label}"?`
+              : 'Save this calendar event?',
+            confirmLabel: 'Save Event',
+          };
+        case 'CREATE_ANNOUNCEMENT':
+          return {
+            variant: 'save',
+            title: 'Publish Announcement?',
+            description: label
+              ? `Publish notice "${label}" to selected campus roles?`
+              : 'Publish this campus announcement?',
+            confirmLabel: 'Publish Notice',
+          };
+        case 'UPSERT_TIMETABLE_SLOT':
+          return {
+            variant: 'save',
+            title: 'Save Timetable Period?',
+            description: label
+              ? `Save "${label}" (${String(p.dayOfWeek || '')} Period ${String(
+                  p.periodNumber || ''
+                )}) to the weekly timetable?`
+              : 'Save this timetable period?',
+            confirmLabel: 'Save Period',
+          };
+        case 'SUBMIT_LEAVE_REQUEST':
+          return {
+            variant: 'save',
+            title: 'Submit Leave Request?',
+            description: `Submit leave request from ${String(p.startDate || '')} to ${String(
+              p.endDate || ''
+            )}?`,
+            confirmLabel: 'Submit Leave',
+          };
+        case 'REVIEW_LEAVE_REQUEST':
+          return {
+            variant: 'save',
+            title: `${p.status === 'approved' ? 'Approve' : 'Reject'} Leave Request?`,
+            description: `Mark this leave request as ${String(p.status || 'reviewed')}?`,
+            confirmLabel: p.status === 'approved' ? 'Approve Leave' : 'Reject Leave',
+          };
+        case 'UPDATE_INSTITUTE':
+          return {
+            variant: 'save',
+            title: 'Save Institution Settings?',
+            description: 'Save updated campus profile details and branding settings?',
+            confirmLabel: 'Save Settings',
+          };
+        default:
+          return {
+            variant: 'save',
+            title: 'Confirm Save?',
+            description: 'Save these changes?',
+            confirmLabel: 'Confirm & Save',
+          };
+      }
+    },
+    []
+  );
+
+  const enqueueMutation = useCallback(
+    (type: PendingSyncMutation['type'], payloadData: unknown, notice?: string) => {
+      const meta = describeMutation(type, payloadData);
+      setPendingConfirm({
+        ...meta,
+        type,
+        payloadData,
+        notice,
+      });
+    },
+    [describeMutation]
   );
 
   if (!token || !user) {
@@ -339,6 +736,14 @@ export default function App() {
         mandatory={Boolean(user.mustChangePassword)}
         onPasswordUpdated={(updatedUser) => {
           setUser(updatedUser);
+          saveSavedSession({
+            token,
+            user: updatedUser,
+            institute: bundleRef.current?.institute,
+            authMode,
+            activeTab,
+            savedAt: new Date().toISOString(),
+          });
           setShowChangePasswordModal(false);
         }}
         onCancelOrLogout={() => {
@@ -407,7 +812,7 @@ export default function App() {
     { id: 'fees', label: 'Fee Ledger', icon: Wallet, roles: ['admin', 'parent', 'student'] },
     { id: 'payroll', label: 'Staff Payroll', icon: Users, roles: ['admin', 'teacher'] },
     { id: 'calendar', label: 'Calendar & Schedule', icon: CalendarDays, roles: ['admin', 'teacher', 'parent', 'student'] },
-    { id: 'settings', label: 'Settings & R2', icon: Settings, roles: ['admin'] },
+    { id: 'settings', label: 'Settings', icon: Settings, roles: ['admin'] },
   ];
 
   const visibleNav = navItems.filter((n) => n.roles.includes(effectiveRole));
@@ -809,6 +1214,22 @@ export default function App() {
         onSelectModule={(tabId) => setActiveTab(tabId as NavTab)}
       />
 
+      {/* Global Save / Delete Confirmation Modal */}
+      <ConfirmActionModal
+        open={Boolean(pendingConfirm)}
+        variant={pendingConfirm?.variant}
+        title={pendingConfirm?.title}
+        description={pendingConfirm?.description}
+        confirmLabel={pendingConfirm?.confirmLabel}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          if (!pendingConfirm) return;
+          const action = pendingConfirm;
+          setPendingConfirm(null);
+          commitMutation(action.type, action.payloadData, action.notice);
+        }}
+      />
+
       {/* Mobile Fixed Bottom Navigation Bar (<= 15% combined sticky height) */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E5DFD3] h-16 pb-safe grid grid-cols-5 items-center no-print">
         {primaryMobileTabs.map((item) => {
@@ -848,8 +1269,14 @@ export default function App() {
 
       {/* Mobile More Drawer Sheet */}
       {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-end no-print">
-          <div className="w-full rounded-t-3xl bg-[#FAF8F4] border-t border-[#E5DFD3] p-5 pb-8 space-y-4 animate-drawer-up">
+        <div
+          className="lg:hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-end no-print"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="w-full max-h-[85dvh] overflow-y-auto rounded-t-3xl bg-[#FAF8F4] border-t border-[#E5DFD3] p-5 pb-8 space-y-4 animate-drawer-up"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <span className="font-display text-lg font-semibold text-[#1E293B]">
                 EduNex Modules

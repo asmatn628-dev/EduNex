@@ -106,7 +106,7 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
       'Full institutional oversight: configure classes and sections, onboard teachers and students, manage fee ledgers, and run faculty payroll.',
     steps: [
       'Enter the phone number or administrator email registered when your campus was created.',
-      'Or use Continue with Google below for one-tap Firebase authentication using your linked admin email.',
+      'Or use Continue with Google below for one-tap sign-in using your linked admin email.',
       'Co-administrators added inside Manage Campus sign in here using their assigned phone number or Google email.',
     ],
     policyNote:
@@ -197,7 +197,7 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
 
 const ADMIN_SETUP_STEPS = [
   'Create an isolated workspace for your School, Academy, College, or Coaching Center.',
-  'Optionally verify your administrator email with Google for one-tap Firebase login later.',
+  'Optionally verify your administrator email with Google for one-tap sign-in later.',
   'Set a phone number and password so you can also sign in offline or from any device.',
 ];
 
@@ -408,11 +408,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       const rawMessage = err instanceof Error ? err.message : '';
       if (code === 'auth/configuration-not-found' || rawMessage.includes('configuration-not-found')) {
         setError(
-          'Firebase Authentication is not configured yet for this domain. Sign in or register directly with Phone / Email & Password below.'
+          'Google sign-in is not configured for this domain yet. Sign in or register directly with Phone / Email & Password below.'
         );
       } else if (code === 'auth/operation-not-allowed') {
         setError(
-          'Google sign-in provider is disabled in Firebase Authentication. Enable Google in Firebase Console or use Phone / Email & Password below.'
+          'Google sign-in is currently unavailable. Please sign in using Phone / Email & Password below.'
         );
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setError('Google sign-in popup was closed before completing verification.');
@@ -421,7 +421,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       } else if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setError(
-          `Domain "${host}" is not listed in Firebase Authorized Domains. Add it in Firebase Console or use Phone / Email & Password below.`
+          `Google sign-in is not enabled for "${host}". Use Phone / Email & Password below.`
         );
       } else {
         setError(rawMessage || 'Google sign-in failed.');
@@ -791,7 +791,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
                 {institutesLoaded && institutes.length === 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4 text-xs text-amber-900">
-                    <span>No schools or academies are registered yet on this server.</span>
+                    <span>No schools or academies are registered yet.</span>
                     <button
                       type="button"
                       onClick={() => switchMode('create')}
@@ -1232,7 +1232,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
           <div className="mt-8 pt-4 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-xs text-[#526071]">
             <span>Isolated multi-institute workspaces</span>
-            <span>Offline Sync · Cloudflare R2 Storage</span>
+            <span>Offline Sync · Role-Scoped Portals</span>
           </div>
         </section>
       </main>

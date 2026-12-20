@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   BookMarked,
   BookOpen,
   Building2,
   Check,
+  ChevronRight,
   Copy,
   Edit3,
   GraduationCap,
   KeyRound,
   Plus,
   RotateCcw,
+  Settings,
   ShieldCheck,
   Trash2,
   Users,
@@ -23,6 +26,8 @@ import type {
   SubjectRecord,
   TeacherProfile,
 } from '../types/school';
+import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
+import { FormModal } from './FormModal';
 import { SubjectsModule } from './SubjectsModule';
 import {
   buildParentTempPassword,
@@ -35,7 +40,9 @@ interface CampusManagementModuleProps {
   bundle: InstituteBundle;
   currentUser: SessionUser;
   token: string | null;
-  onSaveClass: (cls: Partial<ClassSection>) => void;
+  onSaveClass: (
+    cls: Partial<ClassSection> & { linkSubjectIds?: string[]; syncLinkedSubjects?: boolean }
+  ) => void;
   onDeleteClass: (id: string) => void;
   onSaveSubject: (sub: Partial<SubjectRecord>) => void;
   onDeleteSubject: (id: string) => void;
@@ -69,17 +76,29 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Drilldown state inside Classes tab
+  const [selectedClassGroup, setSelectedClassGroup] = useState<string | null>(null);
+  const [classViewMode, setClassViewMode] = useState<'sections' | 'subjects'>('sections');
+  const [managingSectionId, setManagingSectionId] = useState<string | null>(null);
+
   // Class & Section form state
   const [showClassForm, setShowClassForm] = useState(false);
   const [editingClassId, setEditingClassId] = useState<string | null>(null);
-  const [clsGradeLevel, setClsGradeLevel] = useState('Grade 10');
-  const [clsSection, setClsSection] = useState('A');
+  const [clsGradeLevel, setClsGradeLevel] = useState('');
+  const [clsSection, setClsSection] = useState('');
   const [clsName, setClsName] = useState('');
-  const [clsRoom, setClsRoom] = useState('Room 101');
+  const [clsRoom, setClsRoom] = useState('');
   const [clsTeacherId, setClsTeacherId] = useState('');
-  const [clsSubjectsText, setClsSubjectsText] = useState(
-    'Mathematics, Physics, English, Chemistry'
-  );
+  const [clsSubjectsText, setClsSubjectsText] = useState('');
+  const [clsLinkSubjectIds, setClsLinkSubjectIds] = useState<string[]>([]);
+
+  // Section Settings & Subjects Pop-Up state
+  const [settingsSection, setSettingsSection] = useState<ClassSection | null>(null);
+  const [secSetName, setSecSetName] = useState('');
+  const [secSetRoom, setSecSetRoom] = useState('');
+  const [secSetTeacherId, setSecSetTeacherId] = useState('');
+  const [secSetSubjectIds, setSecSetSubjectIds] = useState<string[]>([]);
+  const [secSetCustomSubjects, setSecSetCustomSubjects] = useState('');
 
   // Student form state
   const [showStudentForm, setShowStudentForm] = useState(false);
@@ -88,6 +107,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuFilterClassId, setStuFilterClassId] = useState('all');
   const [stuFullName, setStuFullName] = useState('');
   const [stuAdmissionNo, setStuAdmissionNo] = useState('');
+  const [stuGradeLevel, setStuGradeLevel] = useState(bundle.classes[0]?.gradeLevel || '');
   const [stuClassId, setStuClassId] = useState(bundle.classes[0]?.id || '');
   const [stuRollNo, setStuRollNo] = useState('01');
   const [stuPhone, setStuPhone] = useState('');
@@ -105,11 +125,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [tchEmployeeNo, setTchEmployeeNo] = useState('');
   const [tchPhone, setTchPhone] = useState('');
   const [tchEmail, setTchEmail] = useState('');
-  const [tchDepartment, setTchDepartment] = useState('Mathematics & Science');
-  const [tchSubjectsText, setTchSubjectsText] = useState('Mathematics, Physics');
+  const [tchDepartment, setTchDepartment] = useState('');
+  const [tchSubjectsText, setTchSubjectsText] = useState('');
   const [tchBaseSalary, setTchBaseSalary] = useState('4500');
-  const [tchAllowances, setTchAllowances] = useState('500');
-  const [tchDeductions, setTchDeductions] = useState('300');
+  const [tchAllowances, setTchAllowances] = useState('0');
+  const [tchDeductions, setTchDeductions] = useState('0');
 
   // Admin / Principal form state
   const [showAdminForm, setShowAdminForm] = useState(false);
@@ -120,6 +140,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [admEmail, setAdmEmail] = useState('');
   const [admPassword, setAdmPassword] = useState('');
   const [savingAdmin, setSavingAdmin] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<
+    (ConfirmActionState & { run: () => Promise<void> }) | null
+  >(null);
 
   const copyText = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -127,15 +150,50 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
+  // --- Class & Section Grouping ---
+  const classGroups = useMemo(() => {
+    const map = new Map<string, ClassSection[]>();
+    for (const cls of bundle.classes) {
+      const label = (cls.gradeLevel || cls.name || 'Class').trim();
+      const list = map.get(label) || [];
+      list.push(cls);
+      map.set(label, list);
+    }
+    return Array.from(map.entries())
+      .map(([gradeLevel, sections]) => ({
+        gradeLevel,
+        sections: [...sections].sort((a, b) => a.section.localeCompare(b.section)),
+      }))
+      .sort((a, b) => a.gradeLevel.localeCompare(b.gradeLevel));
+  }, [bundle.classes]);
+
+  const activeClassGroupObj = useMemo(() => {
+    if (!selectedClassGroup) return null;
+    const key = selectedClassGroup.trim().toLowerCase();
+    const sections = bundle.classes
+      .filter((c) => (c.gradeLevel || c.name || '').trim().toLowerCase() === key)
+      .sort((a, b) => a.section.localeCompare(b.section));
+    return sections.length > 0 ? { gradeLevel: selectedClassGroup, sections } : null;
+  }, [bundle.classes, selectedClassGroup]);
+
+  const managingSection = useMemo(
+    () =>
+      managingSectionId
+        ? bundle.classes.find((c) => c.id === managingSectionId) || null
+        : null,
+    [bundle.classes, managingSectionId]
+  );
+
   // --- Class Handlers ---
-  const openCreateClass = () => {
+  const openCreateClass = (defaultGradeLevel?: string) => {
     setEditingClassId(null);
-    setClsGradeLevel('Grade 10');
-    setClsSection('A');
+    setClsGradeLevel(defaultGradeLevel || '');
+    setClsSection('');
     setClsName('');
-    setClsRoom('Room 101');
-    setClsTeacherId(bundle.teachers[0]?.id || '');
-    setClsSubjectsText('Mathematics, Science, English, History');
+    setClsRoom('');
+    setClsTeacherId('');
+    setClsSubjectsText('');
+    setClsLinkSubjectIds([]);
     setShowClassForm(true);
   };
 
@@ -147,13 +205,91 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setClsRoom(cls.room);
     setClsTeacherId(cls.classTeacherId);
     setClsSubjectsText(cls.subjects.join(', '));
+    setClsLinkSubjectIds(
+      (bundle.subjects || [])
+        .filter((s) => s.classIds.includes(cls.id))
+        .map((s) => s.id)
+    );
     setShowClassForm(true);
   };
 
+  const openSectionSettings = (cls: ClassSection) => {
+    setSettingsSection(cls);
+    setSecSetName(cls.name);
+    setSecSetRoom(cls.room);
+    setSecSetTeacherId(cls.classTeacherId);
+    const linkedSubs = (bundle.subjects || []).filter((s) => s.classIds.includes(cls.id));
+    setSecSetSubjectIds(linkedSubs.map((s) => s.id));
+    const catalogNames = new Set(
+      (bundle.subjects || []).map((s) => s.name.trim().toLowerCase())
+    );
+    const extraManual = cls.subjects.filter(
+      (sName) => !catalogNames.has(sName.trim().toLowerCase())
+    );
+    setSecSetCustomSubjects(extraManual.join(', '));
+  };
+
+  const handleSectionSettingsSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settingsSection) return;
+    const extraManual = secSetCustomSubjects
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onSaveClass({
+      id: settingsSection.id,
+      gradeLevel: settingsSection.gradeLevel,
+      section: settingsSection.section,
+      name:
+        secSetName.trim() || `${settingsSection.gradeLevel} - Section ${settingsSection.section}`,
+      room: secSetRoom.trim(),
+      classTeacherId: secSetTeacherId,
+      subjects: extraManual,
+      linkSubjectIds: secSetSubjectIds,
+      syncLinkedSubjects: true,
+      academicYear: settingsSection.academicYear || bundle.institute.academicYear,
+    });
+    setSettingsSection(null);
+  };
+
+  const settingsCandidateSubjects = useMemo(() => {
+    if (!settingsSection) return [];
+    const gradeKey = (settingsSection.gradeLevel || '').trim().toLowerCase();
+    const siblingIds = new Set(
+      bundle.classes
+        .filter((c) => (c.gradeLevel || '').trim().toLowerCase() === gradeKey)
+        .map((c) => c.id)
+    );
+    return (bundle.subjects || []).filter((sub) => {
+      if (sub.status !== 'active') return false;
+      const matchesGrade = (sub.gradeLevel || '').trim().toLowerCase() === gradeKey;
+      const matchesAnySibling = sub.classIds.some((cid) => siblingIds.has(cid));
+      const noGradeSpecified = !(sub.gradeLevel || '').trim();
+      return matchesGrade || matchesAnySibling || noGradeSpecified;
+    });
+  }, [bundle.classes, bundle.subjects, settingsSection]);
+
+  const sameClassSharedSubjects = useMemo(() => {
+    const gradeKey = clsGradeLevel.trim().toLowerCase();
+    if (!gradeKey) return [];
+    const siblingClassIds = new Set(
+      bundle.classes
+        .filter((c) => c.gradeLevel.trim().toLowerCase() === gradeKey)
+        .map((c) => c.id)
+    );
+    return (bundle.subjects || []).filter((sub) => {
+      if (sub.status !== 'active') return false;
+      const matchesGrade = (sub.gradeLevel || '').trim().toLowerCase() === gradeKey;
+      const matchesSibling = sub.classIds.some((cid) => siblingClassIds.has(cid));
+      return matchesGrade || matchesSibling;
+    });
+  }, [bundle.classes, bundle.subjects, clsGradeLevel]);
+
   const handleClassSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const grade = clsGradeLevel.trim() || 'Grade 10';
-    const sec = clsSection.trim() || 'A';
+    const grade = clsGradeLevel.trim();
+    const sec = clsSection.trim();
+    if (!grade || !sec) return;
     const name = clsName.trim() || `${grade} - Section ${sec}`;
     const subjects = clsSubjectsText
       .split(',')
@@ -165,22 +301,50 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       gradeLevel: grade,
       section: sec,
       name,
-      room: clsRoom.trim() || 'Room 101',
+      room: clsRoom.trim(),
       classTeacherId: clsTeacherId,
-      subjects: subjects.length > 0 ? subjects : ['General'],
+      subjects,
+      ...(editingClassId
+        ? { linkSubjectIds: clsLinkSubjectIds, syncLinkedSubjects: true }
+        : clsLinkSubjectIds.length > 0
+        ? { linkSubjectIds: clsLinkSubjectIds }
+        : {}),
       academicYear: bundle.institute.academicYear,
     });
     setShowClassForm(false);
-    setStatusNotice(`Saved class section "${name}".`);
   };
 
   // --- Student Handlers ---
-  const openCreateStudent = () => {
+  const studentClassGrades = useMemo(
+    () =>
+      Array.from(
+        new Set(bundle.classes.map((c) => (c.gradeLevel || '').trim()).filter(Boolean))
+      ).sort(),
+    [bundle.classes]
+  );
+
+  const studentSectionOptions = useMemo(() => {
+    const g = stuGradeLevel.trim().toLowerCase();
+    if (!g) return bundle.classes;
+    const filtered = bundle.classes.filter(
+      (c) => (c.gradeLevel || '').trim().toLowerCase() === g
+    );
+    return filtered.length > 0 ? filtered : bundle.classes;
+  }, [bundle.classes, stuGradeLevel]);
+
+  const openCreateStudent = (preselectedClassId?: string) => {
+    const targetCls =
+      (preselectedClassId && bundle.classes.find((c) => c.id === preselectedClassId)) ||
+      bundle.classes[0];
     setEditingStudentId(null);
     setStuFullName('');
     setStuAdmissionNo('');
-    setStuClassId(bundle.classes[0]?.id || '');
-    setStuRollNo(String(bundle.students.length + 1).padStart(2, '0'));
+    setStuGradeLevel(targetCls?.gradeLevel || '');
+    setStuClassId(targetCls?.id || '');
+    const countInTarget = targetCls
+      ? bundle.students.filter((s) => s.classId === targetCls.id).length
+      : bundle.students.length;
+    setStuRollNo(String(countInTarget + 1).padStart(2, '0'));
     setStuPhone('');
     setStuGuardianName('');
     setStuGuardianPhone('');
@@ -192,9 +356,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   };
 
   const openEditStudent = (stu: StudentRecord) => {
+    const stuCls = bundle.classes.find((c) => c.id === stu.classId);
     setEditingStudentId(stu.id);
     setStuFullName(stu.fullName);
     setStuAdmissionNo(stu.admissionNo);
+    setStuGradeLevel(stuCls?.gradeLevel || bundle.classes[0]?.gradeLevel || '');
     setStuClassId(stu.classId);
     setStuRollNo(stu.rollNo);
     setStuPhone(stu.phone || '');
@@ -258,8 +424,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setTchEmployeeNo('');
     setTchPhone('');
     setTchEmail('');
-    setTchDepartment('Academic Faculty');
-    setTchSubjectsText('Mathematics');
+    setTchDepartment('');
+    setTchSubjectsText('');
     setTchBaseSalary('4500');
     setTchAllowances('0');
     setTchDeductions('0');
@@ -334,8 +500,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setShowAdminForm(true);
   };
 
-  const handleAdminSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSaveAdmin = async () => {
     if (!token) return;
     setErrorNotice(null);
     setSavingAdmin(true);
@@ -367,48 +532,82 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     }
   };
 
-  const handleDeleteAdmin = async (adminId: string, name: string) => {
+  const handleAdminSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
     if (!token) return;
-    setErrorNotice(null);
-    try {
-      const res = await fetch(`/api/admin/admins/${encodeURIComponent(adminId)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not remove admin');
-      if (data.bundle) onBundleUpdated(data.bundle);
-      setStatusNotice(`Removed administrator "${name}".`);
-    } catch (err) {
-      setErrorNotice(err instanceof Error ? err.message : 'Could not remove admin');
-    }
+    setConfirmDialog({
+      variant: 'save',
+      title: editingAdminId ? 'Update Administrator?' : 'Create Administrator?',
+      description: `Confirm saving administrator account for "${admName.trim()}"?`,
+      confirmLabel: 'Save Admin',
+      run: executeSaveAdmin,
+    });
   };
 
-  const handleResetTempPassword = async (
+  const handleDeleteAdmin = (adminId: string, name: string) => {
+    if (!token) return;
+    setConfirmDialog({
+      variant: 'delete',
+      title: 'Delete Administrator?',
+      description: `Remove administrator account "${name}"? They will lose access to this campus immediately.`,
+      confirmLabel: 'Delete Admin',
+      run: async () => {
+        setErrorNotice(null);
+        setSavingAdmin(true);
+        try {
+          const res = await fetch(`/api/admin/admins/${encodeURIComponent(adminId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Could not remove admin');
+          if (data.bundle) onBundleUpdated(data.bundle);
+          setStatusNotice(`Removed administrator "${name}".`);
+        } catch (err) {
+          setErrorNotice(err instanceof Error ? err.message : 'Could not remove admin');
+        } finally {
+          setSavingAdmin(false);
+        }
+      },
+    });
+  };
+
+  const handleResetTempPassword = (
     targetRole: 'student' | 'parent' | 'teacher',
     targetId: string,
     label: string
   ) => {
     if (!token) return;
-    setErrorNotice(null);
-    try {
-      const res = await fetch('/api/admin/reset-temp-password', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ targetRole, targetId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Reset failed');
-      if (data.bundle) onBundleUpdated(data.bundle);
-      setStatusNotice(
-        `Temporary password reset for ${label}: Phone ${data.phone || 'on file'} · Temp Password: ${data.tempPassword} (must change on next login).`
-      );
-    } catch (err) {
-      setErrorNotice(err instanceof Error ? err.message : 'Password reset failed');
-    }
+    setConfirmDialog({
+      variant: 'save',
+      title: 'Reset Temporary Password?',
+      description: `Reset password for ${label} back to their first-time temporary password?`,
+      confirmLabel: 'Reset Password',
+      run: async () => {
+        setErrorNotice(null);
+        setSavingAdmin(true);
+        try {
+          const res = await fetch('/api/admin/reset-temp-password', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ targetRole, targetId }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Reset failed');
+          if (data.bundle) onBundleUpdated(data.bundle);
+          setStatusNotice(
+            `Temporary password reset for ${label}: Phone ${data.phone || 'on file'} · Temp Password: ${data.tempPassword} (must change on next login).`
+          );
+        } catch (err) {
+          setErrorNotice(err instanceof Error ? err.message : 'Password reset failed');
+        } finally {
+          setSavingAdmin(false);
+        }
+      },
+    });
   };
 
   const filteredStudents = useMemo(() => {
@@ -498,194 +697,739 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         </div>
       )}
 
-      {/* TAB 1: CLASSES & SECTIONS */}
+      {/* TAB 1: CLASSES -> SECTIONS & SUBJECTS DRILLDOWN */}
       {tab === 'classes' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-[#526071]">
-              Create grades, classes, and sections. Class names and roll numbers automatically form student & parent temporary passwords.
-            </p>
-            <button
-              type="button"
-              onClick={openCreateClass}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Class / Section</span>
-            </button>
-          </div>
-
-          {showClassForm && (
-            <form
-              onSubmit={handleClassSubmit}
-              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-            >
-              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                {editingClassId ? 'Edit Class & Section' : 'Create New Class & Section'}
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Class / Grade Level
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={clsGradeLevel}
-                    onChange={(e) => setClsGradeLevel(e.target.value)}
-                    placeholder="Grade 10"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
-                  <input
-                    type="text"
-                    required
-                    value={clsSection}
-                    onChange={(e) => setClsSection(e.target.value)}
-                    placeholder="A"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Display Name (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={clsName}
-                    onChange={(e) => setClsName(e.target.value)}
-                    placeholder={`${clsGradeLevel} - Section ${clsSection}`}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Room</label>
-                  <input
-                    type="text"
-                    value={clsRoom}
-                    onChange={(e) => setClsRoom(e.target.value)}
-                    placeholder="Hall B-204"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Class Teacher
-                  </label>
-                  <select
-                    value={clsTeacherId}
-                    onChange={(e) => setClsTeacherId(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  >
-                    <option value="">Unassigned</option>
-                    {bundle.teachers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.fullName} ({t.department})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Subjects (comma separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={clsSubjectsText}
-                    onChange={(e) => setClsSubjectsText(e.target.value)}
-                    placeholder="Mathematics, Physics, English"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2">
+          {/* LEVEL 1: CLASSES LIST */}
+          {!activeClassGroupObj && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[#526071]">
+                  Open a Class to view and manage its Sections, Students, Subjects, and Faculty assignments.
+                </p>
                 <button
                   type="button"
-                  onClick={() => setShowClassForm(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  onClick={() => openCreateClass()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
-                >
-                  Save Class & Section
+                  <Plus className="w-4 h-4" />
+                  <span>Add Class / Section</span>
                 </button>
               </div>
-            </form>
+
+              {classGroups.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-2">
+                  <p className="text-sm font-medium text-[#1E293B]">
+                    No classes or sections added yet.
+                  </p>
+                  <p className="text-xs text-[#526071]">
+                    Click &ldquo;Add Class / Section&rdquo; above to create your first class when ready.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {classGroups.map(({ gradeLevel, sections }) => {
+                    const secIds = new Set(sections.map((s) => s.id));
+                    const totalStudents = bundle.students.filter((s) =>
+                      secIds.has(s.classId)
+                    ).length;
+                    const gradeKey = gradeLevel.trim().toLowerCase();
+                    const groupSubjects = (bundle.subjects || []).filter((sub) => {
+                      if (sub.status !== 'active') return false;
+                      return (
+                        (sub.gradeLevel || '').trim().toLowerCase() === gradeKey ||
+                        sub.classIds.some((cid) => secIds.has(cid))
+                      );
+                    });
+
+                    return (
+                      <div
+                        key={gradeLevel}
+                        className="bg-white rounded-2xl border border-[#E5DFD3] hover:border-[#1B4332]/50 transition-colors p-5 flex flex-col justify-between gap-4"
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <span className="font-mono text-[11px] font-semibold text-[#1B4332]">
+                                {sections.length}{' '}
+                                {sections.length === 1 ? 'Section' : 'Sections'}
+                              </span>
+                              <h3 className="font-display text-xl font-semibold text-[#1E293B] mt-0.5">
+                                {gradeLevel}
+                              </h3>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedClassGroup(gradeLevel);
+                                setClassViewMode('sections');
+                                setManagingSectionId(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                            >
+                              <span>Open</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {sections.map((sec) => (
+                              <span
+                                key={sec.id}
+                                className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-mono text-[#1E293B]"
+                              >
+                                Sec {sec.section}
+                              </span>
+                            ))}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E5DFD3] text-xs text-[#526071]">
+                            <div>
+                              Students:{' '}
+                              <strong className="font-mono text-[#1E293B]">
+                                {totalStudents}
+                              </strong>
+                            </div>
+                            <div>
+                              Subjects:{' '}
+                              <strong className="font-mono text-[#1B4332]">
+                                {groupSubjects.length}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {bundle.classes.map((cls) => {
-              const teacher = bundle.teachers.find((t) => t.id === cls.classTeacherId);
-              const studentCount = bundle.students.filter((s) => s.classId === cls.id).length;
-              return (
-                <div
-                  key={cls.id}
-                  className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col justify-between gap-4"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="font-mono text-[11px] text-[#1B4332] font-semibold">
-                          {cls.gradeLevel} · Sec {cls.section}
-                        </span>
-                        <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-0.5">
-                          {cls.name}
-                        </h3>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditClass(cls)}
-                          className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
-                          title="Edit class"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeleteClass(cls.id);
-                            setStatusNotice(`Removed class "${cls.name}".`);
-                          }}
-                          className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
-                          title="Delete class"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mt-3 space-y-1 text-xs text-[#526071]">
-                      <div>
-                        Room: <strong className="text-[#1E293B]">{cls.room}</strong> ·{' '}
-                        <strong className="text-[#1E293B]">{studentCount}</strong> students
-                      </div>
-                      <div>
-                        Class Teacher:{' '}
-                        <strong className="text-[#1E293B]">
-                          {teacher?.fullName || 'Not assigned'}
-                        </strong>
-                      </div>
-                      <div className="pt-1 text-[11px] leading-relaxed">
-                        Subjects: {cls.subjects.join(', ')}
-                      </div>
-                    </div>
-                  </div>
+          {/* LEVEL 2: OPENED CLASS -> SECTIONS + SUBJECTS */}
+          {activeClassGroupObj && !managingSection && (
+            <div className="space-y-5">
+              <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedClassGroup(null);
+                      setManagingSectionId(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] hover:underline"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>All Classes</span>
+                  </button>
+                  <h2 className="font-display text-2xl font-semibold text-[#1E293B]">
+                    {activeClassGroupObj.gradeLevel}
+                  </h2>
+                  <p className="text-xs text-[#526071]">
+                    {activeClassGroupObj.sections.length}{' '}
+                    {activeClassGroupObj.sections.length === 1 ? 'Section' : 'Sections'} ·
+                    Manage section students, adjust subjects per section, or assign subject teachers.
+                  </p>
                 </div>
-              );
-            })}
-          </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setClassViewMode('sections')}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                        classViewMode === 'sections'
+                          ? 'bg-white text-[#1B4332] shadow-sm'
+                          : 'text-[#526071]'
+                      }`}
+                    >
+                      Sections ({activeClassGroupObj.sections.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClassViewMode('subjects')}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                        classViewMode === 'subjects'
+                          ? 'bg-white text-[#1B4332] shadow-sm'
+                          : 'text-[#526071]'
+                      }`}
+                    >
+                      Subjects
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openCreateClass(activeClassGroupObj.gradeLevel)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[38px]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Section</span>
+                  </button>
+                </div>
+              </div>
+
+              {classViewMode === 'sections' ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {activeClassGroupObj.sections.map((cls) => {
+                    const teacher = bundle.teachers.find((t) => t.id === cls.classTeacherId);
+                    const studentCount = bundle.students.filter(
+                      (s) => s.classId === cls.id
+                    ).length;
+                    const linkedSubjects = (bundle.subjects || []).filter(
+                      (sub) => sub.status === 'active' && sub.classIds.includes(cls.id)
+                    );
+                    const displaySubjects =
+                      linkedSubjects.length > 0
+                        ? linkedSubjects.map((s) => s.name)
+                        : cls.subjects;
+
+                    return (
+                      <div
+                        key={cls.id}
+                        className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col justify-between gap-4"
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <span className="font-mono text-[11px] text-[#1B4332] font-semibold">
+                                {cls.gradeLevel} · Sec {cls.section}
+                              </span>
+                              <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-0.5">
+                                {cls.name}
+                              </h3>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditClass(cls)}
+                                className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                title="Edit section"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteClass(cls.id);
+                                  setStatusNotice(`Removed section "${cls.name}".`);
+                                }}
+                                className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                                title="Delete section"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="mt-3 space-y-1.5 text-xs text-[#526071]">
+                            <div>
+                              Room: <strong className="text-[#1E293B]">{cls.room || '—'}</strong> ·{' '}
+                              <strong className="text-[#1E293B]">{studentCount}</strong> students
+                            </div>
+                            <div>
+                              Class Teacher:{' '}
+                              <strong className="text-[#1E293B]">
+                                {teacher?.fullName || 'Not assigned'}
+                              </strong>
+                            </div>
+                            <div className="pt-1 text-[11px] leading-relaxed">
+                              Subjects:{' '}
+                              {displaySubjects.length > 0
+                                ? displaySubjects.join(', ')
+                                : 'None assigned'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setManagingSectionId(cls.id)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-2 text-xs font-semibold text-[#FAF8F4]"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            <span>Manage Students ({studentCount})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openSectionSettings(cls)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B]"
+                            title="Section Settings & Subjects"
+                          >
+                            <Settings className="w-3.5 h-3.5 text-[#1B4332]" />
+                            <span>Settings</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <SubjectsModule
+                  bundle={bundle}
+                  effectiveRole="admin"
+                  embedded
+                  lockedGradeLevel={activeClassGroupObj.gradeLevel}
+                  onSaveSubject={onSaveSubject}
+                  onDeleteSubject={onDeleteSubject}
+                  onOpenTestForSubject={onOpenTestForSubject}
+                />
+              )}
+            </div>
+          )}
+
+          {/* LEVEL 3: SECTION -> MANAGE STUDENTS ROSTER */}
+          {activeClassGroupObj && managingSection && (
+            <div className="space-y-5">
+              <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setManagingSectionId(null)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] hover:underline"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to {activeClassGroupObj.gradeLevel} Sections</span>
+                  </button>
+                  <h2 className="font-display text-2xl font-semibold text-[#1E293B]">
+                    {managingSection.name} · Student Roster
+                  </h2>
+                  <p className="text-xs text-[#526071]">
+                    Room {managingSection.room || '—'} ·{' '}
+                    {bundle.students.filter((s) => s.classId === managingSection.id).length}{' '}
+                    enrolled · Edit student details or move between Classes & Sections.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openSectionSettings(managingSection)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>Section Settings</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateStudent(managingSection.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[38px]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Student to Sec {managingSection.section}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-[11px] font-semibold text-[#526071]">
+                        <th className="py-3 px-4">Student</th>
+                        <th className="py-3 px-4">Roll No</th>
+                        <th className="py-3 px-4">Student Login</th>
+                        <th className="py-3 px-4">Guardian</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5DFD3] text-sm">
+                      {bundle.students.filter((s) => s.classId === managingSection.id).length ===
+                      0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-xs text-[#526071]">
+                            No students enrolled in {managingSection.name} yet. Click &ldquo;Add
+                            Student to Sec {managingSection.section}&rdquo; above to enroll.
+                          </td>
+                        </tr>
+                      ) : (
+                        bundle.students
+                          .filter((s) => s.classId === managingSection.id)
+                          .map((stu) => {
+                            const stuStatus = bundle.credentialStatuses?.[`student:${stu.id}`];
+                            const stuTemp = buildStudentTempPassword(
+                              managingSection.gradeLevel || stu.section,
+                              stu.rollNo,
+                              stu.fullName
+                            );
+                            return (
+                              <tr key={stu.id} className="hover:bg-[#FAF8F4]/70">
+                                <td className="py-3.5 px-4">
+                                  <div className="font-semibold text-[#1E293B]">
+                                    {stu.fullName}
+                                  </div>
+                                  <div className="font-mono text-xs text-[#526071]">
+                                    {stu.admissionNo}
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-4 font-mono text-xs font-semibold text-[#1E293B]">
+                                  {stu.rollNo}
+                                </td>
+                                <td className="py-3.5 px-4 text-xs space-y-1">
+                                  <div className="font-mono text-[#1E293B]">
+                                    {stu.phone || stu.guardianPhone || 'No phone'}
+                                  </div>
+                                  <span
+                                    className={`inline-block font-mono px-2 py-0.5 rounded border ${
+                                      stuStatus && !stuStatus.mustChangePassword
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                        : 'border-amber-200 bg-amber-50 text-amber-800'
+                                    }`}
+                                  >
+                                    {stuStatus && !stuStatus.mustChangePassword
+                                      ? 'Custom Password'
+                                      : `Temp: ${stuTemp}`}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 text-xs">
+                                  <div className="font-medium text-[#1E293B]">
+                                    {stu.guardianName}
+                                  </div>
+                                  <div className="font-mono text-[#526071]">
+                                    {stu.guardianPhone || 'No phone'}
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditStudent(stu)}
+                                    className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                    title="Edit student & Class/Section"
+                                  >
+                                    <Edit3 className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteStudent(stu.id);
+                                      setStatusNotice(`Removed student "${stu.fullName}".`);
+                                    }}
+                                    className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                                    title="Remove student"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      {/* SHARED CLASS/SECTION CREATE & EDIT MODAL */}
+      <FormModal
+        open={showClassForm}
+        onClose={() => setShowClassForm(false)}
+        title={editingClassId ? 'Edit Class & Section' : 'Create New Class & Section'}
+        subtitle="Subjects under the same Class can be shared across multiple Sections."
+        size="lg"
+      >
+        <form onSubmit={handleClassSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Class / Grade Level
+              </label>
+              <input
+                type="text"
+                required
+                value={clsGradeLevel}
+                onChange={(e) => setClsGradeLevel(e.target.value)}
+                placeholder="Grade 10"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
+              <input
+                type="text"
+                required
+                value={clsSection}
+                onChange={(e) => setClsSection(e.target.value)}
+                placeholder="A"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Display Name (Optional)
+              </label>
+              <input
+                type="text"
+                value={clsName}
+                onChange={(e) => setClsName(e.target.value)}
+                placeholder={
+                  clsGradeLevel && clsSection
+                    ? `${clsGradeLevel} - Section ${clsSection}`
+                    : 'Grade 10 - Section A'
+                }
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Room</label>
+              <input
+                type="text"
+                value={clsRoom}
+                onChange={(e) => setClsRoom(e.target.value)}
+                placeholder="Hall B-204"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Class Teacher
+              </label>
+              <select
+                value={clsTeacherId}
+                onChange={(e) => setClsTeacherId(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Unassigned</option>
+                {bundle.teachers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.fullName} ({t.department})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Additional Subjects (comma separated, optional)
+              </label>
+              <input
+                type="text"
+                value={clsSubjectsText}
+                onChange={(e) => setClsSubjectsText(e.target.value)}
+                placeholder="Mathematics, Physics, English"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          {sameClassSharedSubjects.length > 0 && (
+            <div className="rounded-xl border border-[#E5DFD3] bg-white p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#1E293B]">
+                  Optional: Link Shared Subjects in {clsGradeLevel.trim()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allIds = sameClassSharedSubjects.map((s) => s.id);
+                    const allPicked = allIds.every((id) => clsLinkSubjectIds.includes(id));
+                    setClsLinkSubjectIds(allPicked ? [] : allIds);
+                  }}
+                  className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                >
+                  {sameClassSharedSubjects.every((s) => clsLinkSubjectIds.includes(s.id))
+                    ? 'Clear selection'
+                    : 'Select all class subjects'}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {sameClassSharedSubjects.map((sub) => {
+                  const picked = clsLinkSubjectIds.includes(sub.id);
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() =>
+                        setClsLinkSubjectIds((prev) =>
+                          prev.includes(sub.id)
+                            ? prev.filter((id) => id !== sub.id)
+                            : [...prev, sub.id]
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                        picked
+                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      {sub.name} ({sub.code})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+            <button
+              type="button"
+              onClick={() => setShowClassForm(false)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+            >
+              Save Class & Section
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      {/* SECTION SETTINGS & SUBJECTS POP-UP MODAL */}
+      <FormModal
+        open={Boolean(settingsSection)}
+        onClose={() => setSettingsSection(null)}
+        title={`Section Settings · ${settingsSection?.name || ''}`}
+        subtitle="Adjust active subjects, room assignment, and class teacher for this section."
+        size="lg"
+      >
+        <form onSubmit={handleSectionSettingsSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Section Title</label>
+              <input
+                type="text"
+                required
+                value={secSetName}
+                onChange={(e) => setSecSetName(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Room</label>
+              <input
+                type="text"
+                value={secSetRoom}
+                onChange={(e) => setSecSetRoom(e.target.value)}
+                placeholder="Hall B-204"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Class Teacher</label>
+              <select
+                value={secSetTeacherId}
+                onChange={(e) => setSecSetTeacherId(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Unassigned</option>
+                {bundle.teachers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.fullName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[#E5DFD3] bg-white p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#1E293B]">
+                Active Subjects for {settingsSection?.name} ({secSetSubjectIds.length} selected)
+              </span>
+              {settingsCandidateSubjects.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allIds = settingsCandidateSubjects.map((s) => s.id);
+                    const allPicked = allIds.every((id) => secSetSubjectIds.includes(id));
+                    setSecSetSubjectIds(allPicked ? [] : allIds);
+                  }}
+                  className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                >
+                  {settingsCandidateSubjects.every((s) => secSetSubjectIds.includes(s.id))
+                    ? 'Clear all'
+                    : 'Select all class subjects'}
+                </button>
+              )}
+            </div>
+
+            {settingsCandidateSubjects.length === 0 ? (
+              <p className="text-xs text-[#526071]">
+                No subjects created yet for {settingsSection?.gradeLevel}. Open the Subjects tab under{' '}
+                {settingsSection?.gradeLevel} to add subjects first.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                {settingsCandidateSubjects.map((sub) => {
+                  const picked = secSetSubjectIds.includes(sub.id);
+                  const teacherNames = bundle.teachers
+                    .filter((t) => sub.teacherIds.includes(t.id))
+                    .map((t) => t.fullName)
+                    .join(', ');
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() =>
+                        setSecSetSubjectIds((prev) =>
+                          prev.includes(sub.id)
+                            ? prev.filter((id) => id !== sub.id)
+                            : [...prev, sub.id]
+                        )
+                      }
+                      className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                        picked
+                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:bg-[#F3EFE6]'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold truncate">
+                        {sub.name} ({sub.code})
+                      </div>
+                      <div
+                        className={`text-[11px] truncate ${
+                          picked ? 'text-[#D4A373]' : 'text-[#526071]'
+                        }`}
+                      >
+                        {teacherNames || 'No teacher assigned'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#526071] mb-1">
+              Additional Subject Tags (comma separated, optional)
+            </label>
+            <input
+              type="text"
+              value={secSetCustomSubjects}
+              onChange={(e) => setSecSetCustomSubjects(e.target.value)}
+              placeholder="Optional extra subject names"
+              className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+            <button
+              type="button"
+              onClick={() => setSettingsSection(null)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+            >
+              Save Section Settings
+            </button>
+          </div>
+        </form>
+      </FormModal>
 
       {/* TAB 1B: SUBJECTS */}
       {tab === 'subjects' && (
@@ -727,194 +1471,13 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             <button
               type="button"
               disabled={bundle.classes.length === 0}
-              onClick={openCreateStudent}
+              onClick={() => openCreateStudent()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
               <span>Add Student & Parent</span>
             </button>
           </div>
-
-          {showStudentForm && (
-            <form
-              onSubmit={handleStudentSubmit}
-              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                  {editingStudentId ? 'Edit Student & Guardian Account' : 'Enroll Student & Provision Login'}
-                </h2>
-                {previewStuTempPw && (
-                  <span className="font-mono text-xs text-[#1B4332] bg-[#FAF8F4] border border-[#E5DFD3] px-3 py-1 rounded-lg">
-                    Temp Passwords → Student: <strong>{previewStuTempPw}</strong>
-                    {previewParentTempPw ? (
-                      <>
-                        {' '}
-                        · Parent: <strong>{previewParentTempPw}</strong>
-                      </>
-                    ) : null}
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Student Full Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={stuFullName}
-                    onChange={(e) => setStuFullName(e.target.value)}
-                    placeholder="Maya Lin"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Class & Section
-                  </label>
-                  <select
-                    required
-                    value={stuClassId}
-                    onChange={(e) => setStuClassId(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  >
-                    {bundle.classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Roll No</label>
-                  <input
-                    type="text"
-                    required
-                    value={stuRollNo}
-                    onChange={(e) => setStuRollNo(e.target.value)}
-                    placeholder="01"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Student Login Phone
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={stuPhone}
-                    onChange={(e) => setStuPhone(e.target.value)}
-                    placeholder="+16175550199"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Parent / Guardian Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={stuGuardianName}
-                    onChange={(e) => setStuGuardianName(e.target.value)}
-                    placeholder="Grace Lin"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Parent Login / WhatsApp Phone
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={stuGuardianPhone}
-                    onChange={(e) => setStuGuardianPhone(e.target.value)}
-                    placeholder="+16175550188"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Guardian Email (Optional)
-                  </label>
-                  <input
-                    type="email"
-                    value={stuGuardianEmail}
-                    onChange={(e) => setStuGuardianEmail(e.target.value)}
-                    placeholder="parent@example.com"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Admission No (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={stuAdmissionNo}
-                    onChange={(e) => setStuAdmissionNo(e.target.value)}
-                    placeholder="Auto-generated"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
-                  <input
-                    type="text"
-                    value={stuBloodGroup}
-                    onChange={(e) => setStuBloodGroup(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Date of Birth</label>
-                  <input
-                    type="date"
-                    value={stuDob}
-                    onChange={(e) => setStuDob(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Address</label>
-                  <input
-                    type="text"
-                    value={stuAddress}
-                    onChange={(e) => setStuAddress(e.target.value)}
-                    placeholder="Home address"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowStudentForm(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
-                >
-                  Save Student & Provision Accounts
-                </button>
-              </div>
-            </form>
-          )}
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="overflow-x-auto">
@@ -1097,24 +1660,19 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </button>
           </div>
 
-          {showTeacherForm && (
-            <form
-              onSubmit={handleTeacherSubmit}
-              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                  {editingTeacherId ? 'Edit Teacher Profile' : 'Add Teacher & Provision Login'}
-                </h2>
-                {previewTeacherTempPw && (
-                  <span className="font-mono text-xs text-[#1B4332] bg-[#FAF8F4] border border-[#E5DFD3] px-3 py-1 rounded-lg">
-                    Net Payroll: {formatCurrency(previewTeacherNetPay)} · Temp Password:{' '}
-                    <strong>{previewTeacherTempPw}</strong>
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <FormModal
+            open={showTeacherForm}
+            onClose={() => setShowTeacherForm(false)}
+            title={editingTeacherId ? 'Edit Teacher Profile' : 'Add Teacher & Provision Login'}
+            subtitle={
+              previewTeacherTempPw
+                ? `Net Payroll: ${formatCurrency(previewTeacherNetPay)} · Temp Password: ${previewTeacherTempPw}`
+                : 'Teacher account credentials generate automatically from payroll and name.'
+            }
+            size="xl"
+          >
+            <form onSubmit={handleTeacherSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
                   <input
@@ -1123,7 +1681,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={tchFullName}
                     onChange={(e) => setTchFullName(e.target.value)}
                     placeholder="Dr. Elena Vance"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -1136,7 +1694,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={tchPhone}
                     onChange={(e) => setTchPhone(e.target.value)}
                     placeholder="+16175550131"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                   />
                 </div>
                 <div>
@@ -1148,7 +1706,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={tchEmail}
                     onChange={(e) => setTchEmail(e.target.value)}
                     placeholder="teacher@school.edu"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -1160,19 +1718,19 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={tchEmployeeNo}
                     onChange={(e) => setTchEmployeeNo(e.target.value)}
                     placeholder="Auto-generated"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Department</label>
                   <input
                     type="text"
                     value={tchDepartment}
                     onChange={(e) => setTchDepartment(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -1181,7 +1739,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     type="text"
                     value={tchSubjectsText}
                     onChange={(e) => setTchSubjectsText(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -1194,7 +1752,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     required
                     value={tchBaseSalary}
                     onChange={(e) => setTchBaseSalary(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                   />
                 </div>
                 <div>
@@ -1206,7 +1764,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     min={0}
                     value={tchAllowances}
                     onChange={(e) => setTchAllowances(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                   />
                 </div>
                 <div>
@@ -1218,16 +1776,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     min={0}
                     value={tchDeductions}
                     onChange={(e) => setTchDeductions(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
                 <button
                   type="button"
                   onClick={() => setShowTeacherForm(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
                 >
                   Cancel
                 </button>
@@ -1239,7 +1797,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </button>
               </div>
             </form>
-          )}
+          </FormModal>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="overflow-x-auto">
@@ -1366,18 +1924,15 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </button>
           </div>
 
-          {showAdminForm && (
-            <form
-              onSubmit={handleAdminSubmit}
-              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-            >
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-[#1B4332]" />
-                <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                  {editingAdminId ? 'Update Administrator Account' : 'Add Administrator / Principal'}
-                </h2>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <FormModal
+            open={showAdminForm}
+            onClose={() => setShowAdminForm(false)}
+            title={editingAdminId ? 'Update Administrator Account' : 'Add Administrator / Principal'}
+            subtitle={`Administrative access for ${bundle.institute.name}`}
+            size="lg"
+          >
+            <form onSubmit={handleAdminSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
                   <input
@@ -1386,7 +1941,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={admName}
                     onChange={(e) => setAdmName(e.target.value)}
                     placeholder="Dr. Nora Sterling"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -1398,7 +1953,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={admTitle}
                     onChange={(e) => setAdmTitle(e.target.value)}
                     placeholder="Vice Principal"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -1410,7 +1965,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={admPhone}
                     onChange={(e) => setAdmPhone(e.target.value)}
                     placeholder="+16175550122"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                   />
                 </div>
                 <div>
@@ -1421,10 +1976,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={admEmail}
                     onChange={(e) => setAdmEmail(e.target.value)}
                     placeholder="vp@school.edu"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#526071] mb-1">
                     {editingAdminId ? 'New Temp Password (Optional)' : 'Initial Temp Password'}
                   </label>
@@ -1435,15 +1990,15 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     value={admPassword}
                     onChange={(e) => setAdmPassword(e.target.value)}
                     placeholder="Min 6 chars"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
                 <button
                   type="button"
                   onClick={() => setShowAdminForm(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
                 >
                   Cancel
                 </button>
@@ -1456,7 +2011,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </button>
               </div>
             </form>
-          )}
+          </FormModal>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] divide-y divide-[#E5DFD3]">
             {(bundle.admins || []).map((adm) => (
@@ -1509,6 +2064,219 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           </div>
         </div>
       )}
+      {/* SHARED STUDENT ADD / EDIT POP-UP MODAL (Works across Sections & Students tab) */}
+      <FormModal
+        open={showStudentForm}
+        onClose={() => setShowStudentForm(false)}
+        title={
+          editingStudentId
+            ? 'Edit Student & Guardian Account'
+            : 'Enroll Student & Provision Login'
+        }
+        subtitle={
+          previewStuTempPw
+            ? `Temp Passwords → Student: ${previewStuTempPw}${
+                previewParentTempPw ? ` · Parent: ${previewParentTempPw}` : ''
+              }`
+            : 'Student and Guardian login portals provision automatically with temporary passwords.'
+        }
+        size="xl"
+      >
+        <form onSubmit={handleStudentSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="lg:col-span-2">
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Student Full Name
+              </label>
+              <input
+                type="text"
+                required
+                value={stuFullName}
+                onChange={(e) => setStuFullName(e.target.value)}
+                placeholder="Maya Lin"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Class</label>
+              <select
+                required
+                value={stuGradeLevel}
+                onChange={(e) => {
+                  const nextGrade = e.target.value;
+                  setStuGradeLevel(nextGrade);
+                  const firstSec = bundle.classes.find(
+                    (c) => (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
+                  );
+                  if (firstSec) setStuClassId(firstSec.id);
+                }}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              >
+                {studentClassGrades.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
+              <select
+                required
+                value={stuClassId}
+                onChange={(e) => setStuClassId(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              >
+                {studentSectionOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Sec {c.section} ({c.name})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Roll No</label>
+              <input
+                type="text"
+                required
+                value={stuRollNo}
+                onChange={(e) => setStuRollNo(e.target.value)}
+                placeholder="01"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Student Login Phone
+              </label>
+              <input
+                type="text"
+                required
+                value={stuPhone}
+                onChange={(e) => setStuPhone(e.target.value)}
+                placeholder="+16175550199"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Parent / Guardian Name
+              </label>
+              <input
+                type="text"
+                required
+                value={stuGuardianName}
+                onChange={(e) => setStuGuardianName(e.target.value)}
+                placeholder="Grace Lin"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Parent Login / WhatsApp Phone
+              </label>
+              <input
+                type="text"
+                required
+                value={stuGuardianPhone}
+                onChange={(e) => setStuGuardianPhone(e.target.value)}
+                placeholder="+16175550188"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Guardian Email (Optional)
+              </label>
+              <input
+                type="email"
+                value={stuGuardianEmail}
+                onChange={(e) => setStuGuardianEmail(e.target.value)}
+                placeholder="parent@example.com"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Admission No (Optional)
+              </label>
+              <input
+                type="text"
+                value={stuAdmissionNo}
+                onChange={(e) => setStuAdmissionNo(e.target.value)}
+                placeholder="Auto-generated"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
+              <input
+                type="text"
+                value={stuBloodGroup}
+                onChange={(e) => setStuBloodGroup(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Date of Birth</label>
+              <input
+                type="date"
+                value={stuDob}
+                onChange={(e) => setStuDob(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Address</label>
+              <input
+                type="text"
+                value={stuAddress}
+                onChange={(e) => setStuAddress(e.target.value)}
+                placeholder="Home address"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+            <button
+              type="button"
+              onClick={() => setShowStudentForm(false)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+            >
+              {editingStudentId ? 'Update Student' : 'Save Student & Provision Accounts'}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      <ConfirmActionModal
+        open={Boolean(confirmDialog)}
+        variant={confirmDialog?.variant}
+        title={confirmDialog?.title}
+        description={confirmDialog?.description}
+        confirmLabel={confirmDialog?.confirmLabel}
+        loading={savingAdmin}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={async () => {
+          if (!confirmDialog) return;
+          const run = confirmDialog.run;
+          await run();
+          setConfirmDialog(null);
+        }}
+      />
     </div>
   );
 };

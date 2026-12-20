@@ -45,7 +45,7 @@ service cloud.firestore {
     function isValidSubject(data, instituteId, subjectId) {
       return data.keys().hasAll(['id', 'instituteId', 'code', 'name', 'status'])
         && data.keys().hasOnly([
-          'id', 'instituteId', 'code', 'name', 'department', 'description',
+          'id', 'instituteId', 'code', 'name', 'gradeLevel', 'department', 'description',
           'credits', 'weeklyPeriods', 'passingScore', 'maxScore',
           'teacherIds', 'classIds', 'status', 'createdAt'
         ])
@@ -53,6 +53,7 @@ service cloud.firestore {
         && data.instituteId == instituteId
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 24
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('gradeLevel' in data) || (data.gradeLevel is string && data.gradeLevel.size() <= 40))
         && (!('department' in data) || (data.department is string && data.department.size() <= 60))
         && (!('description' in data) || (data.description is string && data.description.size() <= 400))
         && (!('credits' in data) || (data.credits is number && data.credits >= 0 && data.credits <= 20))

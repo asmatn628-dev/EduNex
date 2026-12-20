@@ -1,6 +1,6 @@
 {
   "name": "EduNex — One Platform. Every Institution.",
-  "description": "EduNex — One Platform. Every Institution. Multi-institute, offline-capable school management platform with grading, timetables, leave workflows, attendance alerts, PDF report cards, fees, payroll, and Cloudflare R2 storage.",
+  "description": "EduNex — One Platform. Every Institution. Multi-institute, offline-capable school management platform with grading, timetables, leave workflows, attendance alerts, PDF report cards, fees, and payroll.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

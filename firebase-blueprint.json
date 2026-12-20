@@ -42,6 +42,7 @@
         "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "code": { "type": "string", "maxLength": 24 },
         "name": { "type": "string", "maxLength": 80 },
+        "gradeLevel": { "type": "string", "maxLength": 40 },
         "department": { "type": "string", "maxLength": 60 },
         "description": { "type": "string", "maxLength": 400 },
         "credits": { "type": "number" },

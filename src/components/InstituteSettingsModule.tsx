@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { Cloud, HardDrive, RefreshCw, Upload } from 'lucide-react';
+import React, { useState } from 'react';
+import { Building2, Edit3, HardDrive, RefreshCw, Upload } from 'lucide-react';
 import type { Institute, InstituteBundle, PendingSyncMutation } from '../types/school';
+import { FormModal } from './FormModal';
 
 interface InstituteSettingsModuleProps {
   bundle: InstituteBundle;
@@ -19,30 +20,24 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   onUpdateInstitute,
   onForceSync,
 }) => {
+  const [showEditModal, setShowEditModal] = useState(false);
   const [name, setName] = useState(bundle.institute.name);
   const [instituteType, setInstituteType] = useState(bundle.institute.instituteType || 'School');
   const [tagline, setTagline] = useState(bundle.institute.tagline);
   const [academicYear, setAcademicYear] = useState(bundle.institute.academicYear);
   const [phone, setPhone] = useState(bundle.institute.phone);
   const [address, setAddress] = useState(bundle.institute.address);
-  const [r2Status, setR2Status] = useState<{
-    r2Configured: boolean;
-    bucket: string | null;
-    fallbackMode: string;
-  } | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
-  useEffect(() => {
-    if (!token) return;
-    fetch('/api/storage/status', {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d) setR2Status(d);
-      })
-      .catch(() => {});
-  }, [token]);
+  const openEditProfile = () => {
+    setName(bundle.institute.name);
+    setInstituteType(bundle.institute.instituteType || 'School');
+    setTagline(bundle.institute.tagline);
+    setAcademicYear(bundle.institute.academicYear);
+    setPhone(bundle.institute.phone);
+    setAddress(bundle.institute.address);
+    setShowEditModal(true);
+  };
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,6 +49,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
       phone: phone.trim(),
       address: address.trim(),
     });
+    setShowEditModal(false);
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -82,27 +78,21 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     <div className="space-y-6">
       <div className="border-b border-[#E5DFD3] pb-5">
         <p className="text-xs text-[#526071]">
-          Multi-Institute Configuration · Cloudflare R2 (/R2) · Offline Sync Queue
+          Institution Profile · Branding & Media · Offline Sync
         </p>
         <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-          Institute Settings & Storage
+          Institute Settings
         </h1>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <form
-          onSubmit={handleSaveProfile}
-          className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-              Institute Profile
-            </h2>
-            <span className="font-mono text-xs font-semibold text-[#1B4332]">
-              Join Code: {bundle.institute.code}
-            </span>
-          </div>
-
+      <FormModal
+        open={showEditModal}
+        onClose={() => setShowEditModal(false)}
+        title="Edit Institute Profile"
+        subtitle={`Join Code: ${bundle.institute.code}`}
+        size="lg"
+      >
+        <form onSubmit={handleSaveProfile} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
@@ -173,10 +163,76 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
             </div>
           </div>
 
-          <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowEditModal(false)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2 text-xs font-semibold text-[#FAF8F4]"
+            >
+              Save Institute Settings
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                Institute Profile
+              </h2>
+              <span className="font-mono text-xs font-semibold text-[#1B4332]">
+                Join Code: {bundle.institute.code}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={openEditProfile}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Edit Profile</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
+              <div className="text-[11px] font-medium text-[#526071]">Institution Type & Name</div>
+              <div className="mt-1 font-semibold text-[#1E293B]">
+                {bundle.institute.instituteType || 'School'} · {bundle.institute.name}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
+              <div className="text-[11px] font-medium text-[#526071]">Academic Year</div>
+              <div className="mt-1 font-mono font-semibold text-[#1E293B]">
+                {bundle.institute.academicYear || '—'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5 sm:col-span-2">
+              <div className="text-[11px] font-medium text-[#526071]">Tagline</div>
+              <div className="mt-1 text-[#1E293B]">{bundle.institute.tagline || '—'}</div>
+            </div>
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
+              <div className="text-[11px] font-medium text-[#526071]">Phone</div>
+              <div className="mt-1 font-mono text-[#1E293B]">{bundle.institute.phone || '—'}</div>
+            </div>
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5">
+              <div className="text-[11px] font-medium text-[#526071]">Address</div>
+              <div className="mt-1 text-[#1E293B]">{bundle.institute.address || '—'}</div>
+            </div>
+          </div>
+
+          <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
             <label className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] cursor-pointer">
               <Upload className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span>{uploadingLogo ? 'Uploading...' : 'Upload Institute Crest to R2'}</span>
+              <span>{uploadingLogo ? 'Uploading...' : 'Upload Institute Crest'}</span>
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
@@ -184,39 +240,36 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
                 className="sr-only"
               />
             </label>
-
-            <button
-              type="submit"
-              className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2.5 text-xs font-semibold text-[#FAF8F4]"
-            >
-              Save Institute Settings
-            </button>
+            <span className="text-xs text-[#526071]">
+              {bundle.institute.logoKey ? 'Custom crest active' : 'Default campus crest active'}
+            </span>
           </div>
-        </form>
+        </section>
 
         <section className="lg:col-span-5 space-y-6">
-          {/* Cloudflare R2 Status Card */}
+          {/* Campus Summary Card */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-3">
             <div className="flex items-center gap-2.5">
-              <Cloud className="w-5 h-5 text-[#1B4332]" />
+              <Building2 className="w-5 h-5 text-[#1B4332]" />
               <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                Cloudflare R2 Storage (/R2)
+                Campus Overview
               </h2>
             </div>
             <p className="text-xs text-[#526071] leading-relaxed">
-              Media assets (student photos, homework worksheets, logos) are isolated by tenant prefix{' '}
-              <span className="font-mono text-[#1E293B]">{bundle.institute.id}/</span>.
+              Manage your campus identity, official academic year, and uploaded student photos, worksheets, and report card assets in one workspace.
             </p>
-            <div className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] p-3.5 text-xs space-y-1">
+            <div className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] p-3.5 grid grid-cols-3 gap-2 text-xs">
               <div>
-                <strong className="text-[#1E293B]">Mode:</strong>{' '}
-                {r2Status?.r2Configured
-                  ? 'Connected via Cloudflare R2 Worker (R2 URL + R2 Sync Token active)'
-                  : 'Local Disk Fallback (Set R2_URL and R2_SYNC_TOKEN in environment variables to connect Cloudflare R2)'}
+                <div className="text-[11px] text-[#526071]">Classes</div>
+                <div className="font-mono font-semibold text-[#1E293B]">{bundle.classes.length}</div>
               </div>
               <div>
-                <strong className="text-[#1E293B]">Client Companion:</strong>{' '}
-                <span className="font-mono">/android</span> (Kotlin + Jetpack Compose)
+                <div className="text-[11px] text-[#526071]">Students</div>
+                <div className="font-mono font-semibold text-[#1E293B]">{bundle.students.length}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#526071]">Faculty</div>
+                <div className="font-mono font-semibold text-[#1E293B]">{bundle.teachers.length}</div>
               </div>
             </div>
           </div>

@@ -11,7 +11,9 @@ import {
 
 export type { InstituteDataBucket, PersistedStore, StoredUser };
 
-const DATA_DIR = process.env.VERCEL
+const DATA_DIR = process.env.STORE_DIR
+  ? path.resolve(process.env.STORE_DIR)
+  : process.env.VERCEL
   ? path.join(os.tmpdir(), 'campus-data')
   : path.resolve(process.cwd(), 'data');
 const STORE_FILE = path.resolve(DATA_DIR, 'school-store.json');

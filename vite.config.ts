@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  let disableWs = false;
   return {
     plugins: [
       react(),
@@ -103,6 +104,28 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'disable-vite-client-ws-when-hmr-off',
+        apply: 'serve',
+        configResolved(config) {
+          disableWs = config.server.hmr === false || config.server.ws === false;
+        },
+        transform(code, id) {
+          if (!disableWs) return null;
+          const cleanId = id.split('?')[0].replace(/\\/g, '/');
+          if (!cleanId.endsWith('/vite/dist/client/client.mjs')) return null;
+          const patched = code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled */'
+            )
+            .replace(
+              'setupForwardConsoleHandler(transport, forwardConsole);',
+              '/* console forward disabled */'
+            );
+          return patched !== code ? { code: patched, map: null } : null;
+        },
+      },
     ],
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
@@ -117,8 +140,9 @@ export default defineConfig(() => {
       host: '0.0.0.0',
       port: 3000,
       allowedHosts: true as const,
-      hmr: process.env.DISABLE_HMR !== 'true',
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      ...(process.env.DISABLE_HMR === 'true'
+        ? { hmr: false as const, ws: false as const, watch: null }
+        : { watch: {} }),
     },
   };
 });

@@ -11,6 +11,7 @@ import type {
   LeaveRequest,
   PayrollRecord,
   PendingSyncMutation,
+  SessionUser,
   StudentRecord,
   SubjectRecord,
   TeacherAttendanceRecord,
@@ -19,11 +20,54 @@ import type {
 import { coalesceMutationQueue, compactRecord } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
 
+const SESSION_KEY = 'edunex_session_v1';
 const BUNDLE_KEY_PREFIX = 'edunex_b_';
 const QUEUE_KEY_PREFIX = 'edunex_q_';
 const LEGACY_BUNDLE_KEY_PREFIX = 'oakridge_bundle_cache_v1_';
 const LEGACY_QUEUE_KEY_PREFIX = 'oakridge_sync_queue_v1_';
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export interface SavedAuthSession {
+  token: string;
+  user: SessionUser;
+  institute?: Institute;
+  authMode: 'firebase' | 'server';
+  activeTab?: string;
+  savedAt: string;
+}
+
+export function loadSavedSession(): SavedAuthSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedAuthSession;
+    if (!parsed || !parsed.token || !parsed.user?.id || !parsed.user?.instituteId) {
+      return null;
+    }
+    return {
+      ...parsed,
+      authMode: parsed.authMode === 'firebase' ? 'firebase' : 'server',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSavedSession(session: SavedAuthSession): void {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearSavedSession(): void {
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function loadCachedBundle(instituteId: string, userId: string): InstituteBundle | null {
   try {
@@ -406,11 +450,60 @@ export function applyOptimisticMutation(
       break;
     }
     case 'UPSERT_CLASS': {
-      const rec = p as unknown as Partial<InstituteBundle['classes'][number]>;
+      const rec = p as unknown as Partial<InstituteBundle['classes'][number]> & {
+        linkSubjectIds?: string[];
+        syncLinkedSubjects?: boolean;
+      };
       const id = rec.id || `cls-${Date.now()}`;
       const existing = next.classes.find((c) => c.id === id);
       const gradeLevel = String(rec.gradeLevel || existing?.gradeLevel || 'Grade 10');
       const section = String(rec.section || existing?.section || 'A');
+      const linkedIds = Array.isArray(rec.linkSubjectIds)
+        ? Array.from(new Set(rec.linkSubjectIds.map((s) => String(s).trim()).filter(Boolean)))
+        : null;
+      const syncLinks = rec.syncLinkedSubjects === true && linkedIds !== null;
+
+      if (syncLinks && linkedIds) {
+        next.subjects = next.subjects.map((sub) => {
+          if (linkedIds.includes(sub.id)) {
+            return sub.classIds.includes(id) ? sub : { ...sub, classIds: [...sub.classIds, id] };
+          }
+          return sub.classIds.includes(id)
+            ? { ...sub, classIds: sub.classIds.filter((cid) => cid !== id) }
+            : sub;
+        });
+      } else if (linkedIds && linkedIds.length > 0) {
+        next.subjects = next.subjects.map((sub) =>
+          linkedIds.includes(sub.id)
+            ? {
+                ...sub,
+                classIds: sub.classIds.includes(id) ? sub.classIds : [...sub.classIds, id],
+              }
+            : sub
+        );
+      }
+
+      const activeLinkedNames = syncLinks
+        ? next.subjects
+            .filter((sub) => sub.status === 'active' && sub.classIds.includes(id))
+            .map((sub) => sub.name)
+        : linkedIds
+        ? next.subjects
+            .filter((sub) => sub.status === 'active' && linkedIds.includes(sub.id))
+            .map((sub) => sub.name)
+        : [];
+      const baseSubjects = syncLinks
+        ? (Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || []).filter(
+            (sName) =>
+              !next.subjects.some(
+                (sub) =>
+                  sub.name.trim().toLowerCase() === String(sName).trim().toLowerCase() &&
+                  !sub.classIds.includes(id)
+              )
+          )
+        : Array.isArray(rec.subjects)
+        ? rec.subjects
+        : existing?.subjects || [];
       const item = {
         id,
         instituteId: bundle.institute.id,
@@ -418,8 +511,8 @@ export function applyOptimisticMutation(
         gradeLevel,
         section,
         classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
-        room: String(rec.room ?? existing?.room ?? 'Room 101'),
-        subjects: Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || ['Mathematics'],
+        room: String(rec.room ?? existing?.room ?? ''),
+        subjects: Array.from(new Set([...baseSubjects, ...activeLinkedNames])),
         academicYear: String(rec.academicYear || bundle.institute.academicYear),
       };
       const idx = next.classes.findIndex((c) => c.id === id);
@@ -443,6 +536,12 @@ export function applyOptimisticMutation(
       const id = rec.id || `sub-${Date.now()}`;
       const existing = next.subjects.find((s) => s.id === id);
       const name = String(rec.name).trim();
+      const rawGradeLevel =
+        rec.gradeLevel !== undefined ? rec.gradeLevel : existing?.gradeLevel;
+      const gradeLevel =
+        typeof rawGradeLevel === 'string' && rawGradeLevel.trim()
+          ? rawGradeLevel.trim().slice(0, 40)
+          : undefined;
       const item: SubjectRecord = {
         id,
         instituteId: bundle.institute.id,
@@ -452,6 +551,7 @@ export function applyOptimisticMutation(
             `${name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'SUB'}-${Math.floor(100 + Math.random() * 900)}`
         ).toUpperCase(),
         name,
+        ...(gradeLevel ? { gradeLevel } : {}),
         department: String(rec.department ?? existing?.department ?? 'Academic Core'),
         description: String(rec.description ?? existing?.description ?? ''),
         credits: Math.max(0, Number(rec.credits ?? existing?.credits ?? 3)),
@@ -526,7 +626,7 @@ export function applyOptimisticMutation(
         email: String(rec.email ?? existing?.email ?? ''),
         phone: String(rec.phone ?? existing?.phone ?? ''),
         department: String(rec.department ?? existing?.department ?? 'Academic Faculty'),
-        subjects: Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || ['General'],
+        subjects: Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || [],
         avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
         baseSalary: Number(rec.baseSalary ?? existing?.baseSalary ?? 4000),
         allowances: Number(rec.allowances ?? existing?.allowances ?? 0),

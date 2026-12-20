@@ -8,17 +8,21 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type {
+  ClassSection,
   InstituteBundle,
   SubjectRecord,
   UserRole,
 } from '../types/school';
+import { FormModal } from './FormModal';
 
 interface SubjectsModuleProps {
   bundle: InstituteBundle;
   effectiveRole: UserRole;
   embedded?: boolean;
+  lockedGradeLevel?: string;
   onSaveSubject: (subject: Partial<SubjectRecord>) => void;
   onDeleteSubject: (id: string) => void;
   onOpenTestForSubject?: (subjectName: string) => void;
@@ -39,14 +43,17 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
   bundle,
   effectiveRole,
   embedded = false,
+  lockedGradeLevel,
   onSaveSubject,
   onDeleteSubject,
   onOpenTestForSubject,
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const canCreateTest = effectiveRole === 'admin' || effectiveRole === 'teacher';
+  const lockedGradeKey = lockedGradeLevel?.trim().toLowerCase() || '';
 
   const [search, setSearch] = useState('');
+  const [filterGradeLevel, setFilterGradeLevel] = useState('all');
   const [filterDept, setFilterDept] = useState('all');
   const [filterClassId, setFilterClassId] = useState('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'archived'>('active');
@@ -57,6 +64,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
+  const [gradeLevel, setGradeLevel] = useState(lockedGradeLevel || '');
   const [department, setDepartment] = useState('Mathematics & Logic');
   const [description, setDescription] = useState('');
   const [credits, setCredits] = useState('3');
@@ -67,7 +75,40 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
   const [selectedTeacherIds, setSelectedTeacherIds] = useState<string[]>([]);
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
 
+  // Quick Assign Teachers Pop-Up State
+  const [assigningTeachersSub, setAssigningTeachersSub] = useState<SubjectRecord | null>(null);
+  const [quickTeacherIds, setQuickTeacherIds] = useState<string[]>([]);
+
   const subjects = bundle.subjects || [];
+
+  const relevantClasses = useMemo(() => {
+    if (!lockedGradeKey) return bundle.classes;
+    return bundle.classes.filter(
+      (c) => (c.gradeLevel || '').trim().toLowerCase() === lockedGradeKey
+    );
+  }, [bundle.classes, lockedGradeKey]);
+
+  const gradeLevels = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of bundle.classes) {
+      if (c.gradeLevel?.trim()) set.add(c.gradeLevel.trim());
+    }
+    for (const s of subjects) {
+      if (s.gradeLevel?.trim()) set.add(s.gradeLevel.trim());
+    }
+    return Array.from(set).sort();
+  }, [bundle.classes, subjects]);
+
+  const classSectionsByGrade = useMemo(() => {
+    const map = new Map<string, ClassSection[]>();
+    for (const cls of relevantClasses) {
+      const key = (cls.gradeLevel || 'Other').trim();
+      const list = map.get(key) || [];
+      list.push(cls);
+      map.set(key, list);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }, [relevantClasses]);
 
   const departments = useMemo(() => {
     const set = new Set<string>(DEPARTMENT_OPTIONS);
@@ -77,27 +118,72 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
     return Array.from(set).sort();
   }, [subjects]);
 
-  const filteredSubjects = useMemo(() => {
+  const getSubjectEffectiveGrade = (sub: SubjectRecord): string => {
+    if (sub.gradeLevel?.trim()) return sub.gradeLevel.trim();
+    const linkedGrades = Array.from(
+      new Set(
+        bundle.classes
+          .filter((c) => sub.classIds.includes(c.id))
+          .map((c) => c.gradeLevel?.trim())
+          .filter((g): g is string => Boolean(g))
+      )
+    );
+    return linkedGrades.join(', ');
+  };
+
+  const scopedSubjects = useMemo(() => {
+    if (!lockedGradeKey) return subjects;
     return subjects.filter((sub) => {
+      const subGrade = (sub.gradeLevel || '').trim().toLowerCase();
+      const matchesLinkedSection = bundle.classes.some(
+        (c) =>
+          sub.classIds.includes(c.id) &&
+          (c.gradeLevel || '').trim().toLowerCase() === lockedGradeKey
+      );
+      return subGrade === lockedGradeKey || matchesLinkedSection;
+    });
+  }, [subjects, bundle.classes, lockedGradeKey]);
+
+  const filteredSubjects = useMemo(() => {
+    return scopedSubjects.filter((sub) => {
       if (filterStatus !== 'all' && sub.status !== filterStatus) return false;
       if (filterDept !== 'all' && sub.department !== filterDept) return false;
       if (filterClassId !== 'all' && !sub.classIds.includes(filterClassId)) return false;
+      if (!lockedGradeKey && filterGradeLevel !== 'all') {
+        const subGrade = sub.gradeLevel?.trim().toLowerCase();
+        const matchesLinkedSection = bundle.classes.some(
+          (c) =>
+            sub.classIds.includes(c.id) &&
+            (c.gradeLevel || '').trim().toLowerCase() === filterGradeLevel.toLowerCase()
+        );
+        if (subGrade !== filterGradeLevel.toLowerCase() && !matchesLinkedSection) return false;
+      }
       if (search.trim()) {
         const q = search.trim().toLowerCase();
         const matches =
           sub.name.toLowerCase().includes(q) ||
           sub.code.toLowerCase().includes(q) ||
+          (sub.gradeLevel || '').toLowerCase().includes(q) ||
           sub.department.toLowerCase().includes(q) ||
           sub.description.toLowerCase().includes(q);
         if (!matches) return false;
       }
       return true;
     });
-  }, [subjects, filterStatus, filterDept, filterClassId, search]);
+  }, [
+    scopedSubjects,
+    bundle.classes,
+    filterStatus,
+    filterDept,
+    filterClassId,
+    filterGradeLevel,
+    lockedGradeKey,
+    search,
+  ]);
 
   const activeSubjects = useMemo(
-    () => subjects.filter((s) => s.status === 'active'),
-    [subjects]
+    () => scopedSubjects.filter((s) => s.status === 'active'),
+    [scopedSubjects]
   );
 
   const totalWeeklyPeriods = useMemo(
@@ -116,7 +202,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
       string,
       { assessmentsCount: number; meanPct: number; passRate: number }
     >();
-    for (const sub of subjects) {
+    for (const sub of scopedSubjects) {
       const matching = bundle.grades.filter(
         (g) => g.subject.trim().toLowerCase() === sub.name.trim().toLowerCase()
       );
@@ -133,24 +219,28 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
       map.set(sub.id, { assessmentsCount: matching.length, meanPct, passRate });
     }
     return map;
-  }, [subjects, bundle.grades]);
+  }, [scopedSubjects, bundle.grades]);
 
   const overallPassRate = useMemo(() => {
     const subjectThreshold = new Map(
-      subjects.map((s) => [s.name.trim().toLowerCase(), s.passingScore])
+      scopedSubjects.map((s) => [s.name.trim().toLowerCase(), s.passingScore])
     );
-    if (bundle.grades.length === 0) return 100;
-    const passed = bundle.grades.filter((g) => {
+    const matchingGrades = lockedGradeKey
+      ? bundle.grades.filter((g) => subjectThreshold.has(g.subject.trim().toLowerCase()))
+      : bundle.grades;
+    if (matchingGrades.length === 0) return 100;
+    const passed = matchingGrades.filter((g) => {
       const threshold = subjectThreshold.get(g.subject.trim().toLowerCase()) ?? 60;
       return g.percentage >= threshold;
     }).length;
-    return Math.round((passed / bundle.grades.length) * 100);
-  }, [subjects, bundle.grades]);
+    return Math.round((passed / matchingGrades.length) * 100);
+  }, [scopedSubjects, bundle.grades, lockedGradeKey]);
 
   const openCreate = () => {
     setEditingId(null);
     setName('');
     setCode('');
+    setGradeLevel(lockedGradeLevel || (filterGradeLevel !== 'all' ? filterGradeLevel : ''));
     setDepartment('Mathematics & Logic');
     setDescription('');
     setCredits('3');
@@ -158,8 +248,8 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
     setPassingScore('60');
     setMaxScore('100');
     setStatus('active');
-    setSelectedTeacherIds(bundle.teachers[0]?.id ? [bundle.teachers[0].id] : []);
-    setSelectedClassIds(bundle.classes.map((c) => c.id));
+    setSelectedTeacherIds([]);
+    setSelectedClassIds([]);
     setShowForm(true);
   };
 
@@ -167,6 +257,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
     setEditingId(sub.id);
     setName(sub.name);
     setCode(sub.code);
+    setGradeLevel(sub.gradeLevel || lockedGradeLevel || '');
     setDepartment(sub.department || 'Academic Core');
     setDescription(sub.description || '');
     setCredits(String(sub.credits ?? 3));
@@ -179,9 +270,34 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
     setShowForm(true);
   };
 
+  const openAssignTeachers = (sub: SubjectRecord) => {
+    setAssigningTeachersSub(sub);
+    setQuickTeacherIds(sub.teacherIds || []);
+  };
+
+  const handleSaveQuickTeachers = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assigningTeachersSub) return;
+    onSaveSubject({
+      ...assigningTeachersSub,
+      teacherIds: quickTeacherIds,
+    });
+    setAssigningTeachersSub(null);
+  };
+
   const toggleSelection = (list: string[], id: string, setter: (next: string[]) => void) => {
     if (list.includes(id)) setter(list.filter((item) => item !== id));
     else setter([...list, id]);
+  };
+
+  const toggleGradeSections = (sections: ClassSection[]) => {
+    const ids = sections.map((s) => s.id);
+    const allSelected = ids.length > 0 && ids.every((id) => selectedClassIds.includes(id));
+    if (allSelected) {
+      setSelectedClassIds((prev) => prev.filter((id) => !ids.includes(id)));
+    } else {
+      setSelectedClassIds((prev) => Array.from(new Set([...prev, ...ids])));
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -196,6 +312,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
       id: editingId || undefined,
       name: cleanName,
       code: suggestedCode,
+      gradeLevel: (lockedGradeLevel || gradeLevel).trim(),
       department: department.trim() || 'Academic Core',
       description: description.trim(),
       credits: Number(credits || 3),
@@ -207,7 +324,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
       status,
     });
     setShowForm(false);
-    setStatusNotice(`Saved subject "${cleanName}" (${suggestedCode}).`);
+    setStatusNotice(`Prepared subject "${cleanName}" (${suggestedCode}).`);
   };
 
   return (
@@ -216,7 +333,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
           <div>
             <p className="text-xs text-[#526071]">
-              Curriculum Catalog · Credits · Teacher & Class Assignments · Test Pass Thresholds
+              Curriculum Catalog · Credits · Teacher & Section Assignments · Pass Thresholds
             </p>
             <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
               Subjects & Curriculum Management
@@ -239,7 +356,9 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
       {embedded && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-[#526071]">
-            Define subjects, credit hours, passing scores, and assign faculty and classes. Changes sync automatically to class rosters and testing forms.
+            {lockedGradeLevel
+              ? `Subjects for ${lockedGradeLevel}. Assign faculty teachers and share subjects across any sections in ${lockedGradeLevel}.`
+              : 'Define subjects, assign faculty teachers, and share subjects across classes and sections.'}
           </p>
           {isAdmin && (
             <button
@@ -248,7 +367,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
-              <span>Add Subject</span>
+              <span>{lockedGradeLevel ? `Add ${lockedGradeLevel} Subject` : 'Add Subject'}</span>
             </button>
           )}
         </div>
@@ -275,7 +394,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
             {activeSubjects.length}
           </div>
           <div className="mt-1 text-xs text-[#526071]">
-            {subjects.length - activeSubjects.length} archived
+            {scopedSubjects.length - activeSubjects.length} archived
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
@@ -284,7 +403,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
             {totalWeeklyPeriods} hrs
           </div>
           <div className="mt-1 text-xs text-[#526071]">
-            Across {bundle.classes.length} sections
+            Across {relevantClasses.length} sections
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
@@ -302,27 +421,25 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
             {overallPassRate}%
           </div>
           <div className="mt-1 text-xs text-[#526071] tabular-nums">
-            {bundle.grades.length} assessments evaluated
+            Evaluated assessments
           </div>
         </div>
       </section>
 
-      {/* Create / Edit Subject Form */}
-      {showForm && isAdmin && (
-        <form
-          onSubmit={handleSubmit}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-              {editingId ? 'Edit Subject Configuration' : 'Create New Subject'}
-            </h2>
-            <span className="font-mono text-xs text-[#526071]">
-              {bundle.institute.name} · {bundle.institute.academicYear}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/* Create / Edit Subject Pop-Up Modal */}
+      <FormModal
+        open={showForm && isAdmin}
+        onClose={() => setShowForm(false)}
+        title={editingId ? 'Edit Subject Configuration' : 'Create New Subject'}
+        subtitle={
+          lockedGradeLevel
+            ? `${lockedGradeLevel} · Assign faculty teachers and link across sections`
+            : `${bundle.institute.name} · Assign under a Class and share across multiple Sections`
+        }
+        size="xl"
+      >
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
                 Subject Name
@@ -333,7 +450,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Organic Chemistry"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               />
             </div>
             <div>
@@ -344,9 +461,30 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                 type="text"
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="Auto-generated (e.g. CHEM-201)"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono uppercase"
+                placeholder="Auto-generated"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono uppercase"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Class / Grade Level
+              </label>
+              <input
+                type="text"
+                list="edunex-subject-grade-levels"
+                readOnly={Boolean(lockedGradeLevel)}
+                value={lockedGradeLevel || gradeLevel}
+                onChange={(e) => setGradeLevel(e.target.value)}
+                placeholder="e.g. Grade 10 (or leave blank)"
+                className={`w-full rounded-xl border border-[#E5DFD3] px-3 py-2 text-sm ${
+                  lockedGradeLevel ? 'bg-[#F3EFE6] font-semibold text-[#1B4332]' : 'bg-white'
+                }`}
+              />
+              <datalist id="edunex-subject-grade-levels">
+                {gradeLevels.map((g) => (
+                  <option key={g} value={g} />
+                ))}
+              </datalist>
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
@@ -355,7 +493,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
               <select
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
                 {departments.map((d) => (
                   <option key={d} value={d}>
@@ -376,7 +514,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                 step={0.5}
                 value={credits}
                 onChange={(e) => setCredits(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
             </div>
             <div>
@@ -389,7 +527,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                 max={40}
                 value={weeklyPeriods}
                 onChange={(e) => setWeeklyPeriods(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
             </div>
             <div>
@@ -402,7 +540,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                 max={100}
                 value={passingScore}
                 onChange={(e) => setPassingScore(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
             </div>
             <div>
@@ -415,7 +553,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                 max={1000}
                 value={maxScore}
                 onChange={(e) => setMaxScore(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
             </div>
             <div>
@@ -423,7 +561,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value as 'active' | 'archived')}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
                 <option value="active">Active</option>
                 <option value="archived">Archived</option>
@@ -440,44 +578,90 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Outline core topics, textbooks, or assessment structure..."
-              className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
             />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4">
-              <div className="text-xs font-semibold text-[#1E293B] mb-2">
-                Assign to Classes & Sections ({selectedClassIds.length} selected)
+            <div className="rounded-xl border border-[#E5DFD3] bg-white p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#1E293B]">
+                  Share Across Class Sections ({selectedClassIds.length} selected)
+                </div>
               </div>
-              {bundle.classes.length === 0 ? (
-                <p className="text-xs text-[#526071]">No classes created yet.</p>
+              {classSectionsByGrade.length === 0 ? (
+                <p className="text-xs text-[#526071]">
+                  No sections created yet. Add sections under this class first.
+                </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  {bundle.classes.map((cls) => {
-                    const checked = selectedClassIds.includes(cls.id);
+                <div className="space-y-3 max-h-52 overflow-y-auto pr-1">
+                  {classSectionsByGrade.map(([grpGrade, sections]) => {
+                    const allSelected = sections.every((s) => selectedClassIds.includes(s.id));
+                    const isPrimaryClass =
+                      (lockedGradeLevel || gradeLevel).trim().toLowerCase() ===
+                      grpGrade.toLowerCase();
                     return (
-                      <button
-                        key={cls.id}
-                        type="button"
-                        onClick={() =>
-                          toggleSelection(selectedClassIds, cls.id, setSelectedClassIds)
-                        }
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                          checked
-                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                            : 'border-[#E5DFD3] bg-white text-[#526071] hover:text-[#1E293B]'
+                      <div
+                        key={grpGrade}
+                        className={`rounded-xl border p-2.5 space-y-2 ${
+                          isPrimaryClass
+                            ? 'border-[#1B4332]/40 bg-[#FAF8F4]'
+                            : 'border-[#E5DFD3] bg-[#FAF8F4]/50'
                         }`}
                       >
-                        {cls.name}
-                      </button>
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!lockedGradeLevel) setGradeLevel(grpGrade);
+                            }}
+                            className="text-xs font-semibold text-[#1E293B] hover:text-[#1B4332]"
+                            title={`Use ${grpGrade} as subject class`}
+                          >
+                            {grpGrade} ({sections.length}{' '}
+                            {sections.length === 1 ? 'section' : 'sections'})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!lockedGradeLevel && !gradeLevel.trim()) setGradeLevel(grpGrade);
+                              toggleGradeSections(sections);
+                            }}
+                            className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                          >
+                            {allSelected ? 'Clear all' : 'Select all sections'}
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {sections.map((cls) => {
+                            const checked = selectedClassIds.includes(cls.id);
+                            return (
+                              <button
+                                key={cls.id}
+                                type="button"
+                                onClick={() =>
+                                  toggleSelection(selectedClassIds, cls.id, setSelectedClassIds)
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                                  checked
+                                    ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                                    : 'border-[#E5DFD3] bg-white text-[#526071] hover:text-[#1E293B]'
+                                }`}
+                              >
+                                Sec {cls.section}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
               )}
             </div>
 
-            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4">
-              <div className="text-xs font-semibold text-[#1E293B] mb-2">
+            <div className="rounded-xl border border-[#E5DFD3] bg-white p-4 space-y-2">
+              <div className="text-xs font-semibold text-[#1E293B]">
                 Assign Faculty Teachers ({selectedTeacherIds.length} selected)
               </div>
               {bundle.teachers.length === 0 ? (
@@ -485,7 +669,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                   No teachers added yet. Add teachers in Manage Campus to assign them here.
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 max-h-52 overflow-y-auto">
                   {bundle.teachers.map((tch) => {
                     const checked = selectedTeacherIds.includes(tch.id);
                     return (
@@ -498,7 +682,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
                           checked
                             ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                            : 'border-[#E5DFD3] bg-white text-[#526071] hover:text-[#1E293B]'
+                            : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:text-[#1E293B]'
                         }`}
                       >
                         {tch.fullName}
@@ -510,11 +694,11 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
             <button
               type="button"
               onClick={() => setShowForm(false)}
-              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
             >
               Cancel
             </button>
@@ -526,7 +710,71 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
             </button>
           </div>
         </form>
-      )}
+      </FormModal>
+
+      {/* Quick Assign Teachers Pop-Up Modal */}
+      <FormModal
+        open={Boolean(assigningTeachersSub) && isAdmin}
+        onClose={() => setAssigningTeachersSub(null)}
+        title={`Assign Teachers · ${assigningTeachersSub?.name || ''}`}
+        subtitle={
+          assigningTeachersSub
+            ? `Code ${assigningTeachersSub.code} · Select faculty members teaching this subject`
+            : undefined
+        }
+        size="md"
+      >
+        <form onSubmit={handleSaveQuickTeachers} className="space-y-4">
+          {bundle.teachers.length === 0 ? (
+            <p className="text-xs text-[#526071]">
+              No teachers added yet. Add teachers in Manage Campus → Teachers first.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+              {bundle.teachers.map((tch) => {
+                const checked = quickTeacherIds.includes(tch.id);
+                return (
+                  <button
+                    key={tch.id}
+                    type="button"
+                    onClick={() => toggleSelection(quickTeacherIds, tch.id, setQuickTeacherIds)}
+                    className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                      checked
+                        ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                        : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6]'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold truncate">{tch.fullName}</div>
+                    <div
+                      className={`text-[11px] truncate ${
+                        checked ? 'text-[#D4A373]' : 'text-[#526071]'
+                      }`}
+                    >
+                      {tch.department || 'Faculty'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+            <button
+              type="button"
+              onClick={() => setAssigningTeachersSub(null)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+            >
+              Save Teacher Assignment
+            </button>
+          </div>
+        </form>
+      </FormModal>
 
       {/* Search & Filters */}
       <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
@@ -536,10 +784,25 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search subject name, code, or syllabus..."
+            placeholder="Search subject name, code, class, or syllabus..."
             className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
           />
         </div>
+
+        {!lockedGradeLevel && gradeLevels.length > 0 && (
+          <select
+            value={filterGradeLevel}
+            onChange={(e) => setFilterGradeLevel(e.target.value)}
+            className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+          >
+            <option value="all">All Class Levels</option>
+            {gradeLevels.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           value={filterDept}
@@ -554,14 +817,16 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
           ))}
         </select>
 
-        {bundle.classes.length > 0 && (
+        {relevantClasses.length > 0 && (
           <select
             value={filterClassId}
             onChange={(e) => setFilterClassId(e.target.value)}
             className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
           >
-            <option value="all">All Classes</option>
-            {bundle.classes.map((c) => (
+            <option value="all">
+              {lockedGradeLevel ? `All Sections in ${lockedGradeLevel}` : 'All Sections'}
+            </option>
+            {relevantClasses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>
@@ -624,6 +889,11 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                         <span className="font-mono text-[11px] font-semibold text-[#1B4332] bg-[#F3EFE6] px-2 py-0.5 rounded">
                           {sub.code}
                         </span>
+                        {getSubjectEffectiveGrade(sub) && (
+                          <span className="text-[11px] font-semibold text-[#1E293B] bg-[#FAF8F4] border border-[#E5DFD3] px-2 py-0.5 rounded">
+                            {getSubjectEffectiveGrade(sub)}
+                          </span>
+                        )}
                         <span className="text-[11px] text-[#526071] truncate">
                           {sub.department}
                         </span>
@@ -642,6 +912,14 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
+                          onClick={() => openAssignTeachers(sub)}
+                          className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                          title="Assign teachers"
+                        >
+                          <Users className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEdit(sub)}
                           className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
                           title="Edit subject"
@@ -653,9 +931,6 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                           onClick={() => {
                             const nextStatus = sub.status === 'active' ? 'archived' : 'active';
                             onSaveSubject({ ...sub, status: nextStatus });
-                            setStatusNotice(
-                              `${nextStatus === 'archived' ? 'Archived' : 'Restored'} subject "${sub.name}".`
-                            );
                           }}
                           className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
                           title={sub.status === 'active' ? 'Archive subject' : 'Restore subject'}
@@ -668,10 +943,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            onDeleteSubject(sub.id);
-                            setStatusNotice(`Deleted subject "${sub.name}".`);
-                          }}
+                          onClick={() => onDeleteSubject(sub.id)}
                           className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
                           title="Delete subject"
                         >
@@ -710,20 +982,31 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
 
                   <div className="mt-3 space-y-1.5 text-xs text-[#526071]">
                     <div>
-                      Classes:{' '}
+                      Sections:{' '}
                       <strong className="text-[#1E293B]">
                         {assignedClasses.length > 0
                           ? assignedClasses.map((c) => c.name).join(', ')
                           : 'Unassigned'}
                       </strong>
                     </div>
-                    <div>
-                      Faculty:{' '}
-                      <strong className="text-[#1E293B]">
-                        {assignedTeachers.length > 0
-                          ? assignedTeachers.map((t) => t.fullName).join(', ')
-                          : 'Not assigned'}
-                      </strong>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        Faculty:{' '}
+                        <strong className="text-[#1E293B]">
+                          {assignedTeachers.length > 0
+                            ? assignedTeachers.map((t) => t.fullName).join(', ')
+                            : 'Not assigned'}
+                        </strong>
+                      </div>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openAssignTeachers(sub)}
+                          className="text-[11px] font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
+                        >
+                          Assign Teachers
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

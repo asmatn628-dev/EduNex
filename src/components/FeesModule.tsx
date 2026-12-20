@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  Edit3,
   FileDown,
   MessageCircle,
   Plus,
@@ -11,6 +12,7 @@ import type { FeeInvoice, InstituteBundle, UserRole } from '../types/school';
 import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
 import { exportFeeReceiptPdf } from '../services/pdfGenerator';
+import { FormModal } from './FormModal';
 
 interface FeesModuleProps {
   bundle: InstituteBundle;
@@ -29,10 +31,12 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const [filterStatus, setFilterStatus] = useState<'all' | FeeInvoice['status']>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddInvoice, setShowAddInvoice] = useState(false);
+  const [editingFeeId, setEditingFeeId] = useState<string | null>(null);
+  const [editingAmountPaid, setEditingAmountPaid] = useState<number>(0);
 
   const [studentId, setStudentId] = useState(bundle.students[0]?.id || '');
   const [title, setTitle] = useState('Term 3 Tuition & Lab Fee');
-  const [term] = useState('Term 3');
+  const [term, setTerm] = useState('Term 3');
   const [amountDue, setAmountDue] = useState('1450');
   const [dueDate, setDueDate] = useState('2026-12-28');
 
@@ -76,18 +80,46 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const totalOutstanding = Math.max(0, totalDue - totalPaid);
   const overdueCount = statusCounts.overdue;
 
+  const openCreateInvoice = () => {
+    setEditingFeeId(null);
+    setEditingAmountPaid(0);
+    setStudentId(bundle.students[0]?.id || '');
+    setTitle('Term 3 Tuition & Lab Fee');
+    setTerm('Term 3');
+    setAmountDue('1450');
+    setDueDate('2026-12-28');
+    setShowAddInvoice(true);
+  };
+
+  const openEditInvoice = (inv: FeeInvoice) => {
+    setEditingFeeId(inv.id);
+    setEditingAmountPaid(inv.amountPaid);
+    setStudentId(inv.studentId);
+    setTitle(inv.title);
+    setTerm(inv.term || 'Term 3');
+    setAmountDue(String(inv.amountDue));
+    setDueDate(inv.dueDate);
+    setShowAddInvoice(true);
+  };
+
   const handleCreateInvoice = (e: React.FormEvent) => {
     e.preventDefault();
     if (!studentId || !title.trim()) return;
+    const due = Math.max(1, Number(amountDue));
+    const paid = editingFeeId ? editingAmountPaid : 0;
+    const nextStatus: FeeInvoice['status'] =
+      paid >= due ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
     onSaveFee({
+      id: editingFeeId || undefined,
       studentId,
       title: title.trim(),
-      term,
-      amountDue: Number(amountDue),
-      amountPaid: 0,
+      term: term.trim() || 'Term 3',
+      amountDue: due,
+      amountPaid: paid,
       dueDate,
-      status: 'unpaid',
+      status: nextStatus,
     });
+    setEditingFeeId(null);
     setShowAddInvoice(false);
   };
 
@@ -149,7 +181,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           {isAdmin && (
             <button
               type="button"
-              onClick={() => setShowAddInvoice((v) => !v)}
+              onClick={openCreateInvoice}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[42px]"
             >
               <Plus className="w-4 h-4" />
@@ -187,15 +219,17 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
         </div>
       </div>
 
-      {showAddInvoice && isAdmin && (
-        <form
-          onSubmit={handleCreateInvoice}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
-        >
-          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-            Create New Fee Invoice
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+      <FormModal
+        isOpen={showAddInvoice && isAdmin}
+        onClose={() => {
+          setShowAddInvoice(false);
+          setEditingFeeId(null);
+        }}
+        title={editingFeeId ? 'Edit Fee Invoice' : 'Create New Fee Invoice'}
+        size="lg"
+      >
+        <form onSubmit={handleCreateInvoice} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
               <select
@@ -211,6 +245,17 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               </select>
             </div>
             <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Term</label>
+              <input
+                type="text"
+                required
+                value={term}
+                onChange={(e) => setTerm(e.target.value)}
+                placeholder="Term 3"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#526071] mb-1">Description</label>
               <input
                 type="text"
@@ -242,31 +287,44 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               />
             </div>
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setShowAddInvoice(false)}
+              onClick={() => {
+                setShowAddInvoice(false);
+                setEditingFeeId(null);
+              }}
               className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
             >
-              Issue Invoice
+              {editingFeeId ? 'Update Invoice' : 'Issue Invoice'}
             </button>
           </div>
         </form>
-      )}
+      </FormModal>
 
-      {/* Record Payment Inline Drawer */}
-      {payingInvoiceId && isAdmin && (
-        <form
-          onSubmit={handleConfirmPayment}
-          className="bg-white rounded-2xl border border-[#1B4332] p-5 flex flex-col sm:flex-row sm:items-end gap-3 animate-view-enter"
-        >
-          <div className="flex-1">
+      {/* Record Payment Pop-Up Modal */}
+      <FormModal
+        isOpen={Boolean(payingInvoiceId) && isAdmin}
+        onClose={() => {
+          setPayingInvoiceId(null);
+          setPayAmount('');
+        }}
+        title="Record Fee Payment"
+        subtitle={
+          payingInvoiceId
+            ? bundle.fees.find((f) => f.id === payingInvoiceId)?.title || undefined
+            : undefined
+        }
+        size="md"
+      >
+        <form onSubmit={handleConfirmPayment} className="space-y-4">
+          <div>
             <label className="block text-xs font-medium text-[#526071] mb-1">
               Payment Amount ($)
             </label>
@@ -279,7 +337,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
             />
           </div>
-          <div className="flex-1">
+          <div>
             <label className="block text-xs font-medium text-[#526071] mb-1">
               Payment Method
             </label>
@@ -294,23 +352,26 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               <option value="Check">Check</option>
             </select>
           </div>
-          <div className="flex gap-2">
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setPayingInvoiceId(null)}
-              className="px-4 py-2.5 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+              onClick={() => {
+                setPayingInvoiceId(null);
+                setPayAmount('');
+              }}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
             >
               Confirm Payment
             </button>
           </div>
         </form>
-      )}
+      </FormModal>
 
       {/* Search & Status Filter Strip */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -411,6 +472,16 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                             >
                               <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
                               <span>Receipt</span>
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => openEditInvoice(inv)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4]"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-[#1B4332]" />
+                              <span>Edit</span>
                             </button>
                           )}
                           {isAdmin && balance > 0 && (

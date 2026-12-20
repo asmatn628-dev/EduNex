@@ -620,16 +620,65 @@ export function applyInstituteMutation(
         if (idx >= 0) bucket.payroll[idx] = next;
         else bucket.payroll.unshift(next);
       } else if (m.type === 'UPSERT_CLASS') {
-        const rec = payload as unknown as Partial<ClassSection>;
+        const rec = payload as unknown as Partial<ClassSection> & {
+          linkSubjectIds?: string[];
+          syncLinkedSubjects?: boolean;
+        };
         if (!rec.gradeLevel && !rec.name) return;
         const id = rec.id || `cls-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
         const existing = bucket.classes.find((c) => c.id === id);
         const gradeLevel = String(rec.gradeLevel || existing?.gradeLevel || 'Grade 10').trim();
         const section = String(rec.section || existing?.section || 'A').trim();
         const name = String(rec.name || `${gradeLevel} - Section ${section}`).trim();
-        const subjects = Array.isArray(rec.subjects)
+        const linkedIds = Array.isArray(rec.linkSubjectIds)
+          ? Array.from(new Set(rec.linkSubjectIds.map((s) => String(s).trim()).filter(Boolean)))
+          : null;
+        const syncLinks = rec.syncLinkedSubjects === true && linkedIds !== null;
+
+        if (syncLinks && linkedIds) {
+          bucket.subjects = bucket.subjects.map((sub) => {
+            if (linkedIds.includes(sub.id)) {
+              return sub.classIds.includes(id) ? sub : { ...sub, classIds: [...sub.classIds, id] };
+            }
+            return sub.classIds.includes(id)
+              ? { ...sub, classIds: sub.classIds.filter((cid) => cid !== id) }
+              : sub;
+          });
+        } else if (linkedIds && linkedIds.length > 0) {
+          bucket.subjects = bucket.subjects.map((sub) => {
+            if (!linkedIds.includes(sub.id)) return sub;
+            const nextClassIds = sub.classIds.includes(id) ? sub.classIds : [...sub.classIds, id];
+            return { ...sub, classIds: nextClassIds };
+          });
+        }
+
+        const activeLinkedNames = syncLinks
+          ? bucket.subjects
+              .filter((sub) => sub.status === 'active' && sub.classIds.includes(id))
+              .map((sub) => sub.name)
+          : linkedIds
+          ? bucket.subjects
+              .filter((sub) => sub.status === 'active' && linkedIds.includes(sub.id))
+              .map((sub) => sub.name)
+          : [];
+        const baseSubjects = syncLinks
+          ? (Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || []).filter(
+              (sName) =>
+                !bucket.subjects.some(
+                  (sub) =>
+                    sub.name.trim().toLowerCase() === String(sName).trim().toLowerCase() &&
+                    !sub.classIds.includes(id)
+                )
+            )
+          : Array.isArray(rec.subjects)
           ? rec.subjects.map((s) => String(s).trim()).filter(Boolean)
-          : existing?.subjects || ['Mathematics', 'English', 'Science'];
+          : existing?.subjects || [];
+        const subjects = Array.from(
+          new Set([
+            ...baseSubjects.map((s) => String(s).trim()).filter(Boolean),
+            ...activeLinkedNames,
+          ])
+        );
         const next: ClassSection = {
           id,
           instituteId: bucket.institute.id,
@@ -637,7 +686,7 @@ export function applyInstituteMutation(
           gradeLevel: gradeLevel.slice(0, 40),
           section: section.slice(0, 20),
           classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
-          room: String(rec.room ?? existing?.room ?? 'Room 101').slice(0, 40),
+          room: String(rec.room ?? existing?.room ?? '').slice(0, 40),
           subjects,
           academicYear: String(rec.academicYear || bucket.institute.academicYear),
         };
@@ -675,11 +724,18 @@ export function applyInstituteMutation(
         const classIds = Array.isArray(rec.classIds)
           ? Array.from(new Set(rec.classIds.map((c) => String(c).trim()).filter(Boolean)))
           : existing?.classIds || [];
+        const rawGradeLevel =
+          rec.gradeLevel !== undefined ? rec.gradeLevel : existing?.gradeLevel;
+        const gradeLevel =
+          typeof rawGradeLevel === 'string' && rawGradeLevel.trim()
+            ? rawGradeLevel.trim().slice(0, 40)
+            : undefined;
         const next: SubjectRecord = {
           id,
           instituteId: bucket.institute.id,
           code: rawCode,
           name,
+          ...(gradeLevel ? { gradeLevel } : {}),
           department: String(rec.department ?? existing?.department ?? 'Academic Core')
             .trim()
             .slice(0, 60),
@@ -783,7 +839,7 @@ export function applyInstituteMutation(
         const deductions = Math.max(0, Number(rec.deductions ?? existing?.deductions ?? 0));
         const subjects = Array.isArray(rec.subjects)
           ? rec.subjects.map((s) => String(s).trim()).filter(Boolean)
-          : existing?.subjects || ['General'];
+          : existing?.subjects || [];
         const next = compactRecord(
           {
             id,

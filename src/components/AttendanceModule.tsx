@@ -5,6 +5,7 @@ import {
   CheckCheck,
   CheckCircle2,
   Download,
+  Edit3,
   MessageCircle,
   Plus,
   Search,
@@ -16,6 +17,7 @@ import type {
   InstituteBundle,
   LeaveRequest,
   SessionUser,
+  StudentRecord,
   UserRole,
 } from '../types/school';
 import {
@@ -24,6 +26,7 @@ import {
 } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
 import { AvatarBox } from './AvatarBox';
+import { FormModal } from './FormModal';
 
 interface AttendanceModuleProps {
   bundle: InstituteBundle;
@@ -59,7 +62,11 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   });
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
+  const [editingNoteTarget, setEditingNoteTarget] = useState<{
+    student: StudentRecord;
+    status: AttendanceStatus;
+    note: string;
+  } | null>(null);
   const pageSize = 12;
 
   // Leave request form state
@@ -134,7 +141,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       classId: s.classId,
       date: selectedDate,
       status: 'present' as AttendanceStatus,
-      note: draftNotes[s.id] ?? getRecordForDate(s.id)?.note,
+      note: getRecordForDate(s.id)?.note,
       markedBy: user?.displayName || 'staff',
     }));
 
@@ -387,7 +394,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   const currentRecord = getRecordForDate(student.id);
                   const currentStatus = currentRecord?.status || null;
                   const approvedLeave = getApprovedLeaveForDate(student.id);
-                  const noteValue = draftNotes[student.id] ?? currentRecord?.note ?? '';
+                  const noteValue = currentRecord?.note ?? '';
                   const summary = computeStudentAttendanceSummary(
                     bundle.attendance.filter((a) => a.studentId === student.id)
                   );
@@ -434,33 +441,21 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
                       <div className="flex flex-wrap items-center gap-2">
                         {canEdit && (
-                          <input
-                            type="text"
-                            value={noteValue}
-                            onChange={(e) =>
-                              setDraftNotes((prev) => ({
-                                ...prev,
-                                [student.id]: e.target.value,
-                              }))
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingNoteTarget({
+                                student,
+                                status: currentStatus || 'present',
+                                note: noteValue,
+                              })
                             }
-                            onBlur={() => {
-                              if (
-                                currentStatus &&
-                                noteValue.trim() !== (currentRecord?.note || '').trim()
-                              ) {
-                                onMarkAttendance({
-                                  studentId: student.id,
-                                  classId: student.classId,
-                                  date: selectedDate,
-                                  status: currentStatus,
-                                  note: noteValue.trim(),
-                                  markedBy: user?.displayName || 'staff',
-                                });
-                              }
-                            }}
-                            placeholder="Daily note (optional)"
-                            className="w-36 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#1B4332]"
-                          />
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-1.5 text-xs font-medium text-[#1E293B] min-h-[36px] max-w-[180px]"
+                            title={noteValue ? `Note: ${noteValue}` : 'Add daily attendance note'}
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+                            <span className="truncate">{noteValue || 'Add Note'}</span>
+                          </button>
                         )}
 
                         {canEdit ? (
@@ -604,15 +599,14 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       {/* SUBTAB 2: Student Leave Requests */}
       {subTab === 'leaves' && (
         <div className="space-y-5">
-          {showLeaveForm && onSubmitLeave && (
-            <form
-              onSubmit={handleSubmitLeaveForm}
-              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4 animate-view-enter"
-            >
-              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                Submit Student Leave Request
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <FormModal
+            isOpen={showLeaveForm && Boolean(onSubmitLeave)}
+            onClose={() => setShowLeaveForm(false)}
+            title="Submit Student Leave Request"
+            size="lg"
+          >
+            <form onSubmit={handleSubmitLeaveForm} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
                   <select
@@ -675,7 +669,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                 />
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowLeaveForm(false)}
@@ -691,7 +685,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 </button>
               </div>
             </form>
-          )}
+          </FormModal>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             {studentLeaves.length === 0 ? (
@@ -783,6 +777,82 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           </div>
         </div>
       )}
+      <FormModal
+        isOpen={Boolean(editingNoteTarget)}
+        onClose={() => setEditingNoteTarget(null)}
+        title={
+          editingNoteTarget
+            ? `Attendance Note · ${editingNoteTarget.student.fullName}`
+            : 'Attendance Note'
+        }
+        subtitle={`Roll call date: ${selectedDate}`}
+        size="md"
+      >
+        {editingNoteTarget && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onMarkAttendance({
+                studentId: editingNoteTarget.student.id,
+                classId: editingNoteTarget.student.classId,
+                date: selectedDate,
+                status: editingNoteTarget.status,
+                note: editingNoteTarget.note.trim() || undefined,
+                markedBy: user?.displayName || 'staff',
+              });
+              setEditingNoteTarget(null);
+            }}
+            className="space-y-4"
+          >
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Status</label>
+              <select
+                value={editingNoteTarget.status}
+                onChange={(e) =>
+                  setEditingNoteTarget((prev) =>
+                    prev ? { ...prev, status: e.target.value as AttendanceStatus } : null
+                  )
+                }
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              >
+                <option value="present">Present</option>
+                <option value="late">Late</option>
+                <option value="absent">Absent</option>
+                <option value="excused">Excused</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Daily Note (Optional)
+              </label>
+              <input
+                type="text"
+                value={editingNoteTarget.note}
+                onChange={(e) =>
+                  setEditingNoteTarget((prev) => (prev ? { ...prev, note: e.target.value } : null))
+                }
+                placeholder="Parent notified, arrived late, clinic visit..."
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingNoteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+              >
+                Save Attendance Note
+              </button>
+            </div>
+          </form>
+        )}
+      </FormModal>
     </div>
   );
 };

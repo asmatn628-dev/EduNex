@@ -3,32 +3,37 @@ package edu.oakridge.campus.model
 data class PublicInstitute(
     val id: String,
     val name: String,
+    val instituteType: String = "School",
     val code: String,
-    val tagline: String,
-    val academicYear: String,
-    val studentCount: Int
+    val tagline: String = "",
+    val academicYear: String = "",
+    val studentCount: Int = 0
 )
 
 data class Institute(
     val id: String,
     val name: String,
+    val instituteType: String = "School",
     val code: String,
-    val tagline: String,
-    val address: String,
-    val phone: String,
-    val email: String,
-    val academicYear: String
+    val tagline: String = "",
+    val address: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val academicYear: String = ""
 )
 
 data class SessionUser(
     val id: String,
     val instituteId: String,
     val displayName: String,
-    val email: String,
+    val email: String = "",
+    val phone: String = "",
+    val title: String = "",
     val role: String,
     val linkedStudentIds: List<String> = emptyList(),
     val teacherId: String? = null,
-    val studentId: String? = null
+    val studentId: String? = null,
+    val mustChangePassword: Boolean = false
 )
 
 data class AuthResponse(
@@ -37,49 +42,107 @@ data class AuthResponse(
     val institute: Institute
 )
 
+data class LoginChoiceItem(
+    val instituteId: String,
+    val name: String,
+    val instituteType: String = "School",
+    val code: String,
+    val academicYear: String = "",
+    val role: String,
+    val displayName: String
+)
+
+sealed class LoginOutcome {
+    data class Authenticated(val auth: AuthResponse) : LoginOutcome()
+    data class RequiresInstituteSelection(
+        val selectionToken: String,
+        val institutes: List<LoginChoiceItem>
+    ) : LoginOutcome()
+}
+
 data class ClassSection(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val name: String,
     val gradeLevel: String,
     val section: String,
-    val room: String
+    val classTeacherId: String = "",
+    val room: String = "",
+    val subjects: List<String> = emptyList(),
+    val academicYear: String = ""
+)
+
+data class SubjectRecord(
+    val id: String,
+    val instituteId: String = "",
+    val code: String,
+    val name: String,
+    val gradeLevel: String = "",
+    val department: String = "Academic Core",
+    val description: String = "",
+    val credits: Double = 3.0,
+    val weeklyPeriods: Int = 4,
+    val passingScore: Double = 60.0,
+    val maxScore: Double = 100.0,
+    val teacherIds: List<String> = emptyList(),
+    val classIds: List<String> = emptyList(),
+    val status: String = "active",
+    val createdAt: String = ""
+)
+
+data class TeacherProfile(
+    val id: String,
+    val instituteId: String = "",
+    val employeeNo: String = "",
+    val fullName: String,
+    val email: String = "",
+    val phone: String = "",
+    val department: String = "Academic Faculty",
+    val subjects: List<String> = emptyList(),
+    val baseSalary: Double = 4000.0,
+    val allowances: Double = 0.0,
+    val deductions: Double = 0.0,
+    val status: String = "active"
 )
 
 data class StudentRecord(
     val id: String,
-    val instituteId: String,
-    val admissionNo: String,
+    val instituteId: String = "",
+    val admissionNo: String = "",
     val fullName: String,
     val classId: String,
-    val section: String,
-    val rollNo: String,
-    val guardianName: String,
-    val guardianEmail: String,
-    val guardianPhone: String,
-    val bloodGroup: String,
-    val status: String
+    val section: String = "A",
+    val rollNo: String = "01",
+    val phone: String = "",
+    val guardianName: String = "",
+    val guardianEmail: String = "",
+    val guardianPhone: String = "",
+    val dob: String = "",
+    val address: String = "",
+    val bloodGroup: String = "O+",
+    val status: String = "active"
 )
 
 data class AttendanceRecord(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val studentId: String,
     val classId: String,
     val date: String,
     val status: String,
-    val markedBy: String,
-    val updatedAt: String
+    val note: String? = null,
+    val markedBy: String = "",
+    val updatedAt: String = ""
 )
 
 data class GradeRecord(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val studentId: String,
     val classId: String,
     val subject: String,
     val assessmentName: String,
-    val term: String,
+    val term: String = "Term 1",
     val score: Double,
     val maxScore: Double,
     val percentage: Double,
@@ -90,21 +153,21 @@ data class GradeRecord(
 
 data class HomeworkAssignment(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val classId: String,
     val subject: String,
     val title: String,
-    val description: String,
+    val description: String = "",
     val dueDate: String,
-    val teacherName: String
+    val teacherName: String = ""
 )
 
 data class FeeInvoice(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val studentId: String,
     val title: String,
-    val term: String,
+    val term: String = "Term 1",
     val amountDue: Double,
     val amountPaid: Double,
     val dueDate: String,
@@ -114,7 +177,7 @@ data class FeeInvoice(
 
 data class PayrollRecord(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val teacherId: String,
     val month: String,
     val baseSalary: Double,
@@ -126,37 +189,67 @@ data class PayrollRecord(
 
 data class CalendarEvent(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val title: String,
     val date: String,
-    val category: String,
+    val category: String = "academic",
     val location: String? = null,
     val description: String = ""
 )
 
 data class Announcement(
     val id: String,
-    val instituteId: String,
+    val instituteId: String = "",
     val title: String,
     val body: String,
-    val priority: String,
-    val targetRole: String,
-    val authorName: String,
-    val createdAt: String
+    val priority: String = "normal",
+    val targetRole: String = "all",
+    val authorName: String = "",
+    val createdAt: String = ""
+)
+
+data class TimetableSlot(
+    val id: String,
+    val instituteId: String = "",
+    val classId: String,
+    val dayOfWeek: String,
+    val periodNumber: Int,
+    val startTime: String,
+    val endTime: String,
+    val subject: String,
+    val teacherId: String = "",
+    val room: String = ""
+)
+
+data class LeaveRequest(
+    val id: String,
+    val instituteId: String = "",
+    val applicantRole: String,
+    val applicantId: String,
+    val applicantName: String,
+    val startDate: String,
+    val endDate: String,
+    val reason: String,
+    val status: String = "pending",
+    val reviewNote: String? = null,
+    val createdAt: String = ""
 )
 
 data class InstituteBundle(
     val institute: Institute,
     val classes: List<ClassSection> = emptyList(),
+    val subjects: List<SubjectRecord> = emptyList(),
+    val teachers: List<TeacherProfile> = emptyList(),
     val students: List<StudentRecord> = emptyList(),
     val attendance: List<AttendanceRecord> = emptyList(),
     val grades: List<GradeRecord> = emptyList(),
     val homework: List<HomeworkAssignment> = emptyList(),
     val fees: List<FeeInvoice> = emptyList(),
     val payroll: List<PayrollRecord> = emptyList(),
+    val timetable: List<TimetableSlot> = emptyList(),
+    val leaveRequests: List<LeaveRequest> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),
     val announcements: List<Announcement> = emptyList(),
-    val r2Configured: Boolean = false,
     val lastSyncedAt: String = ""
 )
 

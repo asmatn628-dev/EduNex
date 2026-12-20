@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   BookMarked,
@@ -145,15 +146,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return list.slice(0, 12);
   }, [query, modules, bundle, effectiveRole]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-start justify-center p-4 pt-16 sm:pt-24 no-print"
+      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-start justify-center p-4 pt-12 sm:pt-24 overflow-y-auto no-print"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-[#E5DFD3] bg-white shadow-xl overflow-hidden animate-scale-in"
+        className="w-full max-w-xl max-h-[85dvh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-xl overflow-hidden animate-scale-in"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 px-4 py-3 border-b border-[#E5DFD3]">
@@ -218,11 +219,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           )}
         </div>
 
-        <div className="px-4 py-2.5 bg-[#FAF8F4] border-t border-[#E5DFD3] flex items-center justify-between text-[11px] text-[#526071]">
+        <div className="px-4 py-2.5 bg-[#FAF8F4] border-t border-[#E5DFD3] flex items-center justify-between text-[11px] text-[#526071] shrink-0">
           <span>EduNex · One Platform. Every Institution.</span>
           <span className="font-mono">ESC to close</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

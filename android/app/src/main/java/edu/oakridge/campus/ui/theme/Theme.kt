@@ -9,15 +9,17 @@ val WarmCream = Color(0xFFFAF8F4)
 val WarmParchment = Color(0xFFF3EFE6)
 val ForestGreen = Color(0xFF1B4332)
 val ForestGreenHover = Color(0xFF2D6A4F)
+val GoldAccent = Color(0xFFD4A373)
 val SlateInk = Color(0xFF1E293B)
 val SlateMuted = Color(0xFF526071)
 val HairlineBorder = Color(0xFFE5DFD3)
 
-private val AcademicColorScheme = lightColorScheme(
+private val EduNexColorScheme = lightColorScheme(
     primary = ForestGreen,
     onPrimary = WarmCream,
     secondary = ForestGreenHover,
     onSecondary = WarmCream,
+    tertiary = GoldAccent,
     background = WarmCream,
     onBackground = SlateInk,
     surface = Color.White,
@@ -28,9 +30,14 @@ private val AcademicColorScheme = lightColorScheme(
 )
 
 @Composable
-fun OakridgeCampusTheme(content: @Composable () -> Unit) {
+fun EduNexTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = AcademicColorScheme,
+        colorScheme = EduNexColorScheme,
         content = content
     )
+}
+
+@Composable
+fun OakridgeCampusTheme(content: @Composable () -> Unit) {
+    EduNexTheme(content = content)
 }

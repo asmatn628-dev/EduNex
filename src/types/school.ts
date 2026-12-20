@@ -102,6 +102,7 @@ export interface SubjectRecord {
   instituteId: string;
   code: string; // e.g., "MATH-101"
   name: string; // e.g., "Mathematics"
+  gradeLevel?: string; // Class / Grade this subject belongs to, e.g., "Grade 10"
   department: string; // e.g., "Mathematics & Logic"
   description: string;
   credits: number;

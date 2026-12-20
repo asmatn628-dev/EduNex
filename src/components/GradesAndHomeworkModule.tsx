@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  Edit3,
   FileDown,
   FileText,
   MessageCircle,
@@ -12,6 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { FormModal } from './FormModal';
 import type {
   AssessmentType,
   GradeRecord,
@@ -88,11 +90,6 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     for (const g of bundle.grades) {
       if (g.subject.trim()) names.add(g.subject.trim());
     }
-    if (names.size === 0) {
-      names.add('Mathematics');
-      names.add('Science');
-      names.add('English');
-    }
     return Array.from(names).sort();
   }, [bundle.subjects, bundle.classes, bundle.grades]);
 
@@ -107,10 +104,38 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     return map;
   }, [bundle.subjects]);
 
-  // Grade entry modal/inline state
+  const getScopedSubjectsForClass = (classId?: string): string[] => {
+    const targetCls = bundle.classes.find((c) => c.id === classId);
+    if (!targetCls) return availableSubjects;
+    const prioritized: string[] = [];
+    const seen = new Set<string>();
+    const addName = (raw: string) => {
+      const trimmed = raw.trim();
+      const key = trimmed.toLowerCase();
+      if (!trimmed || seen.has(key)) return;
+      seen.add(key);
+      prioritized.push(trimmed);
+    };
+    for (const s of bundle.subjects || []) {
+      if (s.status !== 'active') continue;
+      const sameGrade =
+        Boolean(targetCls.gradeLevel) &&
+        Boolean(s.gradeLevel) &&
+        s.gradeLevel!.trim().toLowerCase() === targetCls.gradeLevel.trim().toLowerCase();
+      if (s.classIds.includes(targetCls.id) || sameGrade) {
+        addName(s.name);
+      }
+    }
+    for (const s of targetCls.subjects || []) addName(s);
+    for (const s of availableSubjects) addName(s);
+    return prioritized;
+  };
+
+  // Grade entry modal state
   const [showAddGrade, setShowAddGrade] = useState(false);
+  const [editingGradeId, setEditingGradeId] = useState<string | null>(null);
   const [gStudentId, setGStudentId] = useState(bundle.students[0]?.id || '');
-  const [gSubject, setGSubject] = useState(availableSubjects[0] || 'Mathematics');
+  const [gSubject, setGSubject] = useState(availableSubjects[0] || '');
   const [gAssessment, setGAssessment] = useState('');
   const [gType, setGType] = useState<AssessmentType>('test');
   const [gTerm, setGTerm] = useState('Term 3');
@@ -121,7 +146,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   // Class Test Batch Builder state
   const [showClassTestForm, setShowClassTestForm] = useState(false);
   const [testClassId, setTestClassId] = useState(bundle.classes[0]?.id || '');
-  const [testSubject, setTestSubject] = useState(availableSubjects[0] || 'Mathematics');
+  const [testSubject, setTestSubject] = useState(availableSubjects[0] || '');
   const [testTitle, setTestTitle] = useState('');
   const [testType, setTestType] = useState<AssessmentType>('test');
   const [testTerm, setTestTerm] = useState('Term 3');
@@ -149,16 +174,111 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     }
   }, [preselectedTestSubject, bundle.subjects, subjectLookup, onClearPreselectedTestSubject]);
 
-  // Homework creation state (with R2 attachment)
+  // Homework creation / edit modal state (with R2 attachment)
   const [showAddHw, setShowAddHw] = useState(false);
+  const [editingHwId, setEditingHwId] = useState<string | null>(null);
   const [hwClassId, setHwClassId] = useState(bundle.classes[0]?.id || '');
-  const [hwSubject, setHwSubject] = useState(availableSubjects[0] || 'Mathematics');
+  const [hwSubject, setHwSubject] = useState(availableSubjects[0] || '');
   const [hwTitle, setHwTitle] = useState('');
   const [hwDesc, setHwDesc] = useState('');
   const [hwDueDate, setHwDueDate] = useState(new Date().toISOString().slice(0, 10));
   const [hwAttachmentKey, setHwAttachmentKey] = useState<string | undefined>();
   const [hwAttachmentName, setHwAttachmentName] = useState<string | undefined>();
   const [uploadingFile, setUploadingFile] = useState(false);
+
+  const selectedGradeStudent = bundle.students.find((s) => s.id === gStudentId);
+  const gradeSubjectOptions = useMemo(
+    () => getScopedSubjectsForClass(selectedGradeStudent?.classId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selectedGradeStudent?.classId, bundle.subjects, bundle.classes, availableSubjects]
+  );
+  const testSubjectOptions = useMemo(
+    () => getScopedSubjectsForClass(testClassId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [testClassId, bundle.subjects, bundle.classes, availableSubjects]
+  );
+  const hwSubjectOptions = useMemo(
+    () => getScopedSubjectsForClass(hwClassId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hwClassId, bundle.subjects, bundle.classes, availableSubjects]
+  );
+
+  const openCreateGradeModal = () => {
+    const defaultStu =
+      bundle.students.find((s) => selectedClassId === 'all' || s.classId === selectedClassId) ||
+      bundle.students[0];
+    const scopedSubs = getScopedSubjectsForClass(defaultStu?.classId);
+    const defaultSub =
+      (selectedSubjectFilter !== 'all' ? selectedSubjectFilter : '') || scopedSubs[0] || '';
+    const meta = defaultSub ? subjectLookup.get(defaultSub.trim().toLowerCase()) : undefined;
+    setEditingGradeId(null);
+    setGStudentId(defaultStu?.id || '');
+    setGSubject(defaultSub);
+    setGAssessment('');
+    setGType('test');
+    setGTerm(selectedTerm === 'all' ? 'Term 3' : selectedTerm);
+    setGScore('90');
+    setGMaxScore(String(meta?.maxScore || 100));
+    setGRemarks('');
+    setShowAddGrade(true);
+  };
+
+  const openEditGradeModal = (g: GradeRecord) => {
+    setEditingGradeId(g.id);
+    setGStudentId(g.studentId);
+    setGSubject(g.subject);
+    setGAssessment(g.assessmentName);
+    setGType(g.assessmentType);
+    setGTerm(g.term);
+    setGScore(String(g.score));
+    setGMaxScore(String(g.maxScore));
+    setGRemarks(g.remarks || '');
+    setShowAddGrade(true);
+  };
+
+  const openCreateClassTestModal = () => {
+    const clsId = selectedClassId !== 'all' ? selectedClassId : bundle.classes[0]?.id || '';
+    const scopedSubs = getScopedSubjectsForClass(clsId);
+    const sub =
+      (selectedSubjectFilter !== 'all' ? selectedSubjectFilter : '') || scopedSubs[0] || '';
+    const meta = sub ? subjectLookup.get(sub.trim().toLowerCase()) : undefined;
+    setTestClassId(clsId);
+    setTestSubject(sub);
+    setTestTitle('');
+    setTestType('test');
+    setTestTerm(selectedTerm === 'all' ? 'Term 3' : selectedTerm);
+    setTestMaxScore(String(meta?.maxScore || 100));
+    setTestDate(new Date().toISOString().slice(0, 10));
+    setTestScores({});
+    setTestRemarks({});
+    setShowClassTestForm(true);
+  };
+
+  const openCreateHwModal = () => {
+    const clsId = selectedClassId !== 'all' ? selectedClassId : bundle.classes[0]?.id || '';
+    const scopedSubs = getScopedSubjectsForClass(clsId);
+    setEditingHwId(null);
+    setHwClassId(clsId);
+    setHwSubject(scopedSubs[0] || '');
+    setHwTitle('');
+    setHwDesc('');
+    setHwDueDate(new Date().toISOString().slice(0, 10));
+    setHwAttachmentKey(undefined);
+    setHwAttachmentName(undefined);
+    setShowAddHw(true);
+  };
+
+  const openEditHwModal = (hw: HomeworkAssignment) => {
+    setEditingHwId(hw.id);
+    setHwClassId(hw.classId);
+    setHwSubject(hw.subject);
+    setHwTitle(hw.title);
+    setHwDesc(hw.description);
+    setHwDueDate(hw.dueDate);
+    setHwAttachmentKey(hw.attachmentKey);
+    setHwAttachmentName(hw.attachmentName);
+    setShowAddHw(true);
+  };
 
   const filteredGrades = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -242,11 +362,12 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const handleGradeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const stu = bundle.students.find((s) => s.id === gStudentId);
-    if (!stu || !gAssessment.trim()) return;
+    if (!stu || !gAssessment.trim() || !gSubject.trim()) return;
     onSaveGrade({
+      id: editingGradeId || undefined,
       studentId: stu.id,
       classId: stu.classId,
-      subject: gSubject,
+      subject: gSubject.trim(),
       assessmentName: gAssessment.trim(),
       assessmentType: gType,
       term: gTerm,
@@ -257,6 +378,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     });
     setGAssessment('');
     setGRemarks('');
+    setEditingGradeId(null);
     setShowAddGrade(false);
   };
 
@@ -285,10 +407,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
   const handleHwSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!hwTitle.trim() || !hwClassId) return;
+    if (!hwTitle.trim() || !hwClassId || !hwSubject.trim()) return;
     onSaveHomework({
+      id: editingHwId || undefined,
       classId: hwClassId,
-      subject: hwSubject,
+      subject: hwSubject.trim(),
       title: hwTitle.trim(),
       description: hwDesc.trim(),
       dueDate: hwDueDate,
@@ -299,6 +422,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     setHwDesc('');
     setHwAttachmentKey(undefined);
     setHwAttachmentName(undefined);
+    setEditingHwId(null);
     setShowAddHw(false);
   };
 
@@ -488,7 +612,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           {subTab === 'gradebook' && canEdit && (
             <button
               type="button"
-              onClick={() => setShowAddGrade((v) => !v)}
+              onClick={openCreateGradeModal}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
@@ -498,7 +622,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           {subTab === 'testing' && canEdit && (
             <button
               type="button"
-              onClick={() => setShowClassTestForm((v) => !v)}
+              onClick={openCreateClassTestModal}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332] bg-white hover:bg-[#FAF8F4] px-4 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
             >
               <ClipboardCheck className="w-4 h-4" />
@@ -540,7 +664,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           {subTab === 'homework' && canEdit && (
             <button
               type="button"
-              onClick={() => setShowAddHw((v) => !v)}
+              onClick={openCreateHwModal}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
@@ -563,21 +687,18 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         </div>
       )}
 
-      {/* Add Grade Form */}
-      {subTab === 'gradebook' && showAddGrade && canEdit && (
-        <form
-          onSubmit={handleGradeSubmit}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-              Log New Assessment Score
-            </h2>
-            <span className="font-mono text-xs font-semibold text-[#1B4332] tabular-nums">
-              Preview: {previewComp.percentage}% · {previewComp.letterGrade} · {previewComp.gpaPoints.toFixed(1)} GPA
-            </span>
-          </div>
-
+      {/* Add / Edit Grade Pop-Up Modal */}
+      <FormModal
+        isOpen={subTab === 'gradebook' && showAddGrade && canEdit}
+        onClose={() => {
+          setShowAddGrade(false);
+          setEditingGradeId(null);
+        }}
+        title={editingGradeId ? 'Edit Assessment Score' : 'Log New Assessment Score'}
+        subtitle={`Preview: ${previewComp.percentage}% · ${previewComp.letterGrade} · ${previewComp.gpaPoints.toFixed(1)} GPA`}
+        size="xl"
+      >
+        <form onSubmit={handleGradeSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
@@ -595,22 +716,33 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Subject</label>
-              <select
-                value={gSubject}
-                onChange={(e) => {
-                  const nextSub = e.target.value;
-                  setGSubject(nextSub);
-                  const meta = subjectLookup.get(nextSub.trim().toLowerCase());
-                  if (meta) setGMaxScore(String(meta.maxScore));
-                }}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              >
-                {availableSubjects.map((subName) => (
-                  <option key={subName} value={subName}>
-                    {subName}
-                  </option>
-                ))}
-              </select>
+              {gradeSubjectOptions.length > 0 ? (
+                <select
+                  value={gSubject}
+                  onChange={(e) => {
+                    const nextSub = e.target.value;
+                    setGSubject(nextSub);
+                    const meta = subjectLookup.get(nextSub.trim().toLowerCase());
+                    if (meta) setGMaxScore(String(meta.maxScore));
+                  }}
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                >
+                  {gradeSubjectOptions.map((subName) => (
+                    <option key={subName} value={subName}>
+                      {subName}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  required
+                  value={gSubject}
+                  onChange={(e) => setGSubject(e.target.value)}
+                  placeholder="Enter subject name"
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                />
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Assessment Title</label>
@@ -686,23 +818,26 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </div>
           </div>
 
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setShowAddGrade(false)}
+              onClick={() => {
+                setShowAddGrade(false);
+                setEditingGradeId(null);
+              }}
               className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
             >
-              Save Score
+              {editingGradeId ? 'Update Score' : 'Save Score'}
             </button>
           </div>
         </form>
-      )}
+      </FormModal>
 
       {/* SUBTAB 1: Gradebook & Automated Report Cards */}
       {subTab === 'gradebook' && (
@@ -829,14 +964,24 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                         </td>
                         {canEdit && (
                           <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => onDeleteGrade(g.id)}
-                              className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
-                              aria-label="Delete grade"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditGradeModal(g)}
+                                className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                aria-label="Edit grade"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteGrade(g.id)}
+                                className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                                aria-label="Delete grade"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -878,20 +1023,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       {/* SUBTAB 2: Admin Class & Section Testing Reports + Batch Test Builder */}
       {subTab === 'testing' && (
         <div className="space-y-5">
-          {showClassTestForm && canEdit && (
-            <form
-              onSubmit={handleBatchTestSubmit}
-              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                    Class Test & Batch Score Entry
-                  </h2>
-                  <p className="text-xs text-[#526071]">
-                    Record scores for an entire class section at once. Pass threshold for {testSubject}: {activeTestPassingScore}%.
-                  </p>
-                </div>
+          <FormModal
+            isOpen={showClassTestForm && canEdit}
+            onClose={() => setShowClassTestForm(false)}
+            title="Class Test & Batch Score Entry"
+            subtitle={`Record scores for an entire class section at once. Pass threshold for ${testSubject || 'subject'}: ${activeTestPassingScore}%.`}
+            size="2xl"
+          >
+            <form onSubmit={handleBatchTestSubmit} className="space-y-5">
+              <div className="flex justify-end">
                 <button
                   type="button"
                   onClick={() => {
@@ -926,22 +1066,33 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Subject</label>
-                  <select
-                    value={testSubject}
-                    onChange={(e) => {
-                      const nextSub = e.target.value;
-                      setTestSubject(nextSub);
-                      const meta = subjectLookup.get(nextSub.trim().toLowerCase());
-                      if (meta) setTestMaxScore(String(meta.maxScore));
-                    }}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  >
-                    {availableSubjects.map((subName) => (
-                      <option key={subName} value={subName}>
-                        {subName}
-                      </option>
-                    ))}
-                  </select>
+                  {testSubjectOptions.length > 0 ? (
+                    <select
+                      value={testSubject}
+                      onChange={(e) => {
+                        const nextSub = e.target.value;
+                        setTestSubject(nextSub);
+                        const meta = subjectLookup.get(nextSub.trim().toLowerCase());
+                        if (meta) setTestMaxScore(String(meta.maxScore));
+                      }}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    >
+                      {testSubjectOptions.map((subName) => (
+                        <option key={subName} value={subName}>
+                          {subName}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={testSubject}
+                      onChange={(e) => setTestSubject(e.target.value)}
+                      placeholder="Enter subject name"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Test Title</label>
@@ -1097,7 +1248,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 </button>
               </div>
             </form>
-          )}
+          </FormModal>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
           <div className="p-5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-4">
@@ -1190,17 +1341,19 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         </div>
       )}
 
-      {/* SUBTAB 3: Homework Assignments (with Cloudflare R2 attachments) */}
+      {/* SUBTAB 3: Homework Assignments */}
       {subTab === 'homework' && (
         <div className="space-y-4">
-          {showAddHw && canEdit && (
-            <form
-              onSubmit={handleHwSubmit}
-              className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-            >
-              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                Publish Homework Assignment
-              </h2>
+          <FormModal
+            isOpen={showAddHw && canEdit}
+            onClose={() => {
+              setShowAddHw(false);
+              setEditingHwId(null);
+            }}
+            title={editingHwId ? 'Edit Homework Assignment' : 'Publish Homework Assignment'}
+            size="lg"
+          >
+            <form onSubmit={handleHwSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Class</label>
@@ -1218,17 +1371,28 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Subject</label>
-                  <select
-                    value={hwSubject}
-                    onChange={(e) => setHwSubject(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  >
-                    {availableSubjects.map((subName) => (
-                      <option key={subName} value={subName}>
-                        {subName}
-                      </option>
-                    ))}
-                  </select>
+                  {hwSubjectOptions.length > 0 ? (
+                    <select
+                      value={hwSubject}
+                      onChange={(e) => setHwSubject(e.target.value)}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    >
+                      {hwSubjectOptions.map((subName) => (
+                        <option key={subName} value={subName}>
+                          {subName}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={hwSubject}
+                      onChange={(e) => setHwSubject(e.target.value)}
+                      placeholder="Enter subject name"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Due Date</label>
@@ -1265,15 +1429,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <label className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] cursor-pointer">
                   <Upload className="w-3.5 h-3.5 text-[#1B4332]" />
                   <span>
                     {uploadingFile
-                      ? 'Uploading to R2...'
+                      ? 'Uploading file...'
                       : hwAttachmentName
                       ? `Attached: ${hwAttachmentName}`
-                      : 'Attach Worksheet (PDF/Image -> R2)'}
+                      : 'Attach Worksheet (PDF / Image)'}
                   </span>
                   <input
                     type="file"
@@ -1286,21 +1450,24 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowAddHw(false)}
+                    onClick={() => {
+                      setShowAddHw(false);
+                      setEditingHwId(null);
+                    }}
                     className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+                    className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
                   >
-                    Publish Homework
+                    {editingHwId ? 'Update Homework' : 'Publish Homework'}
                   </button>
                 </div>
               </div>
             </form>
-          )}
+          </FormModal>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {bundle.homework
@@ -1347,16 +1514,26 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                         )}
 
                         {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReviewingHwId((prev) => (prev === hw.id ? null : hw.id))
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-1.5 font-semibold text-[#1E293B]"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5 text-[#1B4332]" />
-                            <span>{reviewingHwId === hw.id ? 'Hide Submissions' : 'Review Submissions'}</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditHwModal(hw)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-2.5 py-1.5 font-semibold text-[#1E293B]"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-[#1B4332]" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReviewingHwId((prev) => (prev === hw.id ? null : hw.id))
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-1.5 font-semibold text-[#1E293B]"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 text-[#1B4332]" />
+                              <span>{reviewingHwId === hw.id ? 'Hide Submissions' : 'Review Submissions'}</span>
+                            </button>
+                          </>
                         )}
 
                         {effectiveRole === 'student' && stuId && (

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { CreditCard, FileDown, Plus, RotateCw, Upload } from 'lucide-react';
+import { CreditCard, Edit3, FileDown, Plus, RotateCw, Upload } from 'lucide-react';
 import type { InstituteBundle, StudentRecord, UserRole } from '../types/school';
 import { exportStudentIdCardPdf } from '../services/pdfGenerator';
 import { AvatarBox } from './AvatarBox';
+import { FormModal } from './FormModal';
 
 interface StudentCardsModuleProps {
   bundle: InstituteBundle;
@@ -26,10 +27,12 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [template, setTemplate] = useState<'classic' | 'horizontal' | 'compact'>('classic');
   const [showBack, setShowBack] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Add student form
   const [fullName, setFullName] = useState('');
+  const [gradeLevelFilter, setGradeLevelFilter] = useState(bundle.classes[0]?.gradeLevel || '');
   const [classId, setClassId] = useState(bundle.classes[0]?.id || '');
   const [rollNo, setRollNo] = useState('01');
   const [studentPhone, setStudentPhone] = useState('');
@@ -37,6 +40,23 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
   const [bloodGroup, setBloodGroup] = useState('O+');
+
+  const classGradeOptions = React.useMemo(
+    () =>
+      Array.from(
+        new Set(bundle.classes.map((c) => (c.gradeLevel || '').trim()).filter(Boolean))
+      ).sort(),
+    [bundle.classes]
+  );
+
+  const sectionOptionsForGrade = React.useMemo(() => {
+    const g = gradeLevelFilter.trim().toLowerCase();
+    if (!g) return bundle.classes;
+    const filtered = bundle.classes.filter(
+      (c) => (c.gradeLevel || '').trim().toLowerCase() === g
+    );
+    return filtered.length > 0 ? filtered : bundle.classes;
+  }, [bundle.classes, gradeLevelFilter]);
 
   const activeStudent =
     bundle.students.find((s) => s.id === (focusedStudentId || selectedId)) || bundle.students[0];
@@ -68,11 +88,41 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     }
   };
 
+  const openCreateStudentModal = () => {
+    setEditingStudentId(null);
+    setFullName('');
+    setGradeLevelFilter(bundle.classes[0]?.gradeLevel || '');
+    setClassId(bundle.classes[0]?.id || '');
+    setRollNo(String(bundle.students.length + 1).padStart(2, '0'));
+    setStudentPhone('');
+    setGuardianName('');
+    setGuardianPhone('');
+    setGuardianEmail('');
+    setBloodGroup('O+');
+    setShowAddForm(true);
+  };
+
+  const openEditStudentModal = (stu: StudentRecord) => {
+    const stuCls = bundle.classes.find((c) => c.id === stu.classId);
+    setEditingStudentId(stu.id);
+    setFullName(stu.fullName);
+    setGradeLevelFilter(stuCls?.gradeLevel || bundle.classes[0]?.gradeLevel || '');
+    setClassId(stu.classId);
+    setRollNo(stu.rollNo);
+    setStudentPhone(stu.phone || '');
+    setGuardianName(stu.guardianName || '');
+    setGuardianPhone(stu.guardianPhone || '');
+    setGuardianEmail(stu.guardianEmail || '');
+    setBloodGroup(stu.bloodGroup || 'O+');
+    setShowAddForm(true);
+  };
+
   const handleCreateStudent = (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !classId) return;
     const cls = bundle.classes.find((c) => c.id === classId);
     onSaveStudent({
+      id: editingStudentId || undefined,
       fullName: fullName.trim(),
       classId,
       section: cls?.section || 'A',
@@ -90,6 +140,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
+    setEditingStudentId(null);
     setShowAddForm(false);
   };
 
@@ -98,7 +149,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Digital Campus ID Cards · Printable PDF Templates · R2 Photo Storage
+            Digital Campus ID Cards · Printable PDF Templates · Student Photos
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
             Student Directory & ID Cards
@@ -109,7 +160,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
           {isAdmin && (
             <button
               type="button"
-              onClick={() => setShowAddForm((v) => !v)}
+              onClick={openCreateStudentModal}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
@@ -136,15 +187,17 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
         </div>
       </div>
 
-      {showAddForm && isAdmin && (
-        <form
-          onSubmit={handleCreateStudent}
-          className="bg-white rounded-2xl border border-[#1B4332]/30 p-6 space-y-4"
-        >
-          <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-            Enroll New Student
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+      <FormModal
+        isOpen={showAddForm && isAdmin}
+        onClose={() => {
+          setShowAddForm(false);
+          setEditingStudentId(null);
+        }}
+        title={editingStudentId ? 'Edit Student Details' : 'Enroll New Student'}
+        size="xl"
+      >
+        <form onSubmit={handleCreateStudent} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
               <input
@@ -157,15 +210,36 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Class & Section</label>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Class</label>
+              <select
+                value={gradeLevelFilter}
+                onChange={(e) => {
+                  const nextGrade = e.target.value;
+                  setGradeLevelFilter(nextGrade);
+                  const firstSec = bundle.classes.find(
+                    (c) => (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
+                  );
+                  if (firstSec) setClassId(firstSec.id);
+                }}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+              >
+                {classGradeOptions.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
               <select
                 value={classId}
                 onChange={(e) => setClassId(e.target.value)}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
-                {bundle.classes.map((c) => (
+                {sectionOptionsForGrade.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    Sec {c.section} ({c.name})
                   </option>
                 ))}
               </select>
@@ -193,7 +267,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Guardian Name</label>
               <input
@@ -236,23 +310,26 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setShowAddForm(false)}
+              onClick={() => {
+                setShowAddForm(false);
+                setEditingStudentId(null);
+              }}
               className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
             >
-              Save Student
+              {editingStudentId ? 'Update Student' : 'Save Student'}
             </button>
           </div>
         </form>
-      )}
+      </FormModal>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Student Selector List */}
@@ -330,16 +407,26 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               </button>
 
               {isAdmin && activeStudent && (
-                <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4] cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{uploadingPhoto ? 'Uploading...' : 'Upload R2 Photo'}</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={handlePhotoUpload}
-                    className="sr-only"
-                  />
-                </label>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openEditStudentModal(activeStudent)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1E293B] hover:bg-[#FAF8F4]"
+                  >
+                    <Edit3 className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>Edit Student</span>
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingPhoto ? 'Uploading...' : 'Upload Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handlePhotoUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                </>
               )}
             </div>
           </div>

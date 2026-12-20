@@ -34,12 +34,8 @@ import {
 import type { PersistedStore, StoredUser } from './server/seedData.ts';
 import { hashPassword, verifyPassword } from './server/store.ts';
 import type {
-  Announcement,
-  ClassSection,
   Institute,
   PendingSyncMutation,
-  SubjectRecord,
-  TimetableSlot,
   UserRole,
 } from './src/types/school.ts';
 import { phonesMatch } from './src/utils/credentials.ts';
@@ -47,10 +43,40 @@ import { phonesMatch } from './src/utils/credentials.ts';
 dotenv.config();
 
 const PORT = 3000;
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days persistent login session
+
+function resolvePersistentSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  const candidates = [
+    path.resolve(process.cwd(), 'data', '.session_secret'),
+    '/tmp/campus-data/.session_secret',
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const existing = fs.readFileSync(filePath, 'utf8').trim();
+        if (existing.length >= 32) return existing;
+      }
+    } catch {
+      // Try next path
+    }
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  for (const filePath of candidates) {
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, generated, { mode: 0o600 });
+      return generated;
+    } catch {
+      // Try fallback path
+    }
+  }
+  return generated;
+}
+
+const SESSION_SECRET = resolvePersistentSessionSecret();
 
 interface TokenPayload {
   uid: string;
@@ -70,6 +96,7 @@ interface SelectionTokenPayload {
 
 interface AuthedRequest extends Request {
   authUser?: StoredUser;
+  authTokenPayload?: TokenPayload;
 }
 
 function signToken(payload: TokenPayload): string {
@@ -175,6 +202,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     const user = await findInstituteUserById(payload.instituteId, payload.uid);
     if (user) {
       req.authUser = user;
+      req.authTokenPayload = payload;
       next();
       return;
     }
@@ -188,6 +216,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
         role: payload.role,
         linkedStudentIds: [],
       };
+      req.authTokenPayload = payload;
       next();
       return;
     }
@@ -381,180 +410,16 @@ export function createApiApp() {
       createdAt: nowIso,
     };
 
-    const starterClassId = `cls-${Date.now()}`;
-    const starterClass: ClassSection = {
-      id: starterClassId,
-      instituteId,
-      name: 'Grade 10 - Section A',
-      gradeLevel: 'Grade 10',
-      section: 'A',
-      classTeacherId: '',
-      room: 'Room 101',
-      subjects: ['Mathematics', 'Science', 'English', 'History'],
-      academicYear: newInstitute.academicYear,
-    };
-
-    const starterSubjects: SubjectRecord[] = [
-      {
-        id: `sub-${Date.now()}-1`,
-        instituteId,
-        code: 'MATH-101',
-        name: 'Mathematics',
-        department: 'Mathematics & Logic',
-        description: 'Algebra, geometry, trigonometry, and quantitative problem solving.',
-        credits: 4,
-        weeklyPeriods: 5,
-        passingScore: 60,
-        maxScore: 100,
-        teacherIds: [],
-        classIds: [starterClassId],
-        status: 'active',
-        createdAt: nowIso.slice(0, 10),
-      },
-      {
-        id: `sub-${Date.now()}-2`,
-        instituteId,
-        code: 'SCI-101',
-        name: 'Science',
-        department: 'Natural Sciences',
-        description: 'Foundational physics, chemistry, and laboratory inquiry.',
-        credits: 4,
-        weeklyPeriods: 5,
-        passingScore: 60,
-        maxScore: 100,
-        teacherIds: [],
-        classIds: [starterClassId],
-        status: 'active',
-        createdAt: nowIso.slice(0, 10),
-      },
-      {
-        id: `sub-${Date.now()}-3`,
-        instituteId,
-        code: 'ENG-101',
-        name: 'English',
-        department: 'Languages & Literature',
-        description: 'Academic composition, critical reading, and rhetoric.',
-        credits: 3,
-        weeklyPeriods: 4,
-        passingScore: 60,
-        maxScore: 100,
-        teacherIds: [],
-        classIds: [starterClassId],
-        status: 'active',
-        createdAt: nowIso.slice(0, 10),
-      },
-      {
-        id: `sub-${Date.now()}-4`,
-        instituteId,
-        code: 'HIST-101',
-        name: 'History',
-        department: 'Humanities',
-        description: 'World civilizations, civic institutions, and historical analysis.',
-        credits: 3,
-        weeklyPeriods: 3,
-        passingScore: 60,
-        maxScore: 100,
-        teacherIds: [],
-        classIds: [starterClassId],
-        status: 'active',
-        createdAt: nowIso.slice(0, 10),
-      },
-    ];
-
-    const starterTimetable: TimetableSlot[] = [
-      {
-        id: `tt-${starterClassId}-Mon-1`,
-        instituteId,
-        classId: starterClassId,
-        dayOfWeek: 'Mon',
-        periodNumber: 1,
-        startTime: '08:30',
-        endTime: '09:20',
-        subject: 'Mathematics',
-        room: 'Room 101',
-      },
-      {
-        id: `tt-${starterClassId}-Mon-2`,
-        instituteId,
-        classId: starterClassId,
-        dayOfWeek: 'Mon',
-        periodNumber: 2,
-        startTime: '09:30',
-        endTime: '10:20',
-        subject: 'Science',
-        room: 'Lab A',
-      },
-      {
-        id: `tt-${starterClassId}-Tue-1`,
-        instituteId,
-        classId: starterClassId,
-        dayOfWeek: 'Tue',
-        periodNumber: 1,
-        startTime: '08:30',
-        endTime: '09:20',
-        subject: 'English',
-        room: 'Room 101',
-      },
-      {
-        id: `tt-${starterClassId}-Wed-1`,
-        instituteId,
-        classId: starterClassId,
-        dayOfWeek: 'Wed',
-        periodNumber: 1,
-        startTime: '08:30',
-        endTime: '09:20',
-        subject: 'Mathematics',
-        room: 'Room 101',
-      },
-      {
-        id: `tt-${starterClassId}-Thu-1`,
-        instituteId,
-        classId: starterClassId,
-        dayOfWeek: 'Thu',
-        periodNumber: 1,
-        startTime: '08:30',
-        endTime: '09:20',
-        subject: 'History',
-        room: 'Room 102',
-      },
-      {
-        id: `tt-${starterClassId}-Fri-1`,
-        instituteId,
-        classId: starterClassId,
-        dayOfWeek: 'Fri',
-        periodNumber: 1,
-        startTime: '08:30',
-        endTime: '09:20',
-        subject: 'Science',
-        room: 'Lab A',
-      },
-    ];
-
-    const welcomeAnnouncement: Announcement = {
-      id: `ann-${Date.now()}`,
-      instituteId,
-      title: `Welcome to ${newInstitute.name} on EduNex`,
-      body: `One Platform. Every Institution. Manage classes, subjects, timetable, leave requests, attendance, grades, and staff accounts from the Manage Campus panel.`,
-      priority: 'normal',
-      targetRole: 'all',
-      authorName: newUser.displayName,
-      createdAt: nowIso,
-    };
-
     await createInstituteSnapshot({
       institute: newInstitute,
       adminUser: newUser,
-      starterClass,
-      starterSubjects,
-      starterTimetable,
-      welcomeAnnouncement,
     });
 
     const token = signToken({
       uid: newUser.id,
       instituteId: newUser.instituteId,
       role: newUser.role,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: Date.now() + SESSION_TTL_MS,
     });
     res.json({ token, user: toSessionUser(newUser), institute: newInstitute });
   });
@@ -640,7 +505,7 @@ export function createApiApp() {
       uid: chosen.user.id,
       instituteId: chosen.user.instituteId,
       role: chosen.user.role,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: Date.now() + SESSION_TTL_MS,
     });
     res.json({
       token,
@@ -685,7 +550,7 @@ export function createApiApp() {
       uid: matchedUser.id,
       instituteId: matchedUser.instituteId,
       role: matchedUser.role,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: Date.now() + SESSION_TTL_MS,
     });
     res.json({
       token,
@@ -848,7 +713,7 @@ export function createApiApp() {
           uid: chosen.user.id,
           instituteId: chosen.user.instituteId,
           role: chosen.user.role,
-          exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+          exp: Date.now() + SESSION_TTL_MS,
         });
 
         res.json({
@@ -893,7 +758,7 @@ export function createApiApp() {
       uid: fbUser.uid,
       instituteId,
       role: role as UserRole,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: Date.now() + SESSION_TTL_MS,
       isFirebaseBridge: true,
       email: fbUser.email || '',
       displayName: fbUser.displayName || fbUser.email || 'Campus User',
@@ -904,7 +769,20 @@ export function createApiApp() {
   app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const institute = await getInstituteMetaOnly(user.instituteId);
-    res.json({ user: toSessionUser(user), institute: institute || undefined });
+    const refreshedToken = signToken({
+      uid: user.id,
+      instituteId: user.instituteId,
+      role: user.role,
+      exp: Date.now() + SESSION_TTL_MS,
+      ...(req.authTokenPayload?.isFirebaseBridge
+        ? {
+            isFirebaseBridge: true,
+            email: req.authTokenPayload.email || user.email,
+            displayName: req.authTokenPayload.displayName || user.displayName,
+          }
+        : {}),
+    });
+    res.json({ token: refreshedToken, user: toSessionUser(user), institute: institute || undefined });
   });
 
   // Role-scoped multi-institute workspace data bundle (supports ?version= conditional check)
@@ -1342,7 +1220,7 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
