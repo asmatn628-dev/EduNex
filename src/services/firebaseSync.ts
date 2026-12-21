@@ -751,7 +751,12 @@ export async function syncMutationToFirestore(
         const id = rec.id || `stu-${Date.now()}`;
         await setDoc(
           doc(db, `${base}/students`, id),
-          compactRecord({ ...rec, id, instituteId }),
+          compactRecord({
+            ...rec,
+            bloodGroup: rec.bloodGroup || 'Not Set',
+            id,
+            instituteId,
+          }),
           { merge: true }
         );
         break;
@@ -761,13 +766,31 @@ export async function syncMutationToFirestore(
         break;
       }
       case 'UPSERT_TEACHER': {
-        const rec = p as unknown as Partial<TeacherProfile>;
-        const id = rec.id || `tch-${Date.now()}`;
-        await setDoc(
+        const { classTeacherSectionIds, ...teacherFields } = p as Partial<TeacherProfile> & {
+          classTeacherSectionIds?: string[];
+        };
+        const id = teacherFields.id || `tch-${Date.now()}`;
+        const batch = writeBatch(db);
+        batch.set(
           doc(db, `${base}/teachers`, id),
-          compactRecord({ ...rec, id, instituteId }),
+          compactRecord({ ...teacherFields, id, instituteId }),
           { merge: true }
         );
+        if (Array.isArray(classTeacherSectionIds)) {
+          const assignedIds = new Set(classTeacherSectionIds.map((cid) => String(cid)));
+          const classesSnap = await getDocs(collection(db, `${base}/classes`));
+          for (const clsDoc of classesSnap.docs) {
+            const clsData = clsDoc.data() as Partial<ClassSection>;
+            if (assignedIds.has(clsDoc.id)) {
+              if (clsData.classTeacherId !== id) {
+                batch.set(clsDoc.ref, { classTeacherId: id }, { merge: true });
+              }
+            } else if (clsData.classTeacherId === id) {
+              batch.set(clsDoc.ref, { classTeacherId: '' }, { merge: true });
+            }
+          }
+        }
+        await batch.commit();
         break;
       }
       case 'DELETE_TEACHER': {

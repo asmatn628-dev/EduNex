@@ -1017,6 +1017,99 @@ describe('Role-scoped bundles & optimistic client updates', () => {
       'Class 11 - FSc'
     );
   });
+
+  it('syncs teacher classTeacherSectionIds, normalizes subjects, and defaults student bloodGroup to Not Set', () => {
+    const { bucket, admin, teacher, store } = createFixtures();
+
+    // Default bloodGroup to 'Not Set' when omitted on UPSERT_STUDENT
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-no-bg',
+        fullName: 'Zainab Ali',
+        classId: 'cls-10a',
+        rollNo: '09',
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 'stu-no-bg')?.bloodGroup, 'Not Set');
+
+    // Preserve explicit bloodGroup when provided
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-with-bg',
+        fullName: 'Omar Khan',
+        classId: 'cls-10a',
+        rollNo: '10',
+        bloodGroup: 'AB-',
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 'stu-with-bg')?.bloodGroup, 'AB-');
+
+    // UPSERT_TEACHER normalizes subjects and syncs classTeacherSectionIds across sections
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_TEACHER', {
+        id: 'tch-2',
+        fullName: 'Tariq Mahmood',
+        phone: '+15550099',
+        subjects: [' Physics ', 'physics', 'Urdu'],
+        classTeacherSectionIds: ['cls-10b'],
+      })
+    );
+    const tch2 = bucket.teachers.find((t) => t.id === 'tch-2');
+    assert.deepEqual(tch2?.subjects, ['Physics', 'Urdu']);
+    assert.equal(bucket.classes.find((c) => c.id === 'cls-10b')?.classTeacherId, 'tch-2');
+    assert.equal(bucket.classes.find((c) => c.id === 'cls-10a')?.classTeacherId, 'tch-1');
+
+    // Removing cls-10b from classTeacherSectionIds clears previous assignment on cls-10b
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_TEACHER', {
+        id: 'tch-2',
+        fullName: 'Tariq Mahmood',
+        phone: '+15550099',
+        subjects: ['Physics'],
+        classTeacherSectionIds: [],
+      })
+    );
+    assert.equal(bucket.classes.find((c) => c.id === 'cls-10b')?.classTeacherId, '');
+
+    // Mirror optimistic UPSERT_STUDENT bloodGroup default & UPSERT_TEACHER classTeacherSectionIds
+    const bundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    assert.equal(bundle.credentialStatuses?.['teacher:tch-1']?.mustChangePassword ?? false, false);
+    assert.ok(teacher.id);
+
+    const optStu = applyOptimisticMutation(
+      bundle,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-opt-bg',
+        fullName: 'Hina Raza',
+        classId: 'cls-10a',
+        rollNo: '11',
+      }),
+      admin.displayName
+    );
+    assert.equal(optStu.students.find((s) => s.id === 'stu-opt-bg')?.bloodGroup, 'Not Set');
+
+    const optTch = applyOptimisticMutation(
+      optStu,
+      makeMutation('UPSERT_TEACHER', {
+        id: 'tch-2',
+        fullName: 'Tariq Mahmood',
+        subjects: ['Urdu', 'urdu', 'English'],
+        classTeacherSectionIds: ['cls-10a', 'cls-10b'],
+      }),
+      admin.displayName
+    );
+    assert.deepEqual(optTch.teachers.find((t) => t.id === 'tch-2')?.subjects, ['Urdu', 'English']);
+    assert.equal(optTch.classes.find((c) => c.id === 'cls-10a')?.classTeacherId, 'tch-2');
+    assert.equal(optTch.classes.find((c) => c.id === 'cls-10b')?.classTeacherId, 'tch-2');
+  });
 });
 
 describe('Express API surface', () => {
@@ -1046,6 +1139,8 @@ describe('Express API surface', () => {
 
       // Register a temporary test campus and verify /api/auth/me + Set-Cookie persistence
       const uniqueSuffix = Date.now().toString(36);
+      const adminPhone = `+1555${Math.floor(1000000 + Math.random() * 8999999)}`;
+      const adminEmail = `principal.${uniqueSuffix}@example.com`;
       const regRes = await fetch(`http://127.0.0.1:${port}/api/auth/register-institute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1055,8 +1150,8 @@ describe('Express API surface', () => {
           academicYear: '2026-2027',
           adminName: 'Test Principal',
           adminTitle: 'Principal',
-          email: `principal.${uniqueSuffix}@example.com`,
-          phone: `+1555${Math.floor(1000000 + Math.random() * 8999999)}`,
+          email: adminEmail,
+          phone: adminPhone,
           password: 'TestPassword123!',
         }),
       });
@@ -1064,6 +1159,29 @@ describe('Express API surface', () => {
       const setCookieHeader = regRes.headers.get('set-cookie') || '';
       assert.ok(setCookieHeader.includes('edunex_sid='));
       const cookiePair = setCookieHeader.split(';')[0];
+
+      // Phone-only login: email must be rejected with HTTP 400, phone must succeed with HTTP 200
+      const emailLoginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: adminEmail,
+          password: 'TestPassword123!',
+          role: 'admin',
+        }),
+      });
+      assert.equal(emailLoginRes.status, 400);
+
+      const phoneLoginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: adminPhone,
+          password: 'TestPassword123!',
+          role: 'admin',
+        }),
+      });
+      assert.equal(phoneLoginRes.status, 200);
 
       const regJson = (await regRes.json()) as {
         token: string;
@@ -1121,4 +1239,51 @@ describe('Express API surface', () => {
     }
   });
 });
+
+describe('Phone-only auth index and account phone sync', () => {
+  it('omits e_ email auth index keys and handles student/sibling parent phone updates', async () => {
+    const { getAuthKeysForUser } = await import('../server/cloudStore.ts');
+    const { syncInstituteAccounts } = await import('../server/accountSync.ts');
+
+    const keys = getAuthKeysForUser({
+      phone: '+92 334 1234567',
+      email: 'user@example.com',
+      firebaseUid: undefined,
+    });
+    assert.deepEqual(keys, ['p10_3341234567']);
+    assert.equal(keys.some((k) => k.startsWith('e_')), false);
+
+    const { bucket, store } = createFixtures();
+    // Point both students to the same parent phone initially
+    bucket.students[0].guardianPhone = '+923001112222';
+    bucket.students[1].guardianPhone = '+923001112222';
+    store.users = store.users.filter((u) => u.role !== 'parent');
+    const hash = (pw: string) => `h:${pw}`;
+
+    syncInstituteAccounts(store, bucket, hash);
+    const sharedParent = store.users.find((u) => u.role === 'parent');
+    assert.ok(sharedParent);
+    assert.deepEqual(sharedParent.linkedStudentIds.sort(), ['stu-1', 'stu-2']);
+
+    // Now change stu-2's guardianPhone — stu-2 must split onto its own parent account
+    bucket.students[1].guardianPhone = '+923009998888';
+    syncInstituteAccounts(store, bucket, hash);
+    const parents = store.users.filter((u) => u.role === 'parent');
+    assert.equal(parents.length, 2);
+    const p1 = parents.find((p) => p.linkedStudentIds.includes('stu-1'));
+    const p2 = parents.find((p) => p.linkedStudentIds.includes('stu-2'));
+    assert.equal(p1?.phone, '+923001112222');
+    assert.equal(p2?.phone, '+923009998888');
+    assert.deepEqual(p1?.linkedStudentIds, ['stu-1']);
+    assert.deepEqual(p2?.linkedStudentIds, ['stu-2']);
+
+    // Clearing student's own phone and guardian phone clears the student login phone
+    bucket.students[0].phone = '';
+    bucket.students[0].guardianPhone = '';
+    syncInstituteAccounts(store, bucket, hash);
+    const stu1User = store.users.find((u) => u.role === 'student' && u.studentId === 'stu-1');
+    assert.equal(stu1User?.phone, '');
+  });
+});
+
 

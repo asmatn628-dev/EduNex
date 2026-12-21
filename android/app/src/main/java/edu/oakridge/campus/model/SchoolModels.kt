@@ -122,7 +122,7 @@ data class StudentRecord(
     val guardianPhone: String = "",
     val dob: String = "",
     val address: String = "",
-    val bloodGroup: String = "O+",
+    val bloodGroup: String = "Not Set",
     val status: String = "active"
 )
 
@@ -240,6 +240,12 @@ data class LeaveRequest(
     val createdAt: String = ""
 )
 
+data class CredentialStatusSummary(
+    val userId: String = "",
+    val phone: String? = null,
+    val mustChangePassword: Boolean = true
+)
+
 data class InstituteBundle(
     val institute: Institute,
     val classes: List<ClassSection> = emptyList(),
@@ -255,6 +261,7 @@ data class InstituteBundle(
     val leaveRequests: List<LeaveRequest> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),
     val announcements: List<Announcement> = emptyList(),
+    val credentialStatuses: Map<String, CredentialStatusSummary> = emptyMap(),
     val lastSyncedAt: String = "",
     val syncVersion: String = ""
 )

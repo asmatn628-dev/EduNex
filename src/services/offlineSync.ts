@@ -19,6 +19,7 @@ import type {
 } from '../types/school';
 import { coalesceMutationQueue, compactRecord } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
+import { normalizeSubjectList } from '../utils/sectionSubjects';
 
 const SESSION_KEY = 'edunex_session_v1';
 const BUNDLE_KEY_PREFIX = 'edunex_b_';
@@ -648,7 +649,9 @@ export function applyOptimisticMutation(
       break;
     }
     case 'UPSERT_TEACHER': {
-      const rec = p as unknown as Partial<InstituteBundle['teachers'][number]>;
+      const rec = p as unknown as Partial<InstituteBundle['teachers'][number]> & {
+        classTeacherSectionIds?: string[];
+      };
       const id = rec.id || `tch-${Date.now()}`;
       const existing = next.teachers.find((t) => t.id === id);
       const item = {
@@ -659,7 +662,9 @@ export function applyOptimisticMutation(
         email: String(rec.email ?? existing?.email ?? ''),
         phone: String(rec.phone ?? existing?.phone ?? ''),
         department: String(rec.department ?? existing?.department ?? 'Academic Faculty'),
-        subjects: Array.isArray(rec.subjects) ? rec.subjects : existing?.subjects || [],
+        subjects: Array.isArray(rec.subjects)
+          ? normalizeSubjectList(rec.subjects.map(String))
+          : existing?.subjects || [],
         avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
         baseSalary: Number(rec.baseSalary ?? existing?.baseSalary ?? 4000),
         allowances: Number(rec.allowances ?? existing?.allowances ?? 0),
@@ -669,6 +674,19 @@ export function applyOptimisticMutation(
       const idx = next.teachers.findIndex((t) => t.id === id);
       if (idx >= 0) next.teachers[idx] = item;
       else next.teachers.push(item);
+
+      if (Array.isArray(rec.classTeacherSectionIds)) {
+        const assignedIds = new Set(rec.classTeacherSectionIds.map((cid) => String(cid)));
+        next.classes = next.classes.map((cls) => {
+          if (assignedIds.has(cls.id)) {
+            return cls.classTeacherId === id ? cls : { ...cls, classTeacherId: id };
+          }
+          if (cls.classTeacherId === id) {
+            return { ...cls, classTeacherId: '' };
+          }
+          return cls;
+        });
+      }
       break;
     }
     case 'DELETE_TEACHER': {
@@ -690,8 +708,22 @@ export function applyOptimisticMutation(
       const rec = p as unknown as StudentRecord;
       const id = rec.id || `stu-${Date.now()}`;
       const idx = next.students.findIndex((s) => s.id === id);
-      if (idx >= 0) next.students[idx] = { ...next.students[idx], ...rec, id };
-      else next.students.push({ ...rec, id });
+      if (idx >= 0) {
+        const prev = next.students[idx];
+        next.students[idx] = {
+          ...prev,
+          ...rec,
+          bloodGroup: rec.bloodGroup || prev.bloodGroup || 'Not Set',
+          id,
+        };
+      } else {
+        next.students.push({
+          ...rec,
+          instituteId: bundle.institute.id,
+          bloodGroup: rec.bloodGroup || 'Not Set',
+          id,
+        });
+      }
       break;
     }
     case 'DELETE_STUDENT': {

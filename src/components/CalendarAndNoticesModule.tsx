@@ -35,6 +35,7 @@ import {
 } from '../utils/sectionSubjects';
 import { FormModal } from './FormModal';
 import { useSystemBack } from '../hooks/useSystemBack';
+import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface CalendarAndNoticesModuleProps {
   bundle: InstituteBundle;
@@ -44,6 +45,14 @@ interface CalendarAndNoticesModuleProps {
   onPublishAnnouncement: (ann: Partial<Announcement>) => void;
   onSaveTimetableSlot?: (slot: Partial<TimetableSlot>) => void;
   onDeleteTimetableSlot?: (id: string) => void;
+  onQuickAdd?: (
+    mode: QuickAddEntityMode,
+    options: {
+      presetGradeLevel?: string;
+      presetClassId?: string;
+      onCreated: (res: QuickAddCreatedResult) => void;
+    }
+  ) => void;
 }
 
 const WEEKDAYS: Array<{ key: DayOfWeek; label: string }> = [
@@ -63,6 +72,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   onPublishAnnouncement,
   onSaveTimetableSlot,
   onDeleteTimetableSlot,
+  onQuickAdd,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
@@ -804,9 +814,19 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     Class & Section
                   </label>
                   <select
+                    required
                     value={slotClassId}
                     onChange={(e) => {
                       const nextId = e.target.value;
+                      if (nextId === '__add_section__' && onQuickAdd) {
+                        onQuickAdd('section', {
+                          onCreated: (res) => {
+                            setSlotClassId(res.id);
+                            setSlotSubject(DEFAULT_SECTION_SUBJECTS[0]);
+                          },
+                        });
+                        return;
+                      }
                       setSlotClassId(nextId);
                       const targetCls = bundle.classes.find((c) => c.id === nextId);
                       if (targetCls) {
@@ -825,11 +845,15 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
+                    {bundle.classes.length === 0 && <option value="">Select Section...</option>}
                     {bundle.classes.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
                       </option>
                     ))}
+                    {effectiveRole === 'admin' && onQuickAdd && (
+                      <option value="__add_section__">+ Add Section...</option>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -903,41 +927,51 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                 </div>
               </div>
 
-              {bundle.teachers.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Period # (1–12)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={12}
-                      required
-                      value={slotPeriod}
-                      onChange={(e) => setSlotPeriod(e.target.value)}
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-medium text-[#526071] mb-1">
-                      Assigned Teacher
-                    </label>
-                    <select
-                      value={slotTeacherId}
-                      onChange={(e) => setSlotTeacherId(e.target.value)}
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                    >
-                      <option value="">Unassigned</option>
-                      {bundle.teachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.fullName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Period # (1–12)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    required
+                    value={slotPeriod}
+                    onChange={(e) => setSlotPeriod(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
                 </div>
-              )}
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Assigned Teacher
+                  </label>
+                  <select
+                    value={slotTeacherId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      if (nextId === '__add_teacher__' && onQuickAdd) {
+                        onQuickAdd('teacher', {
+                          onCreated: (res) => setSlotTeacherId(res.id),
+                        });
+                        return;
+                      }
+                      setSlotTeacherId(nextId);
+                    }}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="">Unassigned</option>
+                    {bundle.teachers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.fullName}
+                      </option>
+                    ))}
+                    {effectiveRole === 'admin' && onQuickAdd && (
+                      <option value="__add_teacher__">+ Add Teacher...</option>
+                    )}
+                  </select>
+                </div>
+              </div>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

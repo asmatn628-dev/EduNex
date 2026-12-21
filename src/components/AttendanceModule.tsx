@@ -32,6 +32,7 @@ import { downloadCsv } from '../utils/csv';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
 import { useSystemBack } from '../hooks/useSystemBack';
+import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface AttendanceModuleProps {
   bundle: InstituteBundle;
@@ -44,6 +45,14 @@ interface AttendanceModuleProps {
   ) => void;
   onSubmitLeave?: (leave: Partial<LeaveRequest>) => void;
   onReviewLeave?: (id: string, status: 'approved' | 'rejected', reviewNote?: string) => void;
+  onQuickAdd?: (
+    mode: QuickAddEntityMode,
+    options: {
+      presetGradeLevel?: string;
+      presetClassId?: string;
+      onCreated: (res: QuickAddCreatedResult) => void;
+    }
+  ) => void;
 }
 
 export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
@@ -55,6 +64,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   onBatchMarkAttendance,
   onSubmitLeave,
   onReviewLeave,
+  onQuickAdd,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'rollcall' | 'leaves'>('rollcall');
@@ -546,7 +556,6 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 className="divide-y divide-[#E5DFD3] animate-fade-in"
               >
                 {pagedStudents.map((student) => {
-                  const cls = bundle.classes.find((c) => c.id === student.classId);
                   const currentRecord = getRecordForDate(student.id);
                   const currentStatus = currentRecord?.status || null;
                   const approvedLeave = getApprovedLeaveForDate(student.id);
@@ -554,6 +563,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   const summary = computeStudentAttendanceSummary(
                     bundle.attendance.filter((a) => a.studentId === student.id)
                   );
+                  const previousRecord = bundle.attendance
+                    .filter((a) => a.studentId === student.id && a.date < selectedDate)
+                    .sort((a, b) => b.date.localeCompare(a.date))[0];
+                  const previousStatusLabel = previousRecord
+                    ? previousRecord.status.charAt(0).toUpperCase() + previousRecord.status.slice(1)
+                    : null;
 
                   return (
                     <div
@@ -581,39 +596,33 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                               </span>
                             )}
                           </div>
+                          <div className="text-xs text-[#526071] mt-0.5 truncate">
+                            {student.guardianName || '—'}
+                          </div>
                           <div className="text-xs text-[#526071] mt-0.5 tabular-nums">
-                            {cls?.name || student.section} · Term Rate:{' '}
-                            <span
-                              className={`font-semibold ${
-                                summary.rate < 80 ? 'text-red-700' : 'text-[#1B4332]'
-                              }`}
-                            >
-                              {summary.rate}%
-                            </span>{' '}
-                            ({summary.presentDays}P / {summary.absentDays}A / {summary.lateDays}L)
+                            Previous:{' '}
+                            {previousRecord ? (
+                              <span
+                                className={`font-semibold ${
+                                  previousRecord.status === 'present'
+                                    ? 'text-[#16A34A]'
+                                    : previousRecord.status === 'absent'
+                                    ? 'text-red-700'
+                                    : previousRecord.status === 'late'
+                                    ? 'text-amber-700'
+                                    : 'text-[#1E293B]'
+                                }`}
+                              >
+                                {previousStatusLabel} ({previousRecord.date})
+                              </span>
+                            ) : (
+                              <span>No prior record</span>
+                            )}
                           </div>
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditingNoteTarget({
-                                student,
-                                status: currentStatus || 'present',
-                                note: noteValue,
-                              })
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-1.5 text-xs font-medium text-[#1E293B] min-h-[36px] max-w-[180px]"
-                            title={noteValue ? `Note: ${noteValue}` : 'Add daily attendance note'}
-                          >
-                            <Edit3 className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
-                            <span className="truncate">{noteValue || 'Add Note'}</span>
-                          </button>
-                        )}
-
                         {canEdit ? (
                           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3EFE6]">
                             {(
@@ -663,20 +672,38 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                         )}
 
                         {canEdit && (
-                          <a
-                            href={buildWhatsAppLink(
-                              student.guardianPhone,
-                              `Hello ${student.guardianName}, attendance update from ${bundle.institute.name} for ${student.fullName} (${selectedDate}): Status is ${
-                                currentStatus ? currentStatus.toUpperCase() : 'UNMARKED'
-                              }. Term attendance is ${summary.rate}%.`
-                            )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>WhatsApp</span>
-                          </a>
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingNoteTarget({
+                                  student,
+                                  status: currentStatus || 'present',
+                                  note: noteValue,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-medium text-[#1E293B] min-h-[40px] max-w-[180px]"
+                              title={noteValue ? `Note: ${noteValue}` : 'Add daily attendance note'}
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+                              <span className="truncate">{noteValue || 'Add Note'}</span>
+                            </button>
+
+                            <a
+                              href={buildWhatsAppLink(
+                                student.guardianPhone,
+                                `Hello ${student.guardianName}, attendance update from ${bundle.institute.name} for ${student.fullName} (${selectedDate}): Status is ${
+                                  currentStatus ? currentStatus.toUpperCase() : 'UNMARKED'
+                                }. Term attendance is ${summary.rate}%.`
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>WhatsApp</span>
+                            </a>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -766,15 +793,29 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
                   <select
+                    required
                     value={leaveStudentId}
-                    onChange={(e) => setLeaveStudentId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      if (nextId === '__add_student__' && onQuickAdd) {
+                        onQuickAdd('student', {
+                          onCreated: (res) => setLeaveStudentId(res.id),
+                        });
+                        return;
+                      }
+                      setLeaveStudentId(nextId);
+                    }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
+                    {bundle.students.length === 0 && <option value="">Select Student...</option>}
                     {bundle.students.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.fullName} ({s.admissionNo})
                       </option>
                     ))}
+                    {effectiveRole === 'admin' && onQuickAdd && (
+                      <option value="__add_student__">+ Add Student...</option>
+                    )}
                   </select>
                 </div>
                 <div>

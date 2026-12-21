@@ -548,7 +548,7 @@ export function createApiApp() {
     ) {
       res.status(400).json({
         error:
-          'Provide institute name, admin name, phone number, valid email, and password (min 6 chars) for phone login.',
+          'Provide institute name, admin name, phone number (for login), valid email (for sending updates), and password (min 6 chars).',
       });
       return;
     }
@@ -629,12 +629,20 @@ export function createApiApp() {
     });
   });
 
-  // O(1) Phone OR email + password login (1 authIndex read + post-login multi-institute picker)
+  // O(1) Phone + password login (email is for sending updates only)
   app.post('/api/auth/login', async (req, res) => {
     const { instituteId, identifier, email, password, role } = req.body || {};
     const rawIdentifier = String(identifier ?? email ?? '').trim();
     if (!rawIdentifier || typeof password !== 'string' || !password) {
-      res.status(400).json({ error: 'Phone number (or admin email) and password are required.' });
+      res.status(400).json({ error: 'Registered phone number and password are required.' });
+      return;
+    }
+    const phoneDigits = rawIdentifier.replace(/\D/g, '');
+    if (rawIdentifier.includes('@') || !phoneDigits) {
+      res.status(400).json({
+        error:
+          'Please enter a valid phone number. Login is by phone number only (email is used for sending updates only).',
+      });
       return;
     }
 
@@ -656,7 +664,7 @@ export function createApiApp() {
       res.status(401).json({
         error: scopeByRole
           ? `Invalid credentials for the ${scopeByRole} portal. Verify your phone number, password, and selected role.`
-          : 'Invalid phone number/email or password. Check your temporary password format if signing in for the first time.',
+          : 'Invalid phone number or password. Check your temporary password format if signing in for the first time.',
       });
       return;
     }
@@ -1102,9 +1110,9 @@ export function createApiApp() {
         ),
       });
     } catch (err) {
-      res.status(403).json({
-        error: err instanceof Error ? err.message : 'Sync mutation rejected',
-      });
+      const msg = err instanceof Error ? err.message : 'Sync mutation rejected';
+      const isStorageError = msg.includes('Cloudflare R2');
+      res.status(isStorageError ? 503 : 403).json({ error: msg });
     }
   });
 
@@ -1122,8 +1130,8 @@ export function createApiApp() {
     }
     const normEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const normPhone = typeof phone === 'string' ? phone.trim() : '';
-    if (!normEmail && !normPhone) {
-      res.status(400).json({ error: 'Provide at least an email or phone number.' });
+    if (!normPhone) {
+      res.status(400).json({ error: 'Phone number is required for administrator login.' });
       return;
     }
 

@@ -94,7 +94,7 @@ export function syncInstituteAccounts(
       });
     } else {
       existingStu.displayName = s.fullName;
-      if (stuPhone) existingStu.phone = stuPhone;
+      existingStu.phone = stuPhone;
       if (s.photoUrl) existingStu.avatarUrl = s.photoUrl;
       existingStu.linkedStudentIds = [s.id];
       if (existingStu.mustChangePassword) {
@@ -108,15 +108,59 @@ export function syncInstituteAccounts(
     const parentEmail = (s.guardianEmail || '').trim().toLowerCase();
     if (parentPhone || parentEmail || s.guardianName) {
       const parentTempPw = buildParentTempPassword(classLabel, s.rollNo, parentName);
-      const existingParent = store.users.find(
-        (u) =>
-          u.instituteId === instId &&
-          u.role === 'parent' &&
-          (u.linkedStudentIds.includes(s.id) ||
-            (parentPhone && phonesMatch(u.phone, parentPhone)))
+      const linkedParent = store.users.find(
+        (u) => u.instituteId === instId && u.role === 'parent' && u.linkedStudentIds.includes(s.id)
       );
+      const phoneMatchedParent = parentPhone
+        ? store.users.find(
+            (u) => u.instituteId === instId && u.role === 'parent' && phonesMatch(u.phone, parentPhone)
+          )
+        : undefined;
 
-      if (!existingParent) {
+      if (linkedParent) {
+        const phoneChanged = Boolean(parentPhone && !phonesMatch(linkedParent.phone, parentPhone));
+        if (phoneChanged && linkedParent.linkedStudentIds.length > 1) {
+          // Detach this student from the previous shared parent account and move to the new phone's parent account
+          linkedParent.linkedStudentIds = linkedParent.linkedStudentIds.filter((sid) => sid !== s.id);
+          if (phoneMatchedParent && phoneMatchedParent.id !== linkedParent.id) {
+            if (!phoneMatchedParent.linkedStudentIds.includes(s.id)) {
+              phoneMatchedParent.linkedStudentIds.push(s.id);
+            }
+          } else {
+            store.users.push({
+              id: `usr-par-${s.id}-${Date.now().toString(36)}`,
+              instituteId: instId,
+              displayName: parentName,
+              email: parentEmail,
+              phone: parentPhone,
+              passwordHash: hashPassword(parentTempPw),
+              role: 'parent',
+              linkedStudentIds: [s.id],
+              mustChangePassword: true,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        } else if (linkedParent.linkedStudentIds.length <= 1) {
+          if (phoneChanged && phoneMatchedParent && phoneMatchedParent.id !== linkedParent.id) {
+            // Merge into existing parent account matching the new phone number
+            if (!phoneMatchedParent.linkedStudentIds.includes(s.id)) {
+              phoneMatchedParent.linkedStudentIds.push(s.id);
+            }
+            store.users = store.users.filter((u) => u.id !== linkedParent.id);
+          } else {
+            linkedParent.displayName = parentName;
+            if (parentEmail) linkedParent.email = parentEmail;
+            linkedParent.phone = parentPhone;
+            if (linkedParent.mustChangePassword) {
+              linkedParent.passwordHash = hashPassword(parentTempPw);
+            }
+          }
+        }
+      } else if (phoneMatchedParent) {
+        if (!phoneMatchedParent.linkedStudentIds.includes(s.id)) {
+          phoneMatchedParent.linkedStudentIds.push(s.id);
+        }
+      } else {
         store.users.push({
           id: `usr-par-${s.id}`,
           instituteId: instId,
@@ -129,18 +173,6 @@ export function syncInstituteAccounts(
           mustChangePassword: true,
           createdAt: new Date().toISOString(),
         });
-      } else {
-        if (!existingParent.linkedStudentIds.includes(s.id)) {
-          existingParent.linkedStudentIds.push(s.id);
-        }
-        if (existingParent.linkedStudentIds.length <= 1) {
-          existingParent.displayName = parentName;
-          if (parentEmail) existingParent.email = parentEmail;
-          if (parentPhone) existingParent.phone = parentPhone;
-          if (existingParent.mustChangePassword) {
-            existingParent.passwordHash = hashPassword(parentTempPw);
-          }
-        }
       }
     }
   }

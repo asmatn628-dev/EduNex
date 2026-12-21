@@ -49,7 +49,7 @@ interface InstituteMetaDoc {
   };
   versions: ShardVersions;
   processedMutationIds: string[];
-  storageBackend: 'r2-worker' | 'firestore-shards';
+  storageBackend: 'r2-worker';
   updatedAt: string;
 }
 
@@ -129,7 +129,7 @@ export interface CloudPersistenceStatus {
   r2Configured: boolean;
   r2Reachable: boolean;
   r2Error?: string;
-  persistenceMode: 'firestore-r2' | 'firestore-shards' | 'r2-worker' | 'local-fallback';
+  persistenceMode: 'firestore-r2' | 'r2-worker' | 'local-fallback';
 }
 
 interface R2RegistryDoc {
@@ -284,15 +284,17 @@ function markCloudOk(): void {
   iamGrantPending = false;
 }
 
+function legacyEmailAuthKey(email?: string): string | null {
+  const normalized = (email || '').trim().toLowerCase();
+  if (!normalized || !normalized.includes('@')) return null;
+  return `e_${Buffer.from(normalized, 'utf8').toString('base64url')}`;
+}
+
 export function getAuthKeysForUser(u: Pick<StoredUser, 'phone' | 'email' | 'firebaseUid'>): string[] {
   const keys: string[] = [];
   const digits = normalizePhone(u.phone || '');
   if (digits) {
     keys.push(digits.length >= 10 ? `p10_${digits.slice(-10)}` : `p_${digits}`);
-  }
-  const email = (u.email || '').trim().toLowerCase();
-  if (email && email.includes('@')) {
-    keys.push(`e_${Buffer.from(email, 'utf8').toString('base64url')}`);
   }
   if (u.firebaseUid) {
     keys.push(`g_${u.firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`);
@@ -302,10 +304,7 @@ export function getAuthKeysForUser(u: Pick<StoredUser, 'phone' | 'email' | 'fire
 
 function buildLookupKey(rawIdentifier: string): string | null {
   const trimmed = rawIdentifier.trim();
-  if (!trimmed) return null;
-  if (trimmed.includes('@')) {
-    return `e_${Buffer.from(trimmed.toLowerCase(), 'utf8').toString('base64url')}`;
-  }
+  if (!trimmed || trimmed.includes('@')) return null;
   const digits = normalizePhone(trimmed);
   if (!digits) return null;
   return digits.length >= 10 ? `p10_${digits.slice(-10)}` : `p_${digits}`;
@@ -443,63 +442,35 @@ function unpackAccounts(instituteId: string, shard: AccountsShard | null): Store
 }
 
 async function writeShard(
-  db: Firestore,
   instituteId: string,
   shardName: R2ShardName,
   data: unknown
-): Promise<'r2-worker' | 'firestore-shards'> {
-  if (getR2Config().isConfigured) {
-    try {
-      const res = await putInstituteShard({ instituteId, shardName, data });
-      if (res.storedInR2) return 'r2-worker';
-    } catch (err) {
-      console.warn(
-        `[cloudStore] R2 write failed for ${instituteId}/${shardName}, falling back to Firestore shard:`,
-        err instanceof Error ? err.message : err
-      );
-    }
+): Promise<'r2-worker'> {
+  if (!getR2Config().isConfigured) {
+    throw new Error(
+      `Cloudflare R2 is not configured (set R2_URL and R2_SYNC_TOKEN). Firestore shard fallback is disabled for ${instituteId}/${shardName}.`
+    );
   }
-  await db
-    .collection('institutes')
-    .doc(instituteId)
-    .collection('shards')
-    .doc(shardName)
-    .set({
-      p: JSON.stringify(data),
-      u: new Date().toISOString(),
-    });
-  return 'firestore-shards';
+  const res = await putInstituteShard({ instituteId, shardName, data });
+  if (!res.storedInR2) {
+    throw new Error(
+      `Cloudflare R2 write failed for ${instituteId}/${shardName}. Firestore shard fallback is disabled.`
+    );
+  }
+  return 'r2-worker';
 }
 
 async function readShard<T>(
-  db: Firestore,
   instituteId: string,
   shardName: R2ShardName
 ): Promise<T | null> {
-  if (getR2Config().isConfigured) {
-    try {
-      const fromR2 = await fetchInstituteShard<T>({ instituteId, shardName });
-      if (fromR2) return fromR2;
-    } catch (err) {
-      console.warn(
-        `[cloudStore] R2 read failed for ${instituteId}/${shardName}, trying Firestore shard:`,
-        err instanceof Error ? err.message : err
-      );
-    }
+  if (!getR2Config().isConfigured) {
+    console.warn(
+      `[cloudStore] R2 is not configured (cannot read ${instituteId}/${shardName}; Firestore shard fallback is disabled).`
+    );
+    return null;
   }
-  const snap = await db
-    .collection('institutes')
-    .doc(instituteId)
-    .collection('shards')
-    .doc(shardName)
-    .get();
-  if (!snap.exists) return null;
-  const docData = snap.data();
-  const payloadJson = docData?.p ?? docData?.payloadJson;
-  if (typeof payloadJson === 'string') {
-    return JSON.parse(payloadJson) as T;
-  }
-  return null;
+  return fetchInstituteShard<T>({ instituteId, shardName });
 }
 
 function compactAuthUser(user: StoredUser): Record<string, unknown> {
@@ -566,7 +537,7 @@ async function syncAuthIndexForInstitute(
   instituteId: string,
   prevUsers: StoredUser[],
   nextUsers: StoredUser[],
-  isBrandNewInstitute = false
+  _isBrandNewInstitute = false
 ): Promise<void> {
   const prevMap = new Map<string, StoredUser>();
   for (const u of prevUsers) {
@@ -589,18 +560,21 @@ async function syncAuthIndexForInstitute(
     const nextKeys = next ? getAuthKeysForUser(next) : [];
     const nextKeySet = new Set(nextKeys);
 
-    for (const oldKey of prevKeys) {
-      if (!next || !nextKeySet.has(oldKey)) {
-        await removeUserFromAuthKey(db, oldKey, uid, instituteId);
-      }
+    // Also prune any legacy e_<email> index docs so login stays phone-only
+    const legacyKeys = [legacyEmailAuthKey(prev?.email), legacyEmailAuthKey(next?.email)].filter(
+      (k): k is string => Boolean(k)
+    );
+    const keysToRemove = new Set([
+      ...prevKeys.filter((oldKey) => !next || !nextKeySet.has(oldKey)),
+      ...legacyKeys,
+    ]);
+
+    for (const oldKey of keysToRemove) {
+      await removeUserFromAuthKey(db, oldKey, uid, instituteId);
     }
     if (next) {
       for (const k of nextKeys) {
-        if (isBrandNewInstitute && k.startsWith('e_') === false && nextKeys.length === 1) {
-          await upsertUserInAuthKey(db, k, next);
-        } else {
-          await upsertUserInAuthKey(db, k, next);
-        }
+        await upsertUserInAuthKey(db, k, next);
       }
     }
   }
@@ -696,18 +670,24 @@ async function syncR2AuthIndexForInstitute(
     const nextKeys = next ? getAuthKeysForUser(next) : [];
     const nextKeySet = new Set(nextKeys);
 
-    for (const oldKey of prevKeys) {
-      if (!next || !nextKeySet.has(oldKey)) {
-        const list = authReg.authIndex[oldKey] || [];
-        const filtered = list.filter((item) => !(item.id === uid && item.instituteId === instituteId));
-        if (filtered.length !== list.length) {
-          if (filtered.length === 0) {
-            delete authReg.authIndex[oldKey];
-          } else {
-            authReg.authIndex[oldKey] = filtered;
-          }
-          dirty = true;
+    const legacyKeys = [legacyEmailAuthKey(prev?.email), legacyEmailAuthKey(next?.email)].filter(
+      (k): k is string => Boolean(k)
+    );
+    const keysToRemove = new Set([
+      ...prevKeys.filter((oldKey) => !next || !nextKeySet.has(oldKey)),
+      ...legacyKeys,
+    ]);
+
+    for (const oldKey of keysToRemove) {
+      const list = authReg.authIndex[oldKey] || [];
+      const filtered = list.filter((item) => !(item.id === uid && item.instituteId === instituteId));
+      if (filtered.length !== list.length) {
+        if (filtered.length === 0) {
+          delete authReg.authIndex[oldKey];
+        } else {
+          authReg.authIndex[oldKey] = filtered;
         }
+        dirty = true;
       }
     }
 
@@ -795,7 +775,7 @@ export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
       r2Configured,
       r2Reachable: r2Probe.reachable,
       ...(r2Probe.error ? { r2Error: r2Probe.error } : {}),
-      persistenceMode: r2Probe.reachable ? 'firestore-r2' : 'firestore-shards',
+      persistenceMode: r2Probe.reachable ? 'firestore-r2' : 'local-fallback',
     };
     cachedHealth = { status, checkedAt: Date.now() };
     return status;
@@ -849,7 +829,7 @@ export async function listPublicInstitutes(limitCount = 25): Promise<InstituteMe
       },
       versions: { ...DEFAULT_VERSIONS },
       processedMutationIds: b.processedMutationIds.slice(-64),
-      storageBackend: 'firestore-shards',
+      storageBackend: 'r2-worker',
       updatedAt: b.institute.createdAt,
     }));
 }
@@ -887,86 +867,18 @@ export async function isInstituteCodeTaken(code: string): Promise<boolean> {
 }
 
 export async function lookupAuthAccountsByIdentifier(rawIdentifier: string): Promise<StoredUser[]> {
+  const key = buildLookupKey(rawIdentifier);
+  if (!key) return [];
+
   if (canUseCloud()) {
     const db = getAdminFirestore()!;
-    const key = buildLookupKey(rawIdentifier);
-    if (!key) return [];
     try {
       const doc = await db.collection('authIndex').doc(key).get();
       markCloudOk();
       if (doc.exists) {
         const accounts = (doc.data()?.accounts || []) as StoredUser[];
-        const normEmail = rawIdentifier.trim().toLowerCase();
-        const matches = accounts.filter((u) => {
-          if (rawIdentifier.includes('@')) {
-            return Boolean(u.email && u.email.toLowerCase() === normEmail);
-          }
-          return Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
-        });
+        const matches = accounts.filter((u) => Boolean(u.phone && phonesMatch(rawIdentifier, u.phone)));
         if (matches.length > 0) return matches;
-      }
-    } catch (err) {
-      markCloudError(err);
-    }
-  }
-
-  if (getR2Config().isConfigured) {
-    const key = buildLookupKey(rawIdentifier);
-    if (key) {
-      try {
-        const authReg = await loadR2AuthRegistry();
-        const accounts = authReg.authIndex[key] || [];
-        const normEmail = rawIdentifier.trim().toLowerCase();
-        const matches = accounts.filter((u) => {
-          if (rawIdentifier.includes('@')) {
-            return Boolean(u.email && u.email.toLowerCase() === normEmail);
-          }
-          return Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
-        });
-        if (matches.length > 0) return matches;
-      } catch (err) {
-        console.warn('[cloudStore] R2 authIndex lookup failed:', err instanceof Error ? err.message : err);
-      }
-    }
-  }
-
-  const local = loadLocalStore();
-  const normEmail = rawIdentifier.trim().toLowerCase();
-  return local.users.filter((u) => {
-    if (!local.institutes[u.instituteId]) return false;
-    const emailMatches = Boolean(u.email && u.email.toLowerCase() === normEmail);
-    const phoneMatches = Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
-    return emailMatches || phoneMatches;
-  });
-}
-
-export async function lookupAdminAccountsByGoogle(
-  firebaseUid: string,
-  email: string
-): Promise<StoredUser[]> {
-  if (canUseCloud()) {
-    const db = getAdminFirestore()!;
-    try {
-      const [uidSnap, emailSnap] = await Promise.all([
-        db.collection('authIndex').doc(`g_${firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`).get(),
-        db
-          .collection('authIndex')
-          .doc(`e_${Buffer.from(email.trim().toLowerCase(), 'utf8').toString('base64url')}`)
-          .get(),
-      ]);
-      markCloudOk();
-      const combined = [
-        ...((uidSnap.exists ? uidSnap.data()?.accounts : []) as StoredUser[]),
-        ...((emailSnap.exists ? emailSnap.data()?.accounts : []) as StoredUser[]),
-      ];
-      const byKey = new Map<string, StoredUser>();
-      for (const u of combined) {
-        if (u.role === 'admin') {
-          byKey.set(`${u.instituteId}:${u.id}`, u);
-        }
-      }
-      if (byKey.size > 0) {
-        return Array.from(byKey.values());
       }
     } catch (err) {
       markCloudError(err);
@@ -976,20 +888,48 @@ export async function lookupAdminAccountsByGoogle(
   if (getR2Config().isConfigured) {
     try {
       const authReg = await loadR2AuthRegistry();
-      const uidKey = `g_${firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
-      const emailKey = `e_${Buffer.from(email.trim().toLowerCase(), 'utf8').toString('base64url')}`;
-      const combined = [
-        ...(authReg.authIndex[uidKey] || []),
-        ...(authReg.authIndex[emailKey] || []),
-      ];
-      const byKey = new Map<string, StoredUser>();
-      for (const u of combined) {
-        if (u.role === 'admin') {
-          byKey.set(`${u.instituteId}:${u.id}`, u);
-        }
+      const accounts = authReg.authIndex[key] || [];
+      const matches = accounts.filter((u) => Boolean(u.phone && phonesMatch(rawIdentifier, u.phone)));
+      if (matches.length > 0) return matches;
+    } catch (err) {
+      console.warn('[cloudStore] R2 authIndex lookup failed:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  const local = loadLocalStore();
+  return local.users.filter((u) => {
+    if (!local.institutes[u.instituteId]) return false;
+    return Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
+  });
+}
+
+export async function lookupAdminAccountsByGoogle(
+  firebaseUid: string,
+  email: string
+): Promise<StoredUser[]> {
+  const uidKey = `g_${firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      const uidSnap = await db.collection('authIndex').doc(uidKey).get();
+      markCloudOk();
+      const accounts = ((uidSnap.exists ? uidSnap.data()?.accounts : []) as StoredUser[]).filter(
+        (u) => u.role === 'admin'
+      );
+      if (accounts.length > 0) {
+        return accounts;
       }
-      if (byKey.size > 0) {
-        return Array.from(byKey.values());
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+
+  if (getR2Config().isConfigured) {
+    try {
+      const authReg = await loadR2AuthRegistry();
+      const accounts = (authReg.authIndex[uidKey] || []).filter((u) => u.role === 'admin');
+      if (accounts.length > 0) {
+        return accounts;
       }
     } catch (err) {
       console.warn('[cloudStore] R2 Google admin lookup failed:', err instanceof Error ? err.message : err);
@@ -1081,15 +1021,15 @@ export async function loadInstituteSnapshot(
           };
         }
 
-        // Only read populated shards (version > 0) to minimize Firestore read units
+        // Only read populated shards from Cloudflare R2 (Firestore shard fallback disabled)
         const [rosterRaw, attendanceRaw, gradesRaw, financeRaw, noticesRaw, accountsRaw] =
           await Promise.all([
-            v.roster !== 0 ? readShard<RosterShard>(db, instituteId, 'roster') : Promise.resolve(null),
-            v.attendance !== 0 ? readShard<AttendanceShard>(db, instituteId, 'attendance') : Promise.resolve(null),
-            v.grades !== 0 ? readShard<GradesShard>(db, instituteId, 'grades') : Promise.resolve(null),
-            v.finance !== 0 ? readShard<FinanceShard>(db, instituteId, 'finance') : Promise.resolve(null),
-            v.notices !== 0 ? readShard<NoticesShard>(db, instituteId, 'notices') : Promise.resolve(null),
-            v.accounts !== 0 ? readShard<AccountsShard>(db, instituteId, 'accounts') : Promise.resolve(null),
+            v.roster !== 0 ? readShard<RosterShard>(instituteId, 'roster') : Promise.resolve(null),
+            v.attendance !== 0 ? readShard<AttendanceShard>(instituteId, 'attendance') : Promise.resolve(null),
+            v.grades !== 0 ? readShard<GradesShard>(instituteId, 'grades') : Promise.resolve(null),
+            v.finance !== 0 ? readShard<FinanceShard>(instituteId, 'finance') : Promise.resolve(null),
+            v.notices !== 0 ? readShard<NoticesShard>(instituteId, 'notices') : Promise.resolve(null),
+            v.accounts !== 0 ? readShard<AccountsShard>(instituteId, 'accounts') : Promise.resolve(null),
           ]);
 
         const roster = unpackRoster(instituteId, meta.institute, rosterRaw);
@@ -1315,29 +1255,30 @@ export async function createInstituteSnapshot(params: {
     createdAt: params.institute.createdAt,
   }) as unknown as Institute;
 
+  if (process.env.DISABLE_R2 === 'true') {
+    mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
+    return;
+  }
+
   if (canUseCloud()) {
     const db = getAdminFirestore()!;
     try {
-      // Sparse initialization: skip writing empty shards until data is actually added
-      const writes: Array<Promise<'r2-worker' | 'firestore-shards'>> = [
-        writeShard(db, params.institute.id, 'roster', packRoster(params.institute, bucket)),
-        writeShard(db, params.institute.id, 'accounts', packAccounts(users)),
+      // Sparse initialization: write populated shards strictly to Cloudflare R2
+      const writes: Array<Promise<'r2-worker'>> = [
+        writeShard(params.institute.id, 'roster', packRoster(params.institute, bucket)),
+        writeShard(params.institute.id, 'accounts', packAccounts(users)),
       ];
       if (hasNotices) {
-        writes.push(writeShard(db, params.institute.id, 'notices', packNotices(bucket)));
+        writes.push(writeShard(params.institute.id, 'notices', packNotices(bucket)));
       }
-      const storageModes = await Promise.all(writes);
-
-      const storageBackend = storageModes.every((m) => m === 'r2-worker')
-        ? 'r2-worker'
-        : 'firestore-shards';
+      await Promise.all(writes);
 
       const meta: InstituteMetaDoc = {
         institute: compactMetaInstitute,
         counts: { students: 0, teachers: 0, classes: bucket.classes.length },
         versions,
         processedMutationIds: [],
-        storageBackend,
+        storageBackend: 'r2-worker',
         updatedAt: new Date().toISOString(),
       };
 
@@ -1362,8 +1303,11 @@ export async function createInstituteSnapshot(params: {
       mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
       return;
     } catch (err) {
+      if (!isFirestoreAccessError(err)) {
+        throw err;
+      }
       console.error(
-        '[cloudStore] createInstituteSnapshot Firestore failed, trying R2/local fallback:',
+        '[cloudStore] createInstituteSnapshot Firestore metadata write failed, trying R2-only registry:',
         err instanceof Error ? err.message : err
       );
       markCloudError(err);
@@ -1409,14 +1353,15 @@ export async function createInstituteSnapshot(params: {
       mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
       return;
     } catch (err) {
-      console.warn(
-        '[cloudStore] R2 createInstituteSnapshot failed, falling back to local store:',
-        err instanceof Error ? err.message : err
+      throw new Error(
+        `Cloudflare R2 create failed: ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }
 
-  mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
+  throw new Error(
+    'Cloudflare R2 is not configured (set R2_URL and R2_SYNC_TOKEN). Firestore shard fallback is disabled.'
+  );
 }
 
 export async function saveInstituteSnapshot(params: {
@@ -1438,6 +1383,11 @@ export async function saveInstituteSnapshot(params: {
     academicYear: nextBucket.institute.academicYear,
     createdAt: nextBucket.institute.createdAt,
   }) as unknown as Institute;
+
+  if (process.env.DISABLE_R2 === 'true') {
+    mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
+    return undefined;
+  }
 
   if (canUseCloud()) {
     const db = getAdminFirestore()!;
@@ -1475,40 +1425,34 @@ export async function saveInstituteSnapshot(params: {
         return formatVersionsKey(nextVersions);
       }
 
-      const writeTasks: Promise<'r2-worker' | 'firestore-shards'>[] = [];
+      const writeTasks: Promise<'r2-worker'>[] = [];
       for (const shard of shardsToWrite) {
         nextVersions[shard] = Math.max(1, (nextVersions[shard] || 0) + 1);
         switch (shard) {
           case 'roster':
             writeTasks.push(
-              writeShard(db, instituteId, 'roster', packRoster(nextBucket.institute, nextBucket))
+              writeShard(instituteId, 'roster', packRoster(nextBucket.institute, nextBucket))
             );
             break;
           case 'attendance':
-            writeTasks.push(writeShard(db, instituteId, 'attendance', packAttendance(nextBucket)));
+            writeTasks.push(writeShard(instituteId, 'attendance', packAttendance(nextBucket)));
             break;
           case 'grades':
-            writeTasks.push(writeShard(db, instituteId, 'grades', packGrades(nextBucket)));
+            writeTasks.push(writeShard(instituteId, 'grades', packGrades(nextBucket)));
             break;
           case 'finance':
-            writeTasks.push(writeShard(db, instituteId, 'finance', packFinance(nextBucket)));
+            writeTasks.push(writeShard(instituteId, 'finance', packFinance(nextBucket)));
             break;
           case 'notices':
-            writeTasks.push(writeShard(db, instituteId, 'notices', packNotices(nextBucket)));
+            writeTasks.push(writeShard(instituteId, 'notices', packNotices(nextBucket)));
             break;
           case 'accounts':
-            writeTasks.push(writeShard(db, instituteId, 'accounts', packAccounts(nextUsers)));
+            writeTasks.push(writeShard(instituteId, 'accounts', packAccounts(nextUsers)));
             break;
         }
       }
 
-      const modes = await Promise.all(writeTasks);
-      const storageBackend =
-        modes.length > 0 && modes.every((m) => m === 'r2-worker')
-          ? 'r2-worker'
-          : getR2Config().isConfigured
-          ? 'r2-worker'
-          : 'firestore-shards';
+      await Promise.all(writeTasks);
 
       await metaRef.set({
         institute: compactMetaInstitute,
@@ -1519,7 +1463,7 @@ export async function saveInstituteSnapshot(params: {
         },
         versions: nextVersions,
         processedMutationIds: nextBucket.processedMutationIds.slice(-64),
-        storageBackend,
+        storageBackend: 'r2-worker',
         updatedAt: new Date().toISOString(),
       } satisfies InstituteMetaDoc);
 
@@ -1547,6 +1491,9 @@ export async function saveInstituteSnapshot(params: {
       mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
       return formatVersionsKey(nextVersions);
     } catch (err) {
+      if (!isFirestoreAccessError(err)) {
+        throw err;
+      }
       markCloudError(err);
     }
   }
@@ -1641,15 +1588,15 @@ export async function saveInstituteSnapshot(params: {
       mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
       return formatVersionsKey(nextVersions);
     } catch (err) {
-      console.warn(
-        '[cloudStore] R2 saveInstituteSnapshot failed, falling back to local store:',
-        err instanceof Error ? err.message : err
+      throw new Error(
+        `Cloudflare R2 save failed: ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }
 
-  mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
-  return undefined;
+  throw new Error(
+    'Cloudflare R2 is not configured (set R2_URL and R2_SYNC_TOKEN). Firestore shard fallback is disabled.'
+  );
 }
 
 /**
@@ -1666,9 +1613,8 @@ export async function findInstituteUserById(
   }
 
   if (canUseCloud()) {
-    const db = getAdminFirestore()!;
     try {
-      const accountsRaw = await readShard<AccountsShard>(db, instituteId, 'accounts');
+      const accountsRaw = await readShard<AccountsShard>(instituteId, 'accounts');
       markCloudOk();
       if (accountsRaw) {
         const users = unpackAccounts(instituteId, accountsRaw);

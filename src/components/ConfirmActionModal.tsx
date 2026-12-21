@@ -56,7 +56,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
       aria-modal="true"
       aria-labelledby="confirm-action-title"
       aria-describedby="confirm-action-desc"
-      className={`fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto no-print ${backdropClass}`}
+      className={`fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto no-print ${backdropClass}`}
       onClick={() => {
         if (!loading) onCancel();
       }}

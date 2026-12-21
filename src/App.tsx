@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   CheckSquare,
   CreditCard,
+  GraduationCap,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -34,6 +35,11 @@ import { GradesAndHomeworkModule } from './components/GradesAndHomeworkModule';
 import { InstituteSettingsModule } from './components/InstituteSettingsModule';
 import { PayrollModule } from './components/PayrollModule';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import {
+  QuickAddEntityModal,
+  type QuickAddCreatedResult,
+  type QuickAddEntityMode,
+} from './components/QuickAddEntityModal';
 import { StudentCardsModule } from './components/StudentCardsModule';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth } from './firebase';
@@ -65,6 +71,9 @@ import type {
 type NavTab =
   | 'overview'
   | 'manage'
+  | 'classes'
+  | 'students'
+  | 'teachers'
   | 'attendance'
   | 'grades'
   | 'analytics'
@@ -77,6 +86,9 @@ type NavTab =
 const VALID_TABS: NavTab[] = [
   'overview',
   'manage',
+  'classes',
+  'students',
+  'teachers',
   'attendance',
   'grades',
   'analytics',
@@ -123,8 +135,15 @@ export default function App() {
       type: PendingSyncMutation['type'];
       payloadData: unknown;
       notice?: string;
+      onConfirmed?: () => void;
     }) | null
   >(null);
+  const [quickAddState, setQuickAddState] = useState<{
+    mode: QuickAddEntityMode;
+    presetGradeLevel?: string;
+    presetClassId?: string;
+    onCreated: (res: QuickAddCreatedResult) => void;
+  } | null>(null);
 
   const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
@@ -866,16 +885,36 @@ export default function App() {
   );
 
   const enqueueMutation = useCallback(
-    (type: PendingSyncMutation['type'], payloadData: unknown, notice?: string) => {
+    (
+      type: PendingSyncMutation['type'],
+      payloadData: unknown,
+      notice?: string,
+      onConfirmed?: () => void
+    ) => {
       const meta = describeMutation(type, payloadData);
       setPendingConfirm({
         ...meta,
         type,
         payloadData,
         notice,
+        onConfirmed,
       });
     },
     [describeMutation]
+  );
+
+  const openQuickAdd = useCallback(
+    (
+      mode: QuickAddEntityMode,
+      options: {
+        presetGradeLevel?: string;
+        presetClassId?: string;
+        onCreated: (res: QuickAddCreatedResult) => void;
+      }
+    ) => {
+      setQuickAddState({ mode, ...options });
+    },
+    []
   );
 
   if (!token || !user) {
@@ -984,11 +1023,11 @@ export default function App() {
           : 0,
     },
     {
-      id: 'grades',
-      label: 'Grades & HW',
-      mobileLabel: 'Grades',
+      id: 'students',
+      label: 'Students',
+      mobileLabel: 'Students',
       group: 'Daily Workspace',
-      icon: BookOpen,
+      icon: GraduationCap,
       roles: ['admin', 'teacher', 'parent', 'student'],
     },
     {
@@ -997,6 +1036,14 @@ export default function App() {
       mobileLabel: 'Schedule',
       group: 'Daily Workspace',
       icon: CalendarDays,
+      roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'grades',
+      label: 'Grades & HW',
+      mobileLabel: 'Grades',
+      group: 'Daily Workspace',
+      icon: BookOpen,
       roles: ['admin', 'teacher', 'parent', 'student'],
     },
     {
@@ -1021,6 +1068,20 @@ export default function App() {
       group: 'Records & Academics',
       icon: CreditCard,
       roles: ['admin', 'teacher', 'parent', 'student'],
+    },
+    {
+      id: 'classes',
+      label: 'Classes',
+      group: 'Administration',
+      icon: BookOpen,
+      roles: ['admin'],
+    },
+    {
+      id: 'teachers',
+      label: 'Teachers',
+      group: 'Administration',
+      icon: Users,
+      roles: ['admin'],
     },
     {
       id: 'payroll',
@@ -1343,28 +1404,71 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'manage' && effectiveRole === 'admin' && (
-              <CampusManagementModule
-                bundle={bundle}
-                currentUser={user}
-                token={token}
-                onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls, 'Class saved.')}
-                onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id }, 'Class removed.')}
-                onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student saved.')}
-                onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id }, 'Student removed.')}
-                onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.')}
-                onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.')}
-                onUpdateInstitute={(patch) =>
-                  enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.')
-                }
-                onBundleUpdated={(nextBundle) => {
-                  bundleRef.current = nextBundle;
-                  setBundle(nextBundle);
-                  saveCachedBundle(user.instituteId, user.id, nextBundle);
-                }}
-                onOpenChangePassword={() => setShowChangePasswordModal(true)}
-              />
-            )}
+            {(activeTab === 'manage' || activeTab === 'classes' || activeTab === 'teachers') &&
+              effectiveRole === 'admin' && (
+                <CampusManagementModule
+                  bundle={bundle}
+                  currentUser={user}
+                  token={token}
+                  lockedTab={
+                    activeTab === 'classes'
+                      ? 'classes'
+                      : activeTab === 'teachers'
+                      ? 'teachers'
+                      : undefined
+                  }
+                  onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls, 'Class saved.')}
+                  onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id }, 'Class removed.')}
+                  onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student saved.')}
+                  onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id }, 'Student removed.')}
+                  onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.')}
+                  onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.')}
+                  onUpdateInstitute={(patch) =>
+                    enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.')
+                  }
+                  onBundleUpdated={(nextBundle) => {
+                    bundleRef.current = nextBundle;
+                    setBundle(nextBundle);
+                    saveCachedBundle(user.instituteId, user.id, nextBundle);
+                  }}
+                  onOpenChangePassword={() => setShowChangePasswordModal(true)}
+                  onQuickAdd={openQuickAdd}
+                />
+              )}
+
+            {activeTab === 'students' &&
+              (effectiveRole === 'admin' ? (
+                <CampusManagementModule
+                  bundle={bundle}
+                  currentUser={user}
+                  token={token}
+                  lockedTab="students"
+                  onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls, 'Class saved.')}
+                  onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id }, 'Class removed.')}
+                  onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student saved.')}
+                  onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id }, 'Student removed.')}
+                  onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.')}
+                  onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.')}
+                  onUpdateInstitute={(patch) =>
+                    enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.')
+                  }
+                  onBundleUpdated={(nextBundle) => {
+                    bundleRef.current = nextBundle;
+                    setBundle(nextBundle);
+                    saveCachedBundle(user.instituteId, user.id, nextBundle);
+                  }}
+                  onOpenChangePassword={() => setShowChangePasswordModal(true)}
+                  onQuickAdd={openQuickAdd}
+                />
+              ) : (
+                <StudentCardsModule
+                  bundle={bundle}
+                  effectiveRole={effectiveRole}
+                  token={token}
+                  focusedStudentId={focusedStudentId}
+                  onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student card updated.')}
+                />
+              ))}
 
             {activeTab === 'attendance' && (
               <AttendanceModule
@@ -1372,9 +1476,9 @@ export default function App() {
                 user={user}
                 effectiveRole={effectiveRole}
                 token={token}
-                onMarkAttendance={(rec) => enqueueMutation('UPSERT_ATTENDANCE', rec)}
+                onMarkAttendance={(rec) => commitMutation('UPSERT_ATTENDANCE', rec)}
                 onBatchMarkAttendance={(records) =>
-                  enqueueMutation(
+                  commitMutation(
                     'UPSERT_BATCH_ATTENDANCE',
                     { entries: records },
                     `Marked ${records.length} student(s) present.`
@@ -1390,6 +1494,7 @@ export default function App() {
                     `Leave request ${status}.`
                   )
                 }
+                onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
 
@@ -1416,6 +1521,7 @@ export default function App() {
                     'Homework status updated.'
                   )
                 }
+                onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
 
@@ -1434,6 +1540,7 @@ export default function App() {
                 token={token}
                 focusedStudentId={focusedStudentId}
                 onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student card updated.')}
+                onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
 
@@ -1449,6 +1556,7 @@ export default function App() {
                     'Payment recorded.'
                   )
                 }
+                onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
 
@@ -1495,6 +1603,7 @@ export default function App() {
                 onDeleteTimetableSlot={(id) =>
                   enqueueMutation('DELETE_TIMETABLE_SLOT', { id }, 'Timetable slot deleted.')
                 }
+                onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
 
@@ -1579,6 +1688,18 @@ export default function App() {
         onCancelOrLogout={() => setShowChangePasswordModal(false)}
       />
 
+      {/* Inline Quick-Add Entity Portal Modal (Class / Section / Teacher / Student) */}
+      <QuickAddEntityModal
+        open={Boolean(quickAddState)}
+        mode={quickAddState?.mode || 'teacher'}
+        bundle={bundle}
+        presetGradeLevel={quickAddState?.presetGradeLevel}
+        presetClassId={quickAddState?.presetClassId}
+        onClose={() => setQuickAddState(null)}
+        onEnqueueMutation={enqueueMutation}
+        onCreated={(result) => quickAddState?.onCreated(result)}
+      />
+
       {/* Global Save / Delete Confirmation Modal */}
       <ConfirmActionModal
         open={Boolean(pendingConfirm)}
@@ -1592,6 +1713,7 @@ export default function App() {
           const action = pendingConfirm;
           setPendingConfirm(null);
           commitMutation(action.type, action.payloadData, action.notice);
+          action.onConfirmed?.();
         }}
       />
 

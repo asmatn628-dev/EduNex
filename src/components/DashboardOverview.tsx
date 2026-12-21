@@ -274,7 +274,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <button
             type="button"
-            onClick={() => onNavigate(effectiveRole === 'admin' ? 'manage' : 'grades')}
+            onClick={() => onNavigate('students')}
             className="group text-left bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive"
           >
             <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">

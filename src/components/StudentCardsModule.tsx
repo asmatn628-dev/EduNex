@@ -2,8 +2,15 @@ import React, { useMemo, useState } from 'react';
 import { CreditCard, Edit3, FileDown, Plus, Search, Upload, X } from 'lucide-react';
 import type { InstituteBundle, StudentRecord, UserRole } from '../types/school';
 import { exportStudentIdCardPdf } from '../services/pdfGenerator';
+import {
+  DEFAULT_BLOOD_GROUP,
+  getBloodGroupOptions,
+  normalizeBloodGroup,
+} from '../utils/bloodGroups';
+import { getOrderedClassLabels } from '../utils/classLevels';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
+import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface StudentCardsModuleProps {
   bundle: InstituteBundle;
@@ -11,6 +18,14 @@ interface StudentCardsModuleProps {
   token: string | null;
   focusedStudentId?: string;
   onSaveStudent: (student: Partial<StudentRecord>) => void;
+  onQuickAdd?: (
+    mode: QuickAddEntityMode,
+    options: {
+      presetGradeLevel?: string;
+      presetClassId?: string;
+      onCreated: (res: QuickAddCreatedResult) => void;
+    }
+  ) => void;
 }
 
 export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
@@ -19,6 +34,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   token,
   focusedStudentId,
   onSaveStudent,
+  onQuickAdd,
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const [selectedId, setSelectedId] = useState<string>(
@@ -41,23 +57,19 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
-  const [bloodGroup, setBloodGroup] = useState('O+');
+  const [bloodGroup, setBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
 
   const classGradeOptions = React.useMemo(
-    () =>
-      Array.from(
-        new Set(bundle.classes.map((c) => (c.gradeLevel || '').trim()).filter(Boolean))
-      ).sort(),
-    [bundle.classes]
+    () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
+    [bundle.institute.classCatalog, bundle.classes]
   );
 
   const sectionOptionsForGrade = React.useMemo(() => {
     const g = gradeLevelFilter.trim().toLowerCase();
     if (!g) return bundle.classes;
-    const filtered = bundle.classes.filter(
+    return bundle.classes.filter(
       (c) => (c.gradeLevel || '').trim().toLowerCase() === g
     );
-    return filtered.length > 0 ? filtered : bundle.classes;
   }, [bundle.classes, gradeLevelFilter]);
 
   const activeStudent =
@@ -119,7 +131,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
-    setBloodGroup('O+');
+    setBloodGroup(DEFAULT_BLOOD_GROUP);
     setShowAddForm(true);
   };
 
@@ -134,7 +146,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianName(stu.guardianName || '');
     setGuardianPhone(stu.guardianPhone || '');
     setGuardianEmail(stu.guardianEmail || '');
-    setBloodGroup(stu.bloodGroup || 'O+');
+    setBloodGroup(normalizeBloodGroup(stu.bloodGroup));
     setShowAddForm(true);
   };
 
@@ -152,7 +164,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       guardianName: guardianName.trim() || 'Parent / Guardian',
       guardianPhone: guardianPhone.trim(),
       guardianEmail: guardianEmail.trim(),
-      bloodGroup,
+      bloodGroup: normalizeBloodGroup(bloodGroup),
       status: 'active',
     });
     setFullName('');
@@ -236,33 +248,63 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                 value={gradeLevelFilter}
                 onChange={(e) => {
                   const nextGrade = e.target.value;
+                  if (nextGrade === '__add_class__' && onQuickAdd) {
+                    onQuickAdd('class', {
+                      onCreated: (res) => {
+                        setGradeLevelFilter(res.gradeLevel || res.label);
+                        setClassId('');
+                      },
+                    });
+                    return;
+                  }
                   setGradeLevelFilter(nextGrade);
-                  const firstSec = bundle.classes.find(
+                  const matches = bundle.classes.filter(
                     (c) => (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
                   );
-                  if (firstSec) setClassId(firstSec.id);
+                  setClassId(matches.length === 1 ? matches[0].id : matches[0]?.id || '');
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
+                <option value="">Select Class</option>
                 {classGradeOptions.map((g) => (
                   <option key={g} value={g}>
                     {g}
                   </option>
                 ))}
+                {isAdmin && onQuickAdd && <option value="__add_class__">+ Add Class...</option>}
               </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
               <select
                 value={classId}
-                onChange={(e) => setClassId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__add_section__' && onQuickAdd) {
+                    onQuickAdd('section', {
+                      presetGradeLevel: gradeLevelFilter || undefined,
+                      onCreated: (res) => {
+                        if (res.gradeLevel) setGradeLevelFilter(res.gradeLevel);
+                        setClassId(res.id);
+                      },
+                    });
+                    return;
+                  }
+                  setClassId(val);
+                }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
+                <option value="">Select Section</option>
                 {sectionOptionsForGrade.map((c) => (
                   <option key={c.id} value={c.id}>
                     Sec {c.section} ({c.name})
                   </option>
                 ))}
+                {isAdmin && onQuickAdd && (
+                  <option value="__add_section__">
+                    {gradeLevelFilter ? `+ Add Section to ${gradeLevelFilter}...` : '+ Add Section...'}
+                  </option>
+                )}
               </select>
             </div>
             <div>
@@ -277,7 +319,9 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Student Login Phone</label>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Student Phone Number (Use for login)
+              </label>
               <input
                 type="text"
                 required
@@ -301,7 +345,9 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Guardian Login / WhatsApp Phone</label>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Parent Phone Number (Use for login)
+              </label>
               <input
                 type="text"
                 required
@@ -323,12 +369,17 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
-              <input
-                type="text"
+              <select
                 value={bloodGroup}
                 onChange={(e) => setBloodGroup(e.target.value)}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
+              >
+                {getBloodGroupOptions(bloodGroup).map((bg) => (
+                  <option key={bg} value={bg}>
+                    {bg}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">

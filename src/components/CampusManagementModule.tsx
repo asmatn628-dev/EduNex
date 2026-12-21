@@ -35,70 +35,60 @@ import {
   buildStudentTempPassword,
   buildTeacherTempPassword,
 } from '../utils/credentials';
+import {
+  getBloodGroupOptions,
+  normalizeBloodGroup,
+  DEFAULT_BLOOD_GROUP,
+} from '../utils/bloodGroups';
+import {
+  EARLY_YEARS_CLASS_OPTIONS,
+  NUMBERED_CLASS_OPTIONS,
+  mergeClassLabels,
+  sortClassLabels,
+} from '../utils/classLevels';
 import { formatCurrency } from '../utils/grading';
 import {
   COMMON_SUBJECT_SUGGESTIONS,
   DEFAULT_SECTION_SUBJECTS,
+  getAllSectionSubjects,
   getEffectiveSectionSubjects,
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
+import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
-const EARLY_YEARS_CLASS_OPTIONS = ['PG', 'Nursery', 'Prep'] as const;
-const NUMBERED_CLASS_OPTIONS = Array.from({ length: 12 }, (_, idx) => `Class ${idx + 1}`);
-
-function getClassSortRank(label: string): [number, number, string] {
-  const norm = label.trim().toLowerCase();
-  if (norm === 'pg' || norm === 'playgroup') return [0, 0, norm];
-  if (norm === 'nursery') return [0, 1, norm];
-  if (norm === 'prep' || norm === 'kg' || norm === 'kindergarten') return [0, 2, norm];
-  const numMatch = norm.match(/^(?:class|grade)?\s*(\d+)$/);
-  if (numMatch) return [1, Number(numMatch[1]), norm];
-  return [2, 0, norm];
-}
-
-function sortClassLabels(a: string, b: string): number {
-  const [ga, na, sa] = getClassSortRank(a);
-  const [gb, nb, sb] = getClassSortRank(b);
-  if (ga !== gb) return ga - gb;
-  if (na !== nb) return na - nb;
-  return sa.localeCompare(sb);
-}
-
-function mergeClassLabels(labels: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of labels) {
-    const clean = raw.trim().slice(0, 40);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-  }
-  return out;
-}
+export type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
 
 interface CampusManagementModuleProps {
   bundle: InstituteBundle;
   currentUser: SessionUser;
   token: string | null;
+  lockedTab?: MgmtTab;
   onSaveClass: (cls: Partial<ClassSection>) => void;
   onDeleteClass: (id: string) => void;
   onSaveStudent: (stu: Partial<StudentRecord>) => void;
   onDeleteStudent: (id: string) => void;
-  onSaveTeacher: (tch: Partial<TeacherProfile>) => void;
+  onSaveTeacher: (
+    tch: Partial<TeacherProfile> & { classTeacherSectionIds?: string[] }
+  ) => void;
   onDeleteTeacher: (id: string) => void;
   onUpdateInstitute?: (patch: Partial<Institute>) => void;
   onBundleUpdated: (nextBundle: InstituteBundle) => void;
   onOpenChangePassword?: () => void;
+  onQuickAdd?: (
+    mode: QuickAddEntityMode,
+    options: {
+      presetGradeLevel?: string;
+      presetClassId?: string;
+      onCreated: (res: QuickAddCreatedResult) => void;
+    }
+  ) => void;
 }
-
-type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
 
 export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   bundle,
   currentUser,
   token,
+  lockedTab,
   onSaveClass,
   onDeleteClass,
   onSaveStudent,
@@ -108,8 +98,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   onUpdateInstitute,
   onBundleUpdated,
   onOpenChangePassword,
+  onQuickAdd,
 }) => {
-  const [tab, setTab] = useState<MgmtTab>('classes');
+  const [internalTab, setInternalTab] = useState<MgmtTab>('classes');
+  const tab: MgmtTab = lockedTab ?? internalTab;
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -118,7 +110,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [selectedClassGroup, setSelectedClassGroup] = useState<string | null>(null);
   const [managingSectionId, setManagingSectionId] = useState<string | null>(null);
 
-  useSystemBack(tab !== 'classes', () => setTab('classes'), 20);
+  useSystemBack(!lockedTab && internalTab !== 'classes', () => setInternalTab('classes'), 20);
   useSystemBack(
     tab === 'classes' && Boolean(selectedClassGroup) && !managingSectionId,
     () => setSelectedClassGroup(null),
@@ -171,7 +163,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuGuardianName, setStuGuardianName] = useState('');
   const [stuGuardianPhone, setStuGuardianPhone] = useState('');
   const [stuGuardianEmail, setStuGuardianEmail] = useState('');
-  const [stuBloodGroup, setStuBloodGroup] = useState('O+');
+  const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
   const [stuDob, setStuDob] = useState('2010-01-15');
   const [stuAddress, setStuAddress] = useState('');
 
@@ -184,7 +176,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [tchPhone, setTchPhone] = useState('');
   const [tchEmail, setTchEmail] = useState('');
   const [tchDepartment, setTchDepartment] = useState('');
-  const [tchSubjectsText, setTchSubjectsText] = useState('');
+  const [tchSubjects, setTchSubjects] = useState<string[]>([]);
+  const [tchSubjectInput, setTchSubjectInput] = useState('');
+  const [tchClassTeacherSectionIds, setTchClassTeacherSectionIds] = useState<string[]>([]);
   const [tchBaseSalary, setTchBaseSalary] = useState('4500');
   const [tchAllowances, setTchAllowances] = useState('0');
   const [tchDeductions, setTchDeductions] = useState('0');
@@ -553,7 +547,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuGuardianName('');
     setStuGuardianPhone('');
     setStuGuardianEmail('');
-    setStuBloodGroup('O+');
+    setStuBloodGroup(DEFAULT_BLOOD_GROUP);
     setStuDob('2010-01-15');
     setStuAddress('');
     setShowStudentForm(true);
@@ -572,7 +566,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuGuardianName(stu.guardianName);
     setStuGuardianPhone(stu.guardianPhone);
     setStuGuardianEmail(stu.guardianEmail);
-    setStuBloodGroup(stu.bloodGroup);
+    setStuBloodGroup(normalizeBloodGroup(stu.bloodGroup));
     setStuDob(stu.dob);
     setStuAddress(stu.address);
     setShowStudentForm(true);
@@ -613,17 +607,13 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       guardianName: stuGuardianName.trim() || 'Parent',
       guardianPhone: stuGuardianPhone.trim(),
       guardianEmail: stuGuardianEmail.trim(),
-      bloodGroup: stuBloodGroup.trim() || 'O+',
+      bloodGroup: normalizeBloodGroup(stuBloodGroup),
       dob: stuDob,
       address: stuAddress.trim(),
       status: 'active',
     });
     setShowStudentForm(false);
-    setStatusNotice(
-      `Saved student "${stuFullName.trim()}". Student temp password: ${previewStuTempPw}${
-        previewParentTempPw ? ` · Parent temp password: ${previewParentTempPw}` : ''
-      }`
-    );
+    setStatusNotice(`Saved student "${stuFullName.trim()}".`);
   };
 
   // --- Teacher Handlers ---
@@ -634,7 +624,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setTchPhone('');
     setTchEmail('');
     setTchDepartment('');
-    setTchSubjectsText('');
+    setTchSubjects([]);
+    setTchSubjectInput('');
+    setTchClassTeacherSectionIds([]);
     setTchBaseSalary('4500');
     setTchAllowances('0');
     setTchDeductions('0');
@@ -648,12 +640,28 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setTchPhone(tch.phone);
     setTchEmail(tch.email);
     setTchDepartment(tch.department);
-    setTchSubjectsText(tch.subjects.join(', '));
+    setTchSubjects(normalizeSubjectList(tch.subjects));
+    setTchSubjectInput('');
+    setTchClassTeacherSectionIds(
+      bundle.classes.filter((c) => c.classTeacherId === tch.id).map((c) => c.id)
+    );
     setTchBaseSalary(String(tch.baseSalary));
     setTchAllowances(String(tch.allowances));
     setTchDeductions(String(tch.deductions));
     setShowTeacherForm(true);
   };
+
+  const availableTeacherSubjects = useMemo(
+    () => getAllSectionSubjects(bundle.classes, tchSubjects),
+    [bundle.classes, tchSubjects]
+  );
+
+  const editingTeacherCredStatus = editingTeacherId
+    ? bundle.credentialStatuses?.[`teacher:${editingTeacherId}`]
+    : undefined;
+  const hideEditingTeacherTempPw = Boolean(
+    editingTeacherCredStatus && !editingTeacherCredStatus.mustChangePassword
+  );
 
   const previewTeacherNetPay = Math.max(
     0,
@@ -666,25 +674,31 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const handleTeacherSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!tchFullName.trim() || !tchPhone.trim()) return;
+    const teacherId =
+      editingTeacherId || `tch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const normalizedSubjects = normalizeSubjectList([
+      ...tchSubjects,
+      ...tchSubjectInput.split(','),
+    ]);
     onSaveTeacher({
-      id: editingTeacherId || undefined,
+      id: teacherId,
       fullName: tchFullName.trim(),
       employeeNo: tchEmployeeNo.trim() || undefined,
       phone: tchPhone.trim(),
       email: tchEmail.trim(),
       department: tchDepartment.trim() || 'Academic Faculty',
-      subjects: tchSubjectsText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
+      subjects: normalizedSubjects,
       baseSalary: Number(tchBaseSalary || 0),
       allowances: Number(tchAllowances || 0),
       deductions: Number(tchDeductions || 0),
       status: 'active',
+      classTeacherSectionIds: tchClassTeacherSectionIds,
     });
     setShowTeacherForm(false);
     setStatusNotice(
-      `Saved teacher "${tchFullName.trim()}". Phone: ${tchPhone.trim()} · Temp password: ${previewTeacherTempPw}`
+      hideEditingTeacherTempPw
+        ? `Saved teacher "${tchFullName.trim()}". Phone: ${tchPhone.trim()}.`
+        : `Saved teacher "${tchFullName.trim()}". Phone: ${tchPhone.trim()} · Temp password: ${previewTeacherTempPw}`
     );
   };
 
@@ -857,39 +871,49 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             {bundle.institute.instituteType || 'School'} Directory &amp; Accounts
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Manage Campus
+            {lockedTab === 'classes'
+              ? 'Classes & Sections'
+              : lockedTab === 'students'
+              ? 'Students & Parents'
+              : lockedTab === 'teachers'
+              ? 'Teachers & Faculty'
+              : lockedTab === 'admins'
+              ? 'Administrators'
+              : 'Manage Campus'}
           </h1>
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
-          {(
-            [
-              { id: 'classes', label: `Classes (${classGroups.length})`, icon: BookOpen },
-              { id: 'students', label: `Students (${bundle.students.length})`, icon: GraduationCap },
-              { id: 'teachers', label: `Teachers (${bundle.teachers.length})`, icon: Users },
-              { id: 'admins', label: `Admins (${bundle.admins?.length ?? 1})`, icon: ShieldCheck },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setTab(item.id);
-                  setStatusNotice(null);
-                  setErrorNotice(null);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-                  tab === item.id ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {!lockedTab && (
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
+            {(
+              [
+                { id: 'classes', label: `Classes (${classGroups.length})`, icon: BookOpen },
+                { id: 'students', label: `Students (${bundle.students.length})`, icon: GraduationCap },
+                { id: 'teachers', label: `Teachers (${bundle.teachers.length})`, icon: Users },
+                { id: 'admins', label: `Admins (${bundle.admins?.length ?? 1})`, icon: ShieldCheck },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setInternalTab(item.id);
+                    setStatusNotice(null);
+                    setErrorNotice(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                    tab === item.id ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {statusNotice && (
@@ -1313,29 +1337,29 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                     {stu.phone || stu.guardianPhone || 'No phone'}
                                   </div>
                                   <div className="flex items-center gap-1.5">
-                                    <span
-                                      className={`font-mono ${
-                                        stuStatus && !stuStatus.mustChangePassword
-                                          ? 'text-emerald-700 font-medium'
-                                          : 'text-amber-800'
-                                      }`}
-                                    >
-                                      {stuStatus && !stuStatus.mustChangePassword
-                                        ? 'Custom password set'
-                                        : `Temp: ${stuTemp}`}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => copyText(`rs-${stu.id}`, stuTemp)}
-                                      className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                      title="Copy temp password"
-                                    >
-                                      {copiedKey === `rs-${stu.id}` ? (
-                                        <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                      ) : (
-                                        <Copy className="w-3.5 h-3.5" />
-                                      )}
-                                    </button>
+                                    {stuStatus && !stuStatus.mustChangePassword ? (
+                                      <span className="font-mono text-emerald-700 font-medium">
+                                        Password set
+                                      </span>
+                                    ) : (
+                                      <>
+                                        <span className="font-mono text-amber-800">
+                                          Temp: {stuTemp}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => copyText(`rs-${stu.id}`, stuTemp)}
+                                          className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                          title="Copy temp password"
+                                        >
+                                          {copiedKey === `rs-${stu.id}` ? (
+                                            <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                          ) : (
+                                            <Copy className="w-3.5 h-3.5" />
+                                          )}
+                                        </button>
+                                      </>
+                                    )}
                                   </div>
                                 </td>
                                 <td className="py-3.5 px-4 text-xs">
@@ -1561,6 +1585,47 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 <div className="w-full rounded-xl border border-[#E5DFD3] bg-[#F3EFE6]/60 px-3 py-2 text-sm font-semibold text-[#1E293B]">
                   {clsGradeLevel}
                 </div>
+              ) : studentClassGrades.length > 0 || onQuickAdd ? (
+                <select
+                  required
+                  value={clsGradeLevel}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__add_class__' && onQuickAdd) {
+                      onQuickAdd('class', {
+                        onCreated: (res) => {
+                          const nextGrade = res.gradeLevel || res.label;
+                          setClsGradeLevel(nextGrade);
+                          if (!clsNameManual) {
+                            const g = nextGrade.trim();
+                            const s = clsSection.trim();
+                            setClsName(g && s ? `${g} - ${s}` : '');
+                          }
+                        },
+                      });
+                      return;
+                    }
+                    setClsGradeLevel(val);
+                    if (!clsNameManual) {
+                      const g = val.trim();
+                      const s = clsSection.trim();
+                      setClsName(g && s ? `${g} - ${s}` : '');
+                    }
+                  }}
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                >
+                  <option value="">Select Class...</option>
+                  {studentClassGrades.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                  {clsGradeLevel &&
+                    !studentClassGrades.some(
+                      (g) => g.toLowerCase() === clsGradeLevel.trim().toLowerCase()
+                    ) && <option value={clsGradeLevel}>{clsGradeLevel}</option>}
+                  {onQuickAdd && <option value="__add_class__">+ Add Class...</option>}
+                </select>
               ) : (
                 <input
                   type="text"
@@ -1641,7 +1706,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </label>
             <select
               value={clsTeacherId}
-              onChange={(e) => setClsTeacherId(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__add_teacher__' && onQuickAdd) {
+                  onQuickAdd('teacher', {
+                    onCreated: (res) => setClsTeacherId(res.id),
+                  });
+                  return;
+                }
+                setClsTeacherId(val);
+              }}
               className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
             >
               <option value="">Unassigned</option>
@@ -1650,6 +1724,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   {t.fullName} ({t.department})
                 </option>
               ))}
+              {onQuickAdd && <option value="__add_teacher__">+ Add Teacher...</option>}
             </select>
           </div>
 
@@ -1717,7 +1792,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               <label className="block text-xs font-medium text-[#526071] mb-1">Class Teacher</label>
               <select
                 value={secSetTeacherId}
-                onChange={(e) => setSecSetTeacherId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__add_teacher__' && onQuickAdd) {
+                    onQuickAdd('teacher', {
+                      onCreated: (res) => setSecSetTeacherId(res.id),
+                    });
+                    return;
+                  }
+                  setSecSetTeacherId(val);
+                }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
                 <option value="">Unassigned</option>
@@ -1726,6 +1810,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     {t.fullName}
                   </option>
                 ))}
+                {onQuickAdd && <option value="__add_teacher__">+ Add Teacher...</option>}
               </select>
             </div>
           </div>
@@ -1888,29 +1973,29 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               {stu.phone || stu.guardianPhone || 'No phone'}
                             </div>
                             <div className="flex items-center gap-1.5">
-                              <span
-                                className={`font-mono ${
-                                  stuStatus && !stuStatus.mustChangePassword
-                                    ? 'text-emerald-700 font-medium'
-                                    : 'text-amber-800'
-                                }`}
-                              >
-                                {stuStatus && !stuStatus.mustChangePassword
-                                  ? 'Custom password set'
-                                  : `Temp: ${stuTemp}`}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => copyText(`s-${stu.id}`, stuTemp)}
-                                className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                title="Copy temp password"
-                              >
-                                {copiedKey === `s-${stu.id}` ? (
-                                  <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
+                              {stuStatus && !stuStatus.mustChangePassword ? (
+                                <span className="font-mono text-emerald-700 font-medium">
+                                  Password set
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="font-mono text-amber-800">
+                                    Temp: {stuTemp}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(`s-${stu.id}`, stuTemp)}
+                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                    title="Copy temp password"
+                                  >
+                                    {copiedKey === `s-${stu.id}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1929,29 +2014,29 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               {stu.guardianPhone || 'No phone'}
                             </div>
                             <div className="flex items-center gap-1.5">
-                              <span
-                                className={`font-mono ${
-                                  parStatus && !parStatus.mustChangePassword
-                                    ? 'text-emerald-700 font-medium'
-                                    : 'text-amber-800'
-                                }`}
-                              >
-                                {parStatus && !parStatus.mustChangePassword
-                                  ? 'Custom password set'
-                                  : `Temp: ${parTemp}`}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => copyText(`p-${stu.id}`, parTemp)}
-                                className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                title="Copy parent temp password"
-                              >
-                                {copiedKey === `p-${stu.id}` ? (
-                                  <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
+                              {parStatus && !parStatus.mustChangePassword ? (
+                                <span className="font-mono text-emerald-700 font-medium">
+                                  Password set
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="font-mono text-amber-800">
+                                    Temp: {parTemp}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(`p-${stu.id}`, parTemp)}
+                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                    title="Copy parent temp password"
+                                  >
+                                    {copiedKey === `p-${stu.id}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2044,7 +2129,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             onClose={() => setShowTeacherForm(false)}
             title={editingTeacherId ? 'Edit Teacher Profile' : 'Add Teacher & Provision Login'}
             subtitle={
-              previewTeacherTempPw
+              hideEditingTeacherTempPw
+                ? `Net Payroll: ${formatCurrency(previewTeacherNetPay)} · Password already set by teacher.`
+                : previewTeacherTempPw
                 ? `Net Payroll: ${formatCurrency(previewTeacherNetPay)} · Temp Password: ${previewTeacherTempPw}`
                 : 'Teacher account credentials generate automatically from payroll and name.'
             }
@@ -2065,7 +2152,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Login Phone Number
+                    Teacher Phone Number (Use for login)
                   </label>
                   <input
                     type="text"
@@ -2102,22 +2189,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Department</label>
                   <input
                     type="text"
                     value={tchDepartment}
                     onChange={(e) => setTchDepartment(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Subjects</label>
-                  <input
-                    type="text"
-                    value={tchSubjectsText}
-                    onChange={(e) => setTchSubjectsText(e.target.value)}
+                    placeholder="Academic Faculty"
                     className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
@@ -2160,6 +2239,156 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
               </div>
 
+              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-[#1E293B]">
+                      Subjects from Classes ({tchSubjects.length} selected)
+                    </span>
+                    <p className="text-[11px] text-[#526071]">
+                      Select subjects offered across campus classes or add an additional subject.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {availableTeacherSubjects.map((sub) => {
+                    const selected = tchSubjects.some(
+                      (s) => s.toLowerCase() === sub.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() =>
+                          setTchSubjects((prev) =>
+                            selected
+                              ? prev.filter((s) => s.toLowerCase() !== sub.toLowerCase())
+                              : normalizeSubjectList([...prev, sub])
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          selected
+                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                            : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
+                        }`}
+                      >
+                        {selected && <Check className="w-3 h-3" />}
+                        <span>{sub}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={tchSubjectInput}
+                    onChange={(e) => setTchSubjectInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const parts = tchSubjectInput
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        if (parts.length > 0) {
+                          setTchSubjects((prev) => normalizeSubjectList([...prev, ...parts]));
+                          setTchSubjectInput('');
+                        }
+                      }
+                    }}
+                    placeholder="Add extra subject..."
+                    className="flex-1 rounded-xl border border-[#E5DFD3] bg-white px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={!tchSubjectInput.trim()}
+                    onClick={() => {
+                      const parts = tchSubjectInput
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      if (parts.length > 0) {
+                        setTchSubjects((prev) => normalizeSubjectList([...prev, ...parts]));
+                        setTchSubjectInput('');
+                      }
+                    }}
+                    className="rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white px-3.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-[#1E293B]">
+                      Assign Class Teacher ({tchClassTeacherSectionIds.length} section
+                      {tchClassTeacherSectionIds.length === 1 ? '' : 's'})
+                    </span>
+                    <p className="text-[11px] text-[#526071]">
+                      Assign this teacher as Class Teacher for one or more sections.
+                    </p>
+                  </div>
+                  {onQuickAdd && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onQuickAdd('section', {
+                          onCreated: (res) =>
+                            setTchClassTeacherSectionIds((prev) =>
+                              prev.includes(res.id) ? prev : [...prev, res.id]
+                            ),
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white px-2.5 py-1 text-xs font-semibold text-[#1B4332]"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Section</span>
+                    </button>
+                  )}
+                </div>
+                {bundle.classes.length === 0 ? (
+                  <p className="text-xs text-[#526071]">
+                    No sections created yet. Add a section to assign as Class Teacher.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {bundle.classes.map((cls) => {
+                      const selected = tchClassTeacherSectionIds.includes(cls.id);
+                      const otherTeacher =
+                        !selected && cls.classTeacherId && cls.classTeacherId !== editingTeacherId
+                          ? bundle.teachers.find((t) => t.id === cls.classTeacherId)
+                          : undefined;
+                      return (
+                        <button
+                          key={cls.id}
+                          type="button"
+                          onClick={() =>
+                            setTchClassTeacherSectionIds((prev) =>
+                              selected ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            selected
+                              ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                              : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
+                          }`}
+                        >
+                          {selected && <Check className="w-3 h-3" />}
+                          <span>{cls.name}</span>
+                          {otherTeacher && (
+                            <span className="text-[10px] opacity-70">
+                              ({otherTeacher.fullName.split(' ')[0]})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
                 <button
                   type="button"
@@ -2186,7 +2415,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     <th className="py-3 px-4">Teacher</th>
                     <th className="py-3 px-4">Department & Subjects</th>
                     <th className="py-3 px-4 text-right">Net Payroll</th>
-                    <th className="py-3 px-4">Login Phone & Temp Password</th>
+                    <th className="py-3 px-4">Login Phone & Password</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -2225,12 +2454,20 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                       const netPay = Math.max(0, tch.baseSalary + tch.allowances - tch.deductions);
                       const tempPw = buildTeacherTempPassword(netPay, tch.fullName);
                       const status = bundle.credentialStatuses?.[`teacher:${tch.id}`];
+                      const assignedSections = bundle.classes.filter(
+                        (c) => c.classTeacherId === tch.id
+                      );
 
                       return (
                         <tr key={tch.id} className="hover:bg-[#FAF8F4]/70">
                           <td className="py-3.5 px-4">
                             <div className="font-semibold text-[#1E293B]">{tch.fullName}</div>
                             <div className="font-mono text-xs text-[#526071]">{tch.employeeNo}</div>
+                            {assignedSections.length > 0 && (
+                              <div className="text-[11px] text-[#1B4332] font-medium mt-0.5">
+                                Class Teacher: {assignedSections.map((s) => s.name).join(', ')}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-xs">
                             <div className="font-medium text-[#1E293B]">{tch.department}</div>
@@ -2242,29 +2479,29 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                           <td className="py-3.5 px-4 text-xs space-y-1">
                             <div className="font-mono text-[#1E293B]">{tch.phone || 'No phone'}</div>
                             <div className="flex items-center gap-1.5">
-                              <span
-                                className={`font-mono ${
-                                  status && !status.mustChangePassword
-                                    ? 'text-emerald-700 font-medium'
-                                    : 'text-amber-800'
-                                }`}
-                              >
-                                {status && !status.mustChangePassword
-                                  ? 'Custom password set'
-                                  : `Temp: ${tempPw}`}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => copyText(`t-${tch.id}`, tempPw)}
-                                className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                title="Copy temp password"
-                              >
-                                {copiedKey === `t-${tch.id}` ? (
-                                  <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
+                              {status && !status.mustChangePassword ? (
+                                <span className="font-mono text-emerald-700 font-medium">
+                                  Password set
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="font-mono text-amber-800">
+                                    Temp: {tempPw}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(`t-${tch.id}`, tempPw)}
+                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                    title="Copy temp password"
+                                  >
+                                    {copiedKey === `t-${tch.id}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2522,6 +2759,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 value={stuGradeLevel}
                 onChange={(e) => {
                   const nextGrade = e.target.value;
+                  if (nextGrade === '__add_class__' && onQuickAdd) {
+                    onQuickAdd('class', {
+                      onCreated: (res) => {
+                        const createdGrade = res.gradeLevel || res.label;
+                        setStuGradeLevel(createdGrade);
+                        setStuPresetSectionId(null);
+                        setStuClassId('');
+                      },
+                    });
+                    return;
+                  }
                   setStuGradeLevel(nextGrade);
                   setStuPresetSectionId(null);
                   const matchingSecs = nextGrade
@@ -2540,24 +2788,47 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     {g}
                   </option>
                 ))}
+                {onQuickAdd && <option value="__add_class__">+ Add Class...</option>}
               </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
               <select
                 required
-                disabled={!stuGradeLevel}
+                disabled={!stuGradeLevel && !onQuickAdd}
                 value={stuClassId}
                 onChange={(e) => {
-                  setStuClassId(e.target.value);
+                  const val = e.target.value;
+                  if (val === '__add_section__' && onQuickAdd) {
+                    onQuickAdd('section', {
+                      presetGradeLevel: stuGradeLevel || undefined,
+                      onCreated: (res) => {
+                        if (res.gradeLevel) setStuGradeLevel(res.gradeLevel);
+                        setStuClassId(res.id);
+                        setStuPresetSectionId(res.id);
+                      },
+                    });
+                    return;
+                  }
+                  setStuClassId(val);
                   setStuPresetSectionId(null);
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white disabled:bg-[#F3EFE6]/60 px-3 py-2 text-sm"
               >
                 {!stuGradeLevel ? (
-                  <option value="">Select Class First</option>
+                  <>
+                    <option value="">Select Class First</option>
+                    {onQuickAdd && <option value="__add_section__">+ Add Section...</option>}
+                  </>
                 ) : studentSectionOptions.length === 0 ? (
-                  <option value="">No sections in {stuGradeLevel}</option>
+                  <>
+                    <option value="">No sections in {stuGradeLevel}</option>
+                    {onQuickAdd && (
+                      <option value="__add_section__">
+                        + Add Section to {stuGradeLevel}...
+                      </option>
+                    )}
+                  </>
                 ) : (
                   <>
                     <option value="">Select Section</option>
@@ -2567,6 +2838,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                         {c.room ? ` (${c.room})` : ''}
                       </option>
                     ))}
+                    {onQuickAdd && (
+                      <option value="__add_section__">
+                        + Add Section to {stuGradeLevel}...
+                      </option>
+                    )}
                   </>
                 )}
               </select>
@@ -2587,7 +2863,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Student Login Phone
+                Student Phone Number (Use for login)
               </label>
               <input
                 type="text"
@@ -2613,7 +2889,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Parent Login / WhatsApp Phone
+                Parent Phone Number (Use for login)
               </label>
               <input
                 type="text"
@@ -2653,12 +2929,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
-              <input
-                type="text"
+              <select
                 value={stuBloodGroup}
                 onChange={(e) => setStuBloodGroup(e.target.value)}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-              />
+              >
+                {getBloodGroupOptions(stuBloodGroup).map((bg) => (
+                  <option key={bg} value={bg}>
+                    {bg}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Date of Birth</label>

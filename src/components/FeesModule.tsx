@@ -15,12 +15,21 @@ import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
 import { exportFeeReceiptPdf } from '../services/pdfGenerator';
 import { FormModal } from './FormModal';
+import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface FeesModuleProps {
   bundle: InstituteBundle;
   effectiveRole: UserRole;
   onSaveFee: (fee: Partial<FeeInvoice>) => void;
   onRecordPayment: (invoiceId: string, amount: number, method: string) => void;
+  onQuickAdd?: (
+    mode: QuickAddEntityMode,
+    options: {
+      presetGradeLevel?: string;
+      presetClassId?: string;
+      onCreated: (res: QuickAddCreatedResult) => void;
+    }
+  ) => void;
 }
 
 export const FeesModule: React.FC<FeesModuleProps> = ({
@@ -28,6 +37,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   effectiveRole,
   onSaveFee,
   onRecordPayment,
+  onQuickAdd,
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const [filterStatus, setFilterStatus] = useState<'all' | FeeInvoice['status']>('all');
@@ -262,15 +272,29 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
               <select
+                required
                 value={studentId}
-                onChange={(e) => setStudentId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (nextId === '__add_student__' && onQuickAdd) {
+                    onQuickAdd('student', {
+                      onCreated: (res) => setStudentId(res.id),
+                    });
+                    return;
+                  }
+                  setStudentId(nextId);
+                }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
+                {bundle.students.length === 0 && <option value="">Select Student...</option>}
                 {bundle.students.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.fullName} ({s.admissionNo})
                   </option>
                 ))}
+                {isAdmin && onQuickAdd && (
+                  <option value="__add_student__">+ Add Student...</option>
+                )}
               </select>
             </div>
             <div>

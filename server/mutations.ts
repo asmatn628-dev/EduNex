@@ -22,6 +22,7 @@ import type {
 } from '../src/types/school.ts';
 import { compactRecord } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
+import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 
@@ -857,7 +858,9 @@ export function applyInstituteMutation(
           });
         }
       } else if (m.type === 'UPSERT_TEACHER') {
-        const rec = payload as unknown as Partial<TeacherProfile>;
+        const rec = payload as unknown as Partial<TeacherProfile> & {
+          classTeacherSectionIds?: string[];
+        };
         if (!rec.fullName) return;
         const id = rec.id || `tch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
         const existing = bucket.teachers.find((t) => t.id === id);
@@ -865,7 +868,7 @@ export function applyInstituteMutation(
         const allowances = Math.max(0, Number(rec.allowances ?? existing?.allowances ?? 0));
         const deductions = Math.max(0, Number(rec.deductions ?? existing?.deductions ?? 0));
         const subjects = Array.isArray(rec.subjects)
-          ? rec.subjects.map((s) => String(s).trim()).filter(Boolean)
+          ? normalizeSubjectList(rec.subjects.map((s) => String(s)))
           : existing?.subjects || [];
         const next = compactRecord(
           {
@@ -890,6 +893,19 @@ export function applyInstituteMutation(
         const idx = bucket.teachers.findIndex((t) => t.id === id);
         if (idx >= 0) bucket.teachers[idx] = next;
         else bucket.teachers.push(next);
+
+        if (Array.isArray(rec.classTeacherSectionIds)) {
+          const assignedIds = new Set(rec.classTeacherSectionIds.map((cid) => String(cid)));
+          bucket.classes = bucket.classes.map((cls) => {
+            if (assignedIds.has(cls.id)) {
+              return cls.classTeacherId === id ? cls : { ...cls, classTeacherId: id };
+            }
+            if (cls.classTeacherId === id) {
+              return { ...cls, classTeacherId: '' };
+            }
+            return cls;
+          });
+        }
       } else if (m.type === 'DELETE_TEACHER') {
         const id = String(payload.id || '');
         bucket.teachers = bucket.teachers.filter((t) => t.id !== id);
@@ -924,7 +940,7 @@ export function applyInstituteMutation(
             guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
             guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),
             guardianPhone: String(rec.guardianPhone ?? existing?.guardianPhone ?? '').trim(),
-            bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'O+'),
+            bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'Not Set'),
             dob: String(rec.dob || existing?.dob || '2010-01-01'),
             address: String(rec.address ?? existing?.address ?? ''),
             photoUrl: rec.photoUrl ? String(rec.photoUrl) : existing?.photoUrl,

@@ -88,7 +88,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           title: stu.fullName,
           subtitle: `${stu.admissionNo} · ${stu.section}`,
           category: 'Student',
-          targetTab: effectiveRole === 'admin' ? 'manage' : 'attendance',
+          targetTab: 'students',
         });
       }
     }
@@ -130,7 +130,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             title: tch.fullName,
             subtitle: `${tch.employeeNo} · ${tch.department}`,
             category: 'Teacher',
-            targetTab: 'payroll',
+            targetTab: effectiveRole === 'admin' ? 'teachers' : 'payroll',
           });
         }
       }
@@ -144,7 +144,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           title: cls.name,
           subtitle: classTeacher ? `${cls.room} · ${classTeacher.fullName}` : `${cls.room} · ${cls.gradeLevel}`,
           category: 'Class',
-          targetTab: effectiveRole === 'admin' ? 'manage' : 'calendar',
+          targetTab: effectiveRole === 'admin' ? 'classes' : 'calendar',
         });
       }
     }

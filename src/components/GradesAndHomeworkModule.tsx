@@ -41,6 +41,7 @@ import {
   getEffectiveSectionSubjects,
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
+import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface GradesAndHomeworkModuleProps {
   bundle: InstituteBundle;
@@ -57,6 +58,14 @@ interface GradesAndHomeworkModuleProps {
     status: 'pending' | 'submitted' | 'reviewed',
     note?: string
   ) => void;
+  onQuickAdd?: (
+    mode: QuickAddEntityMode,
+    options: {
+      presetGradeLevel?: string;
+      presetClassId?: string;
+      onCreated: (res: QuickAddCreatedResult) => void;
+    }
+  ) => void;
 }
 
 export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = ({
@@ -69,6 +78,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   onDeleteGrade,
   onSaveHomework,
   onToggleHomework,
+  onQuickAdd,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'gradebook' | 'testing' | 'homework'>('gradebook');
@@ -820,9 +830,26 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
               <select
+                required
                 value={gStudentId}
                 onChange={(e) => {
                   const nextId = e.target.value;
+                  if (nextId === '__add_student__' && onQuickAdd) {
+                    onQuickAdd('student', {
+                      presetClassId: selectedClassId !== 'all' ? selectedClassId : undefined,
+                      onCreated: (res) => {
+                        setGStudentId(res.id);
+                        const nextSubs = getScopedSubjectsForClass(res.classId);
+                        if (
+                          nextSubs.length > 0 &&
+                          !nextSubs.some((s) => s.toLowerCase() === gSubject.toLowerCase())
+                        ) {
+                          setGSubject(nextSubs[0]);
+                        }
+                      },
+                    });
+                    return;
+                  }
                   setGStudentId(nextId);
                   const nextStu = bundle.students.find((s) => s.id === nextId);
                   const nextSubs = getScopedSubjectsForClass(nextStu?.classId);
@@ -835,11 +862,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
+                {bundle.students.length === 0 && <option value="">Select Student...</option>}
                 {bundle.students.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.fullName} ({s.admissionNo})
                   </option>
                 ))}
+                {effectiveRole === 'admin' && onQuickAdd && (
+                  <option value="__add_student__">+ Add Student...</option>
+                )}
               </select>
             </div>
             <div>
@@ -1246,9 +1277,19 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     Class & Section
                   </label>
                   <select
+                    required
                     value={testClassId}
                     onChange={(e) => {
                       const nextId = e.target.value;
+                      if (nextId === '__add_section__' && onQuickAdd) {
+                        onQuickAdd('section', {
+                          onCreated: (res) => {
+                            setTestClassId(res.id);
+                            setTestSubject(DEFAULT_SECTION_SUBJECTS[0]);
+                          },
+                        });
+                        return;
+                      }
                       setTestClassId(nextId);
                       const nextSubs = getScopedSubjectsForClass(nextId);
                       if (
@@ -1260,11 +1301,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
+                    {bundle.classes.length === 0 && <option value="">Select Section...</option>}
                     {bundle.classes.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
                       </option>
                     ))}
+                    {effectiveRole === 'admin' && onQuickAdd && (
+                      <option value="__add_section__">+ Add Section...</option>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -1594,9 +1639,19 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">Class</label>
                   <select
+                    required
                     value={hwClassId}
                     onChange={(e) => {
                       const nextId = e.target.value;
+                      if (nextId === '__add_section__' && onQuickAdd) {
+                        onQuickAdd('section', {
+                          onCreated: (res) => {
+                            setHwClassId(res.id);
+                            setHwSubject(DEFAULT_SECTION_SUBJECTS[0]);
+                          },
+                        });
+                        return;
+                      }
                       setHwClassId(nextId);
                       const nextSubs = getScopedSubjectsForClass(nextId);
                       if (
@@ -1608,11 +1663,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
+                    {bundle.classes.length === 0 && <option value="">Select Section...</option>}
                     {bundle.classes.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
                       </option>
                     ))}
+                    {effectiveRole === 'admin' && onQuickAdd && (
+                      <option value="__add_section__">+ Add Section...</option>
+                    )}
                   </select>
                 </div>
                 <div>

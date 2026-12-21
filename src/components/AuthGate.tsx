@@ -90,14 +90,14 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     id: 'admin',
     label: 'Admin',
     portalTitle: 'Principal & Administrator Portal',
-    identifierLabel: 'Admin Phone Number or Email',
-    identifierPlaceholder: '+15550101234 or principal@school.edu',
+    identifierLabel: 'Registered Admin Phone Number',
+    identifierPlaceholder: '+15550101234',
     heroSummary:
       'Full institutional oversight: configure classes and sections, onboard teachers and students, manage fee ledgers, and run faculty payroll.',
     steps: [
-      'Enter the phone number or administrator email registered when your campus was created.',
-      'Or use Continue with Google below for one-tap sign-in using your linked admin email.',
-      'Co-administrators added inside Manage Campus sign in here using their assigned phone number or Google email.',
+      'Enter the phone number registered when your campus was created (email is used for sending updates only).',
+      'Enter your administrator password to sign in.',
+      'Co-administrators added inside Manage Campus also sign in here using their assigned phone number.',
     ],
     policyNote:
       'Only Principals and Administrators can register a new school workspace or issue staff and student accounts.',
@@ -187,8 +187,8 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
 
 const ADMIN_SETUP_STEPS = [
   'Create an isolated workspace for your School, Academy, College, or Coaching Center.',
-  'Optionally verify your administrator email with Google for one-tap sign-in later.',
-  'Set a phone number and password so you can also sign in offline or from any device.',
+  'Set your phone number and password for login (email is used only for sending updates).',
+  'Optionally verify your administrator email with Google for campus setup convenience.',
 ];
 
 const ROLE_ORDER: UserRole[] = ['admin', 'teacher', 'parent', 'student'];
@@ -270,6 +270,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleaned = identifier.trim();
+    if (!cleaned || cleaned.includes('@') || !cleaned.replace(/\D/g, '')) {
+      setError(
+        'Please enter a valid phone number. Login is by phone number only (email is used for sending updates only).'
+      );
+      return;
+    }
     setError(null);
     setLoading(true);
     try {
@@ -278,7 +285,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          identifier: identifier.trim(),
+          identifier: cleaned,
           password,
           role: loginRole,
         }),
@@ -763,7 +770,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                     <p className="text-xs text-[#526071]">
                       {activeGuide.formula
                         ? `First login temporary password: ${activeGuide.formula.pattern} (example: ${activeGuide.formula.result})`
-                        : 'Sign in using your registered phone number, administrator email, or Google account.'}
+                        : 'Sign in using your registered phone number. Email is used for sending updates only.'}
                     </p>
                   </div>
                 </div>
@@ -814,9 +821,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         id="login-identifier"
-                        type="text"
+                        type="tel"
                         required
-                        autoComplete="username"
+                        autoComplete="tel"
                         value={identifier}
                         onChange={(e) => setIdentifier(e.target.value)}
                         placeholder={activeGuide.identifierPlaceholder}
@@ -1132,7 +1139,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                         htmlFor="admin-email"
                         className="block text-xs font-medium text-[#526071] mb-1.5"
                       >
-                        Admin Email
+                        Admin Email (For updates only)
                       </label>
                       <div className="relative">
                         <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />

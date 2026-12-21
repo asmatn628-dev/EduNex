@@ -1,0 +1,964 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, Plus, X } from 'lucide-react';
+import type {
+  InstituteBundle,
+  PendingSyncMutation,
+} from '../types/school';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useSystemBack } from '../hooks/useSystemBack';
+import { BLOOD_GROUP_OPTIONS, DEFAULT_BLOOD_GROUP } from '../utils/bloodGroups';
+import {
+  EARLY_YEARS_CLASS_OPTIONS,
+  NUMBERED_CLASS_OPTIONS,
+  getOrderedClassLabels,
+  mergeClassLabels,
+  sortClassLabels,
+} from '../utils/classLevels';
+import {
+  COMMON_SUBJECT_SUGGESTIONS,
+  DEFAULT_SECTION_SUBJECTS,
+  getAllSectionSubjects,
+  normalizeSubjectList,
+} from '../utils/sectionSubjects';
+
+export type QuickAddEntityMode = 'class' | 'section' | 'teacher' | 'student';
+
+export interface QuickAddCreatedResult {
+  type: QuickAddEntityMode;
+  id: string;
+  label: string;
+  gradeLevel?: string;
+  classId?: string;
+}
+
+export interface QuickAddEntityModalProps {
+  open: boolean;
+  mode: QuickAddEntityMode;
+  bundle: InstituteBundle;
+  presetGradeLevel?: string;
+  presetClassId?: string;
+  onClose: () => void;
+  onEnqueueMutation: (
+    type: PendingSyncMutation['type'],
+    payloadData: unknown,
+    notice?: string,
+    onConfirmed?: () => void
+  ) => void;
+  onCreated: (result: QuickAddCreatedResult) => void;
+}
+
+export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
+  open,
+  mode,
+  bundle,
+  presetGradeLevel,
+  presetClassId,
+  onClose,
+  onEnqueueMutation,
+  onCreated,
+}) => {
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
+  useBodyScrollLock(mounted);
+  useSystemBack(open, onClose, 65);
+
+  const orderedClasses = useMemo(
+    () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
+    [bundle.institute.classCatalog, bundle.classes]
+  );
+
+  // Class mode state
+  const [pendingClasses, setPendingClasses] = useState<string[]>([]);
+  const [manualClassInput, setManualClassInput] = useState('');
+
+  // Section mode state
+  const [secGradeLevel, setSecGradeLevel] = useState('');
+  const [secCustomGradeMode, setSecCustomGradeMode] = useState(false);
+  const [secSection, setSecSection] = useState('');
+  const [secDisplayName, setSecDisplayName] = useState('');
+  const [secNameManual, setSecNameManual] = useState(false);
+  const [secRoom, setSecRoom] = useState('');
+  const [secTeacherId, setSecTeacherId] = useState('');
+  const [secSubjects, setSecSubjects] = useState<string[]>([...DEFAULT_SECTION_SUBJECTS]);
+  const [secSubjectInput, setSecSubjectInput] = useState('');
+
+  // Teacher mode state
+  const [tchFullName, setTchFullName] = useState('');
+  const [tchPhone, setTchPhone] = useState('');
+  const [tchDepartment, setTchDepartment] = useState('Academic Faculty');
+  const [tchSubjects, setTchSubjects] = useState<string[]>([]);
+  const [tchCustomSubject, setTchCustomSubject] = useState('');
+  const [tchBaseSalary, setTchBaseSalary] = useState('4500');
+  const [tchClassTeacherSectionIds, setTchClassTeacherSectionIds] = useState<string[]>([]);
+
+  // Student mode state
+  const [stuFullName, setStuFullName] = useState('');
+  const [stuGradeLevel, setStuGradeLevel] = useState('');
+  const [stuClassId, setStuClassId] = useState('');
+  const [stuRollNo, setStuRollNo] = useState('01');
+  const [stuPhone, setStuPhone] = useState('');
+  const [stuGuardianName, setStuGuardianName] = useState('');
+  const [stuGuardianPhone, setStuGuardianPhone] = useState('');
+  const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
+
+  useEffect(() => {
+    if (!open) return;
+    if (mode === 'class') {
+      setPendingClasses([]);
+      setManualClassInput('');
+    } else if (mode === 'section') {
+      const initialGrade = presetGradeLevel?.trim() || orderedClasses[0] || '';
+      setSecGradeLevel(initialGrade);
+      setSecCustomGradeMode(orderedClasses.length === 0);
+      setSecSection('');
+      setSecDisplayName('');
+      setSecNameManual(false);
+      setSecRoom('');
+      setSecTeacherId('');
+      setSecSubjects([...DEFAULT_SECTION_SUBJECTS]);
+      setSecSubjectInput('');
+    } else if (mode === 'teacher') {
+      setTchFullName('');
+      setTchPhone('');
+      setTchDepartment('Academic Faculty');
+      setTchSubjects([]);
+      setTchCustomSubject('');
+      setTchBaseSalary('4500');
+      setTchClassTeacherSectionIds([]);
+    } else if (mode === 'student') {
+      const targetSec =
+        (presetClassId ? bundle.classes.find((c) => c.id === presetClassId) : undefined) ||
+        (presetGradeLevel
+          ? bundle.classes.find(
+              (c) => c.gradeLevel.trim().toLowerCase() === presetGradeLevel.trim().toLowerCase()
+            )
+          : undefined) ||
+        bundle.classes[0];
+      const nextGrade = presetGradeLevel?.trim() || targetSec?.gradeLevel || orderedClasses[0] || '';
+      const nextClassId = targetSec?.id || '';
+      const count = nextClassId
+        ? bundle.students.filter((s) => s.classId === nextClassId).length
+        : bundle.students.length;
+      setStuFullName('');
+      setStuGradeLevel(nextGrade);
+      setStuClassId(nextClassId);
+      setStuRollNo(String(count + 1).padStart(2, '0'));
+      setStuPhone('');
+      setStuGuardianName('');
+      setStuGuardianPhone('');
+      setStuBloodGroup(DEFAULT_BLOOD_GROUP);
+    }
+  }, [open, mode, presetGradeLevel, presetClassId, orderedClasses, bundle.classes, bundle.students]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  const availableTeacherSubjects = useMemo(
+    () => getAllSectionSubjects(bundle.classes, tchSubjects),
+    [bundle.classes, tchSubjects]
+  );
+
+  const studentSectionsForGrade = useMemo(() => {
+    if (!stuGradeLevel) return [];
+    const key = stuGradeLevel.trim().toLowerCase();
+    return bundle.classes
+      .filter((c) => (c.gradeLevel || c.name).trim().toLowerCase() === key)
+      .sort((a, b) => a.section.localeCompare(b.section));
+  }, [bundle.classes, stuGradeLevel]);
+
+  if (!mounted || typeof document === 'undefined') return null;
+
+  const titleByMode: Record<QuickAddEntityMode, string> = {
+    class: 'Add Class',
+    section: 'Add Section',
+    teacher: 'Add Teacher',
+    student: 'Add Student',
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mode === 'class') {
+      const existingLower = new Set(orderedClasses.map((c) => c.toLowerCase()));
+      const typed = manualClassInput.trim().slice(0, 40);
+      const candidates = mergeClassLabels([...pendingClasses, ...(typed ? [typed] : [])]).filter(
+        (label) => !existingLower.has(label.toLowerCase())
+      );
+      if (candidates.length === 0) return;
+      const merged = mergeClassLabels([...orderedClasses, ...candidates]).sort(sortClassLabels);
+      const pickedLabel = candidates[0];
+      onEnqueueMutation(
+        'UPDATE_INSTITUTE',
+        { classCatalog: merged },
+        `Added ${candidates.join(', ')}.`,
+        () => {
+          onCreated({ type: 'class', id: pickedLabel, label: pickedLabel, gradeLevel: pickedLabel });
+          onClose();
+        }
+      );
+      return;
+    }
+
+    if (mode === 'section') {
+      const grade = secGradeLevel.trim();
+      const sec = secSection.trim();
+      if (!grade || !sec) return;
+      const id = `cls-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const displayName = secDisplayName.trim() || `${grade} - ${sec}`;
+      const subjects = normalizeSubjectList(secSubjects);
+      const finalSubjects = subjects.length > 0 ? subjects : [...DEFAULT_SECTION_SUBJECTS];
+      onEnqueueMutation(
+        'UPSERT_CLASS',
+        {
+          id,
+          gradeLevel: grade,
+          section: sec,
+          name: displayName,
+          room: secRoom.trim(),
+          classTeacherId: secTeacherId,
+          subjects: finalSubjects,
+        },
+        `Section "${displayName}" added.`,
+        () => {
+          onCreated({
+            type: 'section',
+            id,
+            label: displayName,
+            gradeLevel: grade,
+            classId: id,
+          });
+          onClose();
+        }
+      );
+      return;
+    }
+
+    if (mode === 'teacher') {
+      const fullName = tchFullName.trim();
+      const phone = tchPhone.trim();
+      if (!fullName || !phone) return;
+      const id = `tch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const employeeNo = `FAC-${Date.now().toString().slice(-4)}`;
+      const subjects = normalizeSubjectList(tchSubjects);
+      onEnqueueMutation(
+        'UPSERT_TEACHER',
+        {
+          id,
+          fullName,
+          employeeNo,
+          phone,
+          department: tchDepartment.trim() || 'Academic Faculty',
+          subjects,
+          baseSalary: Number(tchBaseSalary) || 4500,
+          allowances: 0,
+          deductions: 0,
+          status: 'active',
+          classTeacherSectionIds: tchClassTeacherSectionIds,
+        },
+        `Teacher "${fullName}" added.`,
+        () => {
+          onCreated({ type: 'teacher', id, label: fullName });
+          onClose();
+        }
+      );
+      return;
+    }
+
+    if (mode === 'student') {
+      const fullName = stuFullName.trim();
+      const pickedClass = bundle.classes.find((c) => c.id === stuClassId);
+      if (!fullName || !pickedClass) return;
+      const id = `stu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      onEnqueueMutation(
+        'UPSERT_STUDENT',
+        {
+          id,
+          fullName,
+          admissionNo: `ADM-${Date.now().toString().slice(-4)}`,
+          classId: pickedClass.id,
+          section: pickedClass.section,
+          rollNo: stuRollNo.trim() || '01',
+          phone: stuPhone.trim(),
+          guardianName: stuGuardianName.trim() || 'Parent',
+          guardianPhone: stuGuardianPhone.trim(),
+          bloodGroup: stuBloodGroup || DEFAULT_BLOOD_GROUP,
+          status: 'active',
+        },
+        `Student "${fullName}" added.`,
+        () => {
+          onCreated({
+            type: 'student',
+            id,
+            label: fullName,
+            classId: pickedClass.id,
+            gradeLevel: pickedClass.gradeLevel,
+          });
+          onClose();
+        }
+      );
+    }
+  };
+
+  return createPortal(
+    <div
+      className={`fixed inset-0 z-[62] bg-slate-900/55 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto no-print ${backdropClass}`}
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quick-add-entity-title"
+    >
+      <div
+        className={`my-auto w-full max-w-xl max-h-[90dvh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E5DFD3] shadow-2xl overflow-hidden ${panelClass}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="shrink-0 bg-white border-b border-[#E5DFD3] px-5 sm:px-6 py-4 flex items-center justify-between gap-3">
+          <div>
+            <h3
+              id="quick-add-entity-title"
+              className="font-display text-lg font-semibold text-[#1E293B]"
+            >
+              {titleByMode[mode]}
+            </h3>
+            <p className="text-xs text-[#526071] mt-0.5">
+              Save directly and select immediately in your current form.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="shrink-0 p-2 rounded-lg text-[#526071] hover:bg-[#F3EFE6] hover:text-[#1E293B] min-w-[36px] min-h-[36px] flex items-center justify-center"
+            aria-label="Close quick add modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="overflow-y-auto p-5 sm:p-6 space-y-4">
+          {mode === 'class' && (
+            <div className="space-y-4">
+              <div>
+                <div className="text-xs font-semibold text-[#1E293B] mb-2">
+                  Early Years (PG / Nursery / Prep)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {EARLY_YEARS_CLASS_OPTIONS.map((preset) => {
+                    const already = orderedClasses.some(
+                      (c) => c.toLowerCase() === preset.toLowerCase()
+                    );
+                    const picked = pendingClasses.some(
+                      (c) => c.toLowerCase() === preset.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={already}
+                        onClick={() =>
+                          setPendingClasses((prev) =>
+                            picked
+                              ? prev.filter((p) => p.toLowerCase() !== preset.toLowerCase())
+                              : [...prev, preset]
+                          )
+                        }
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold min-h-[36px] ${
+                          already
+                            ? 'border-[#E5DFD3] bg-[#F3EFE6] text-[#526071]/70 cursor-not-allowed'
+                            : picked
+                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                            : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
+                        }`}
+                      >
+                        {already ? `${preset} (Added)` : picked ? `${preset} ✓` : `+ ${preset}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-[#1E293B] mb-2">
+                  Numbered Classes (Class 1 – Class 12)
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {NUMBERED_CLASS_OPTIONS.map((preset) => {
+                    const already = orderedClasses.some(
+                      (c) => c.toLowerCase() === preset.toLowerCase()
+                    );
+                    const picked = pendingClasses.some(
+                      (c) => c.toLowerCase() === preset.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={already}
+                        onClick={() =>
+                          setPendingClasses((prev) =>
+                            picked
+                              ? prev.filter((p) => p.toLowerCase() !== preset.toLowerCase())
+                              : [...prev, preset]
+                          )
+                        }
+                        className={`rounded-lg border px-2.5 py-2 text-xs font-semibold min-h-[36px] ${
+                          already
+                            ? 'border-[#E5DFD3] bg-[#F3EFE6] text-[#526071]/70 cursor-not-allowed'
+                            : picked
+                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                            : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
+                        }`}
+                      >
+                        {already ? `${preset} ✓` : preset}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#526071] mb-1">
+                  Add Custom Class Name
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={manualClassInput}
+                    onChange={(e) => setManualClassInput(e.target.value)}
+                    placeholder="e.g. O-Level 1, Grade 11 Pre-Med"
+                    className="flex-1 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={!manualClassInput.trim()}
+                    onClick={() => {
+                      const clean = manualClassInput.trim().slice(0, 40);
+                      if (
+                        clean &&
+                        !orderedClasses.some((c) => c.toLowerCase() === clean.toLowerCase()) &&
+                        !pendingClasses.some((c) => c.toLowerCase() === clean.toLowerCase())
+                      ) {
+                        setPendingClasses((prev) => [...prev, clean]);
+                      }
+                      setManualClassInput('');
+                    }}
+                    className="rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white px-3.5 py-2 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === 'section' && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-[#526071]">Class</label>
+                    {orderedClasses.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSecCustomGradeMode((v) => !v)}
+                        className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                      >
+                        {secCustomGradeMode ? 'Choose existing' : '+ New Class'}
+                      </button>
+                    )}
+                  </div>
+                  {secCustomGradeMode || orderedClasses.length === 0 ? (
+                    <input
+                      type="text"
+                      required
+                      value={secGradeLevel}
+                      onChange={(e) => {
+                        const g = e.target.value;
+                        setSecGradeLevel(g);
+                        if (!secNameManual) {
+                          setSecDisplayName(
+                            g.trim() && secSection.trim() ? `${g.trim()} - ${secSection.trim()}` : ''
+                          );
+                        }
+                      }}
+                      placeholder="e.g. Class 11 or PG"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    />
+                  ) : (
+                    <select
+                      required
+                      value={secGradeLevel}
+                      onChange={(e) => {
+                        const g = e.target.value;
+                        setSecGradeLevel(g);
+                        if (!secNameManual) {
+                          setSecDisplayName(
+                            g.trim() && secSection.trim() ? `${g.trim()} - ${secSection.trim()}` : ''
+                          );
+                        }
+                      }}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    >
+                      <option value="">Select Class</option>
+                      {orderedClasses.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Section Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={secSection}
+                    onChange={(e) => {
+                      const s = e.target.value;
+                      setSecSection(s);
+                      if (!secNameManual) {
+                        setSecDisplayName(
+                          secGradeLevel.trim() && s.trim()
+                            ? `${secGradeLevel.trim()} - ${s.trim()}`
+                            : ''
+                        );
+                      }
+                    }}
+                    placeholder="e.g. A, FSc, Morning"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Section Display (Class - Section)
+                  </label>
+                  <input
+                    type="text"
+                    value={secDisplayName}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setSecDisplayName(v);
+                      const auto =
+                        secGradeLevel.trim() && secSection.trim()
+                          ? `${secGradeLevel.trim()} - ${secSection.trim()}`
+                          : '';
+                      setSecNameManual(Boolean(v.trim()) && v.trim() !== auto);
+                    }}
+                    placeholder={
+                      secGradeLevel && secSection
+                        ? `${secGradeLevel} - ${secSection}`
+                        : 'Class 11 - FSc'
+                    }
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Room / Hall
+                  </label>
+                  <input
+                    type="text"
+                    value={secRoom}
+                    onChange={(e) => setSecRoom(e.target.value)}
+                    placeholder="Room 204"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#526071] mb-1">
+                  Class Teacher (Optional)
+                </label>
+                <select
+                  value={secTeacherId}
+                  onChange={(e) => setSecTeacherId(e.target.value)}
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                >
+                  <option value="">Unassigned</option>
+                  {bundle.teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.fullName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2">
+                <div className="text-xs font-semibold text-[#1E293B]">
+                  Section Subjects ({secSubjects.length})
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {secSubjects.map((sub) => (
+                    <button
+                      key={sub}
+                      type="button"
+                      onClick={() => {
+                        if (secSubjects.length > 1) {
+                          setSecSubjects((prev) =>
+                            prev.filter((s) => s.toLowerCase() !== sub.toLowerCase())
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#1B4332] bg-[#1B4332] px-2.5 py-1 text-xs font-semibold text-[#FAF8F4]"
+                    >
+                      <span>{sub}</span>
+                      {secSubjects.length > 1 && <X className="w-3 h-3 opacity-80" />}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {COMMON_SUBJECT_SUGGESTIONS.filter(
+                    (s) => !secSubjects.some((cur) => cur.toLowerCase() === s.toLowerCase())
+                  ).map((sug) => (
+                    <button
+                      key={sug}
+                      type="button"
+                      onClick={() => setSecSubjects((prev) => normalizeSubjectList([...prev, sug]))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:border-[#1B4332] px-2.5 py-1 text-xs font-medium text-[#1E293B]"
+                    >
+                      <Plus className="w-3 h-3 text-[#1B4332]" />
+                      <span>{sug}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={secSubjectInput}
+                    onChange={(e) => setSecSubjectInput(e.target.value)}
+                    placeholder="Add custom subject..."
+                    className="flex-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={!secSubjectInput.trim()}
+                    onClick={() => {
+                      setSecSubjects((prev) => normalizeSubjectList([...prev, secSubjectInput]));
+                      setSecSubjectInput('');
+                    }}
+                    className="rounded-lg border border-[#1B4332] px-3 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === 'teacher' && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tchFullName}
+                    onChange={(e) => setTchFullName(e.target.value)}
+                    placeholder="Prof. Elena Vance"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Teacher Phone Number (Use for login)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tchPhone}
+                    onChange={(e) => setTchPhone(e.target.value)}
+                    placeholder="+923001234567"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Department
+                  </label>
+                  <input
+                    type="text"
+                    value={tchDepartment}
+                    onChange={(e) => setTchDepartment(e.target.value)}
+                    placeholder="Academic Faculty"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Base Salary (Rs)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    value={tchBaseSalary}
+                    onChange={(e) => setTchBaseSalary(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2">
+                <div className="text-xs font-semibold text-[#1E293B]">
+                  Subjects ({tchSubjects.length} selected)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {availableTeacherSubjects.map((sub) => {
+                    const selected = tchSubjects.some(
+                      (s) => s.toLowerCase() === sub.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() =>
+                          setTchSubjects((prev) =>
+                            selected
+                              ? prev.filter((s) => s.toLowerCase() !== sub.toLowerCase())
+                              : normalizeSubjectList([...prev, sub])
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                          selected
+                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                            : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:border-[#1B4332]'
+                        }`}
+                      >
+                        {selected && <Check className="w-3 h-3" />}
+                        <span>{sub}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={tchCustomSubject}
+                    onChange={(e) => setTchCustomSubject(e.target.value)}
+                    placeholder="Add extra subject..."
+                    className="flex-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={!tchCustomSubject.trim()}
+                    onClick={() => {
+                      setTchSubjects((prev) => normalizeSubjectList([...prev, tchCustomSubject]));
+                      setTchCustomSubject('');
+                    }}
+                    className="rounded-lg border border-[#1B4332] px-3 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+
+              {bundle.classes.length > 0 && (
+                <div className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2">
+                  <div className="text-xs font-semibold text-[#1E293B]">
+                    Assign Class Teacher (Optional)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {bundle.classes.map((cls) => {
+                      const selected = tchClassTeacherSectionIds.includes(cls.id);
+                      return (
+                        <button
+                          key={cls.id}
+                          type="button"
+                          onClick={() =>
+                            setTchClassTeacherSectionIds((prev) =>
+                              selected ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                            selected
+                              ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                              : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:border-[#1B4332]'
+                          }`}
+                        >
+                          {selected && <Check className="w-3 h-3" />}
+                          <span>{cls.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {mode === 'student' && (
+            <div className="space-y-3">
+              {bundle.classes.length === 0 ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  Please add at least one Class &amp; Section before adding a student.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Student Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={stuFullName}
+                      onChange={(e) => setStuFullName(e.target.value)}
+                      placeholder="Student Name"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Roll Number
+                    </label>
+                    <input
+                      type="text"
+                      value={stuRollNo}
+                      onChange={(e) => setStuRollNo(e.target.value)}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Class
+                    </label>
+                    <select
+                      required
+                      value={stuGradeLevel}
+                      onChange={(e) => {
+                        const g = e.target.value;
+                        setStuGradeLevel(g);
+                        const matches = bundle.classes.filter(
+                          (c) => (c.gradeLevel || c.name).trim().toLowerCase() === g.trim().toLowerCase()
+                        );
+                        setStuClassId(matches[0]?.id || '');
+                      }}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    >
+                      <option value="">Select Class</option>
+                      {orderedClasses.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Section
+                    </label>
+                    <select
+                      required
+                      value={stuClassId}
+                      onChange={(e) => setStuClassId(e.target.value)}
+                      disabled={studentSectionsForGrade.length === 0}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm disabled:opacity-60"
+                    >
+                      <option value="">
+                        {studentSectionsForGrade.length === 0 ? 'No sections in class' : 'Select Section'}
+                      </option>
+                      {studentSectionsForGrade.map((sec) => (
+                        <option key={sec.id} value={sec.id}>
+                          {sec.section}
+                          {sec.room ? ` (${sec.room})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Student Phone Number (Use for login)
+                    </label>
+                    <input
+                      type="text"
+                      value={stuPhone}
+                      onChange={(e) => setStuPhone(e.target.value)}
+                      placeholder="+923001112233"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Blood Group
+                    </label>
+                    <select
+                      value={stuBloodGroup}
+                      onChange={(e) => setStuBloodGroup(e.target.value)}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    >
+                      {BLOOD_GROUP_OPTIONS.map((group) => (
+                        <option key={group} value={group}>
+                          {group}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Guardian Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={stuGuardianName}
+                      onChange={(e) => setStuGuardianName(e.target.value)}
+                      placeholder="Parent / Guardian Name"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Parent Phone Number (Use for login)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={stuGuardianPhone}
+                      onChange={(e) => setStuGuardianPhone(e.target.value)}
+                      placeholder="+923009998877"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-[#E5DFD3] flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={
+                (mode === 'class' &&
+                  pendingClasses.length === 0 &&
+                  !manualClassInput.trim()) ||
+                (mode === 'section' && (!secGradeLevel.trim() || !secSection.trim())) ||
+                (mode === 'teacher' && (!tchFullName.trim() || !tchPhone.trim())) ||
+                (mode === 'student' && (!stuFullName.trim() || !stuClassId))
+              }
+              className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
+            >
+              Save &amp; Select
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>,
+    document.body
+  );
+};
