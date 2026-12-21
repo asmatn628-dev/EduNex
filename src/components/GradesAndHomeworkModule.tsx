@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Award,
   Calendar,
@@ -70,6 +70,7 @@ import {
   resolveSavedClassTests,
   type ResolvedClassTest,
 } from '../utils/classTests';
+import { getMarksInputDataKey, getNextMarksCell } from '../utils/marksNavigation';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface GradesAndHomeworkModuleProps {
@@ -142,10 +143,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     () => bundle.classes.find((c) => c.id === studentOwnClassId) || null,
     [bundle.classes, studentOwnClassId]
   );
-  const [subTab, setSubTab] = useState<'gradebook' | 'testing' | 'homework'>(
-    effectiveRole === 'student' ? 'homework' : 'gradebook'
+  const [subTab, setSubTab] = useState<'grades' | 'homework'>(
+    effectiveRole === 'student' ? 'homework' : 'grades'
   );
-  const defaultSubTab = isStudent ? 'homework' : 'gradebook';
+  const [gradeViewSection, setGradeViewSection] = useState<'entries' | 'cards' | 'standings'>(
+    'entries'
+  );
+  const defaultSubTab = isStudent ? 'homework' : 'grades';
   useSystemBack(subTab !== defaultSubTab, () => setSubTab(defaultSubTab), 20);
   const [selectedClassId, setSelectedClassId] = useState<string>(bundle.classes[0]?.id || 'all');
   const effectiveClassId = isStudent ? (studentOwnClassId || 'all') : selectedClassId;
@@ -191,9 +195,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     return getEffectiveSectionSubjects(targetCls);
   };
 
-  // Grade entry modal state
+  // Grade entry modal state (supports Single Student, Multiple Students & Save Title for Later)
   const [showAddGrade, setShowAddGrade] = useState(false);
   const [editingGradeId, setEditingGradeId] = useState<string | null>(null);
+  const [gEntryMode, setGEntryMode] = useState<'single' | 'multi'>('multi');
+  const [gClassId, setGClassId] = useState(bundle.classes[0]?.id || '');
   const [gStudentId, setGStudentId] = useState(bundle.students[0]?.id || '');
   const [gSubject, setGSubject] = useState(
     () =>
@@ -203,9 +209,108 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [gAssessment, setGAssessment] = useState('');
   const [gType, setGType] = useState<AssessmentType>('test');
   const [gTerm, setGTerm] = useState('Term 3');
+  const [gDate, setGDate] = useState(new Date().toISOString().slice(0, 10));
   const [gScore, setGScore] = useState('90');
   const [gMaxScore, setGMaxScore] = useState('100');
   const [gRemarks, setGRemarks] = useState('');
+  const [gSaveTitleForLater, setGSaveTitleForLater] = useState(false);
+  const [gBulkSearch, setGBulkSearch] = useState('');
+  const [gBulkSelectedIds, setGBulkSelectedIds] = useState<Record<string, boolean>>({});
+  const [gBulkScores, setGBulkScores] = useState<Record<string, string>>({});
+  const [gBulkRemarks, setGBulkRemarks] = useState<Record<string, string>>({});
+  const [gBulkApplyScore, setGBulkApplyScore] = useState('');
+  const testMarksInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const bulkMarksInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const shiftPendingRef = useRef(false);
+  const shiftChordUsedRef = useRef(false);
+
+  const handleMarksKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Shift') {
+      if (!e.repeat) {
+        shiftPendingRef.current = true;
+        shiftChordUsedRef.current = false;
+      }
+      return;
+    }
+    if (shiftPendingRef.current || e.shiftKey) {
+      shiftChordUsedRef.current = true;
+    }
+  };
+
+  const handleTestMarksKeyUp = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    studentIndex: number,
+    subjectIndex: number
+  ) => {
+    if (e.key !== 'Shift') return;
+    const shouldAdvance = shiftPendingRef.current && !shiftChordUsedRef.current;
+    shiftPendingRef.current = false;
+    shiftChordUsedRef.current = false;
+    if (!shouldAdvance) return;
+
+    const next = getNextMarksCell({
+      studentIndex,
+      subjectIndex,
+      studentCount: filteredModalStudents.length,
+      subjectCount: testSelectedSubjects.length,
+      wrap: true,
+    });
+    if (!next) return;
+    const nextStudent = filteredModalStudents[next.studentIndex];
+    const nextSubject = testSelectedSubjects[next.subjectIndex];
+    if (!nextStudent || !nextSubject) return;
+    const nextKey = getMarksInputDataKey(nextStudent.id, nextSubject.subject);
+    const nextInput = testMarksInputRefs.current[nextKey];
+    if (nextInput) {
+      e.preventDefault();
+      nextInput.focus();
+      nextInput.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      try {
+        nextInput.select();
+      } catch {
+        // Ignore selection errors on numeric inputs in browsers that restrict select()
+      }
+    }
+  };
+
+  const handleBulkMarksKeyUp = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    studentIndex: number
+  ) => {
+    if (e.key !== 'Shift') return;
+    const shouldAdvance = shiftPendingRef.current && !shiftChordUsedRef.current;
+    shiftPendingRef.current = false;
+    shiftChordUsedRef.current = false;
+    if (!shouldAdvance) return;
+
+    const enabledIndices = gBulkSectionStudents
+      .map((stu, idx) => (gBulkSelectedIds[stu.id] ? idx : -1))
+      .filter((idx) => idx >= 0);
+    if (enabledIndices.length === 0) return;
+
+    const pos = enabledIndices.indexOf(studentIndex);
+    const nextCoords = getNextMarksCell({
+      studentIndex: pos >= 0 ? pos : 0,
+      subjectIndex: 0,
+      studentCount: enabledIndices.length,
+      subjectCount: 1,
+      wrap: true,
+    });
+    if (!nextCoords) return;
+    const targetStu = gBulkSectionStudents[enabledIndices[nextCoords.studentIndex]];
+    if (!targetStu) return;
+    const nextInput = bulkMarksInputRefs.current[targetStu.id];
+    if (nextInput && !nextInput.disabled) {
+      e.preventDefault();
+      nextInput.focus();
+      nextInput.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      try {
+        nextInput.select();
+      } catch {
+        // Ignore selection errors on numeric inputs in browsers that restrict select()
+      }
+    }
+  };
 
   // Class Test Batch Builder & Conduct state
   const [showClassTestForm, setShowClassTestForm] = useState(false);
@@ -316,38 +421,95 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hwClassId, editingHw?.subject, bundle.classes, availableSubjects]);
 
+  const gBulkSectionStudents = useMemo(() => {
+    const q = gBulkSearch.trim().toLowerCase();
+    return bundle.students
+      .filter((s) => {
+        if (gClassId && s.classId !== gClassId) return false;
+        if (
+          q &&
+          !s.fullName.toLowerCase().includes(q) &&
+          !s.rollNo.toLowerCase().includes(q) &&
+          !s.admissionNo.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort(sortStudentsByRollNo);
+  }, [bundle.students, gClassId, gBulkSearch]);
+
+  const savedGradeTitleSuggestions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const ct of bundle.classTests || []) {
+      const t = ct.title.trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      list.push(t);
+    }
+    for (const g of bundle.grades) {
+      const t = (g.assessmentName || '').trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      list.push(t);
+    }
+    return list;
+  }, [bundle.classTests, bundle.grades]);
+
   const openCreateGradeModal = () => {
+    const defaultClsId =
+      (selectedClassId !== 'all' ? selectedClassId : undefined) || bundle.classes[0]?.id || '';
     const defaultStu =
-      bundle.students.find((s) => selectedClassId === 'all' || s.classId === selectedClassId) ||
+      bundle.students.find((s) => !defaultClsId || s.classId === defaultClsId) ||
       bundle.students[0];
-    const scopedSubs = getScopedSubjectsForClass(defaultStu?.classId);
+    const scopedSubs = getScopedSubjectsForClass(defaultClsId || defaultStu?.classId);
     const matchedFilter =
       selectedSubjectFilter !== 'all'
         ? scopedSubs.find((s) => s.toLowerCase() === selectedSubjectFilter.toLowerCase())
         : undefined;
     const defaultSub = matchedFilter || scopedSubs[0] || DEFAULT_SECTION_SUBJECTS[0];
+    const initialSelected: Record<string, boolean> = {};
+    for (const stu of bundle.students) {
+      if (!defaultClsId || stu.classId === defaultClsId) {
+        initialSelected[stu.id] = true;
+      }
+    }
     setEditingGradeId(null);
+    setGEntryMode('multi');
+    setGClassId(defaultClsId);
     setGStudentId(defaultStu?.id || '');
     setGSubject(defaultSub);
     setGAssessment('');
     setGType('test');
     setGTerm(selectedTerm === 'all' ? 'Term 3' : selectedTerm);
+    setGDate(new Date().toISOString().slice(0, 10));
     setGScore('90');
     setGMaxScore('100');
     setGRemarks('');
+    setGSaveTitleForLater(false);
+    setGBulkSearch('');
+    setGBulkSelectedIds(initialSelected);
+    setGBulkScores({});
+    setGBulkRemarks({});
+    setGBulkApplyScore('');
     setShowAddGrade(true);
   };
 
   const openEditGradeModal = (g: GradeRecord) => {
     setEditingGradeId(g.id);
+    setGEntryMode('single');
+    setGClassId(g.classId);
     setGStudentId(g.studentId);
     setGSubject(g.subject);
     setGAssessment(g.assessmentName);
     setGType(g.assessmentType);
     setGTerm(g.term);
+    setGDate(g.gradedAt || new Date().toISOString().slice(0, 10));
     setGScore(String(g.score));
     setGMaxScore(String(g.maxScore));
     setGRemarks(g.remarks || '');
+    setGSaveTitleForLater(false);
     setShowAddGrade(true);
   };
 
@@ -659,7 +821,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     }
 
     setTestNotice(noticeMsg);
-    setSubTab('testing');
+    setSubTab('grades');
     setTestStatusFilter('all');
     if (selectedClassId !== 'all' && selectedClassId !== testClassId) {
       setSelectedClassId(testClassId);
@@ -680,20 +842,130 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
   const handleGradeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const titleTrim = gAssessment.trim();
+    const subjectTrim = gSubject.trim();
+    const maxScoreNum = Math.max(1, Number(gMaxScore) || 100);
+    if (!titleTrim || !subjectTrim) return;
+
+    if (!editingGradeId && gEntryMode === 'multi') {
+      const targetClassId = gClassId || bundle.classes[0]?.id || '';
+      if (!targetClassId) return;
+
+      const entries: Array<Partial<GradeRecord>> = [];
+      if (!gSaveTitleForLater) {
+        const classStudents = bundle.students.filter((s) => s.classId === targetClassId);
+        for (const stu of classStudents) {
+          if (!gBulkSelectedIds[stu.id]) continue;
+          const raw = (gBulkScores[stu.id] ?? '').trim();
+          if (raw === '') continue;
+          const num = Number(raw);
+          if (!Number.isFinite(num)) continue;
+          const clamped = Math.max(0, Math.min(maxScoreNum, num));
+          const existing = bundle.grades.find(
+            (g) =>
+              g.studentId === stu.id &&
+              g.classId === targetClassId &&
+              g.subject.trim().toLowerCase() === subjectTrim.toLowerCase() &&
+              g.assessmentName.trim().toLowerCase() === titleTrim.toLowerCase() &&
+              g.term === gTerm
+          );
+          entries.push({
+            ...(existing ? { id: existing.id } : {}),
+            studentId: stu.id,
+            classId: stu.classId,
+            subject: subjectTrim,
+            assessmentName: titleTrim,
+            assessmentType: gType,
+            term: gTerm,
+            score: clamped,
+            maxScore: maxScoreNum,
+            remarks: (gBulkRemarks[stu.id] || '').trim(),
+            gradedAt: gDate,
+          });
+        }
+      }
+
+      const existingTest = (bundle.classTests || []).find(
+        (ct) =>
+          ct.classId === targetClassId &&
+          ct.title.trim().toLowerCase() === titleTrim.toLowerCase()
+      );
+      const savedTestId = existingTest?.id || `tst-${Date.now()}`;
+      const mergedSubjects = existingTest
+        ? existingTest.subjects.some(
+            (s) => s.subject.trim().toLowerCase() === subjectTrim.toLowerCase()
+          )
+          ? existingTest.subjects.map((s) =>
+              s.subject.trim().toLowerCase() === subjectTrim.toLowerCase()
+                ? { subject: subjectTrim, maxScore: maxScoreNum }
+                : s
+            )
+          : [...existingTest.subjects, { subject: subjectTrim, maxScore: maxScoreNum }]
+        : [{ subject: subjectTrim, maxScore: maxScoreNum }];
+
+      const classTestPayload: Partial<ClassTest> = {
+        id: savedTestId,
+        classId: targetClassId,
+        title: titleTrim,
+        assessmentType: gType,
+        term: gTerm,
+        testDate: gDate,
+        subjects: mergedSubjects,
+        passingScore: existingTest?.passingScore || 60,
+        status: entries.length > 0 ? 'conducted' : 'scheduled',
+        notes: existingTest?.notes,
+      };
+
+      const noticeMsg =
+        entries.length > 0
+          ? `Saved "${titleTrim}" (${subjectTrim}) — recorded ${entries.length} student${entries.length === 1 ? '' : 's'}.`
+          : `Saved grade title "${titleTrim}" (${subjectTrim}) for later — click "Conduct / Enter Marks" anytime to add scores.`;
+
+      if (onSaveClassTestAndGrades) {
+        onSaveClassTestAndGrades(classTestPayload, entries, noticeMsg);
+      } else {
+        onSaveClassTest?.(classTestPayload);
+        if (entries.length > 0) {
+          if (onSaveBatchGrades) {
+            onSaveBatchGrades(entries);
+          } else {
+            for (const entry of entries) onSaveGrade(entry);
+          }
+        }
+      }
+
+      setTestNotice(noticeMsg);
+      setTestStatusFilter('all');
+      if (selectedClassId !== 'all' && selectedClassId !== targetClassId) {
+        setSelectedClassId(targetClassId);
+      }
+      if (entries.length > 0) {
+        setExpandedTestId(savedTestId);
+      }
+      setGAssessment('');
+      setGRemarks('');
+      setGBulkScores({});
+      setGBulkRemarks({});
+      setGBulkApplyScore('');
+      setGSaveTitleForLater(false);
+      setShowAddGrade(false);
+      return;
+    }
+
     const stu = bundle.students.find((s) => s.id === gStudentId);
-    if (!stu || !gAssessment.trim() || !gSubject.trim()) return;
+    if (!stu) return;
     onSaveGrade({
       id: editingGradeId || undefined,
       studentId: stu.id,
       classId: stu.classId,
-      subject: gSubject.trim(),
-      assessmentName: gAssessment.trim(),
+      subject: subjectTrim,
+      assessmentName: titleTrim,
       assessmentType: gType,
       term: gTerm,
-      score: Number(gScore),
-      maxScore: Number(gMaxScore),
+      score: Math.max(0, Math.min(maxScoreNum, Number(gScore))),
+      maxScore: maxScoreNum,
       remarks: gRemarks.trim(),
-      gradedAt: new Date().toISOString().slice(0, 10),
+      gradedAt: gDate || new Date().toISOString().slice(0, 10),
     });
     setGAssessment('');
     setGRemarks('');
@@ -957,24 +1229,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start overflow-x-auto max-w-full">
           <button
             type="button"
-            onClick={() => setSubTab('gradebook')}
+            onClick={() => setSubTab('grades')}
             className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-              subTab === 'gradebook' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
+              subTab === 'grades' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
             }`}
           >
-            Gradebook
+            Grades &amp; Tests{canEdit ? ` (${resolvedTests.length})` : ''}
           </button>
-          {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
-            <button
-              type="button"
-              onClick={() => setSubTab('testing')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-                subTab === 'testing' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
-              }`}
-            >
-              Class Tests ({resolvedTests.length})
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setSubTab('homework')}
@@ -1163,7 +1424,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {subTab === 'gradebook' && (
+          {subTab === 'grades' && (
             <PdfExportButton
               compact
               disabled={filteredGrades.length === 0}
@@ -1199,27 +1460,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               }}
             />
           )}
-          {subTab === 'gradebook' && canEdit && (
-            <button
-              type="button"
-              onClick={openCreateGradeModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Record Grade</span>
-            </button>
-          )}
-          {subTab === 'testing' && canEdit && (
-            <button
-              type="button"
-              onClick={openCreateClassTestModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
-            >
-              <ClipboardCheck className="w-4 h-4" />
-              <span>New Class Test</span>
-            </button>
-          )}
-          {subTab === 'testing' && (
+          {subTab === 'grades' && (
             <button
               type="button"
               onClick={handleExportTestingCsv}
@@ -1229,7 +1470,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               <span>CSV</span>
             </button>
           )}
-          {subTab === 'testing' && activeClassObj && (
+          {subTab === 'grades' && activeClassObj && (
             <button
               type="button"
               onClick={() =>
@@ -1245,10 +1486,30 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   rows: sectionTestingRows,
                 })
               }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Section PDF</span>
+            </button>
+          )}
+          {subTab === 'grades' && canEdit && (
+            <button
+              type="button"
+              onClick={openCreateClassTestModal}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332] bg-white hover:bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              <span>New Class Test</span>
+            </button>
+          )}
+          {subTab === 'grades' && canEdit && (
+            <button
+              type="button"
+              onClick={openCreateGradeModal}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
             >
-              <FileDown className="w-4 h-4" />
-              <span>Export Section Testing PDF</span>
+              <Plus className="w-4 h-4" />
+              <span>Record Grades</span>
             </button>
           )}
           {subTab === 'homework' && canEdit && (
@@ -1277,232 +1538,652 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         </div>
       )}
 
-      {/* Add / Edit Grade Pop-Up Modal */}
+      {/* Shared datalist for reusable saved grade/test titles */}
+      <datalist id="saved-grade-titles">
+        {savedGradeTitleSuggestions.map((t) => (
+          <option key={t} value={t} />
+        ))}
+      </datalist>
+
+      {/* Add / Edit Grade Pop-Up Modal (Single, Multiple Students, or Save Title for Later) */}
       <FormModal
-        isOpen={subTab === 'gradebook' && showAddGrade && canEdit}
+        isOpen={subTab === 'grades' && showAddGrade && canEdit}
         onClose={() => {
           setShowAddGrade(false);
           setEditingGradeId(null);
         }}
-        title={editingGradeId ? 'Edit Assessment Score' : 'Log New Assessment Score'}
-        subtitle={`Preview: ${previewComp.percentage}% · ${previewComp.letterGrade} · ${previewComp.gpaPoints.toFixed(1)} GPA`}
+        title={
+          editingGradeId
+            ? 'Edit Assessment Score'
+            : gEntryMode === 'multi'
+            ? 'Record Grades for Multiple Students'
+            : 'Log New Assessment Score'
+        }
+        subtitle={
+          editingGradeId || gEntryMode === 'single'
+            ? `Preview: ${previewComp.percentage}% · ${previewComp.letterGrade} · ${previewComp.gpaPoints.toFixed(1)} GPA`
+            : gSaveTitleForLater
+            ? 'Save this grade title now and enter student scores anytime later.'
+            : `${Object.entries(gBulkScores).filter(([sid, v]) => gBulkSelectedIds[sid] && v.trim() !== '').length} student score(s) ready to save`
+        }
         size="xl"
       >
         <form onSubmit={handleGradeSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
-              <select
-                required
-                value={gStudentId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  if (nextId === '__add_student__' && onQuickAdd) {
-                    onQuickAdd('student', {
-                      presetClassId: selectedClassId !== 'all' ? selectedClassId : undefined,
-                      onCreated: (res) => {
-                        setGStudentId(res.id);
-                        const nextSubs = getScopedSubjectsForClass(res.classId);
-                        if (
-                          nextSubs.length > 0 &&
-                          !nextSubs.some((s) => s.toLowerCase() === gSubject.toLowerCase())
-                        ) {
-                          setGSubject(nextSubs[0]);
-                        }
-                      },
-                    });
-                    return;
-                  }
-                  setGStudentId(nextId);
-                  const nextStu = bundle.students.find((s) => s.id === nextId);
-                  const nextSubs = getScopedSubjectsForClass(nextStu?.classId);
-                  if (
-                    nextSubs.length > 0 &&
-                    !nextSubs.some((s) => s.toLowerCase() === gSubject.toLowerCase())
-                  ) {
-                    setGSubject(nextSubs[0]);
-                  }
-                }}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              >
-                {bundle.students.length === 0 && <option value="">Select Student...</option>}
-                {groupStudentsBySection(bundle.students, bundle.classes).map((group) => (
-                  <optgroup key={`grd-stu-${group.classId || group.label}`} label={group.label}>
-                    {group.students.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        Roll {s.rollNo} · {s.fullName} ({s.admissionNo})
+          {!editingGradeId && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setGEntryMode('multi')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    gEntryMode === 'multi'
+                      ? 'bg-white text-[#1B4332] shadow-sm'
+                      : 'text-[#526071] hover:text-[#1E293B]'
+                  }`}
+                >
+                  Multiple Students
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGEntryMode('single')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    gEntryMode === 'single'
+                      ? 'bg-white text-[#1B4332] shadow-sm'
+                      : 'text-[#526071] hover:text-[#1E293B]'
+                  }`}
+                >
+                  Single Student
+                </button>
+              </div>
+              {gEntryMode === 'multi' && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1E293B] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={gSaveTitleForLater}
+                    onChange={(e) => setGSaveTitleForLater(e.target.checked)}
+                    className="rounded border-[#E5DFD3] text-[#1B4332]"
+                  />
+                  <span>Save grade title for later (record marks later)</span>
+                </label>
+              )}
+            </div>
+          )}
+
+          {!editingGradeId && gEntryMode === 'multi' ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Class / Section
+                  </label>
+                  <select
+                    required
+                    value={gClassId}
+                    onChange={(e) => {
+                      const nextClsId = e.target.value;
+                      setGClassId(nextClsId);
+                      const nextSel: Record<string, boolean> = {};
+                      for (const stu of bundle.students) {
+                        if (stu.classId === nextClsId) nextSel[stu.id] = true;
+                      }
+                      setGBulkSelectedIds(nextSel);
+                      setGBulkScores({});
+                      setGBulkRemarks({});
+                      const nextSubs = getScopedSubjectsForClass(nextClsId);
+                      if (
+                        nextSubs.length > 0 &&
+                        !nextSubs.some((s) => s.toLowerCase() === gSubject.toLowerCase())
+                      ) {
+                        setGSubject(nextSubs[0]);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    {bundle.classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
                       </option>
                     ))}
-                  </optgroup>
-                ))}
-                {effectiveRole === 'admin' && onQuickAdd && (
-                  <option value="__add_student__">+ Add Student...</option>
-                )}
-              </select>
-            </div>
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-medium text-[#526071]">Subject</label>
-                {gSubjectCustomMode && gradeSubjectOptions.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setGSubjectCustomMode(false)}
-                    className="text-[11px] font-semibold text-[#1B4332] hover:underline"
-                  >
-                    Choose list
-                  </button>
-                )}
-              </div>
-              {gradeSubjectOptions.length > 0 && !gSubjectCustomMode ? (
-                <select
-                  value={gradeSubjectOptions.includes(gSubject) ? gSubject : gSubject || ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === '__add_subject__') {
-                      setGSubjectCustomMode(true);
-                      setGSubject('');
-                      return;
-                    }
-                    setGSubject(val);
-                  }}
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                >
-                  {gradeSubjectOptions.map((subName) => (
-                    <option key={subName} value={subName}>
-                      {subName}
-                    </option>
-                  ))}
-                  {gSubject && !gradeSubjectOptions.includes(gSubject) && (
-                    <option value={gSubject}>{gSubject}</option>
+                  </select>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-[#526071]">Subject</label>
+                    {gSubjectCustomMode && getScopedSubjectsForClass(gClassId).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setGSubjectCustomMode(false)}
+                        className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                      >
+                        Choose list
+                      </button>
+                    )}
+                  </div>
+                  {getScopedSubjectsForClass(gClassId).length > 0 && !gSubjectCustomMode ? (
+                    <select
+                      value={gSubject}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__add_subject__') {
+                          setGSubjectCustomMode(true);
+                          setGSubject('');
+                          return;
+                        }
+                        setGSubject(val);
+                      }}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    >
+                      {getScopedSubjectsForClass(gClassId).map((subName) => (
+                        <option key={subName} value={subName}>
+                          {subName}
+                        </option>
+                      ))}
+                      {gSubject && !getScopedSubjectsForClass(gClassId).includes(gSubject) && (
+                        <option value={gSubject}>{gSubject}</option>
+                      )}
+                      <option value="__add_subject__">+ Add Subject...</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={gSubject}
+                      onChange={(e) => setGSubject(e.target.value)}
+                      placeholder="Enter subject"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    />
                   )}
-                  <option value="__add_subject__">+ Add Subject...</option>
-                </select>
-              ) : (
-                <div className="flex gap-1.5">
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Grade Title
+                  </label>
                   <input
                     type="text"
                     required
-                    autoFocus={gSubjectCustomMode}
-                    value={gSubject}
-                    onChange={(e) => setGSubject(e.target.value)}
-                    placeholder="Enter new subject"
-                    className="flex-1 min-w-0 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    list="saved-grade-titles"
+                    value={gAssessment}
+                    onChange={(e) => setGAssessment(e.target.value)}
+                    placeholder="e.g. Unit 4 Quiz"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   />
-                  {onAddSubjectToSection && selectedGradeStudent?.classId && (
-                    <button
-                      type="button"
-                      disabled={!gSubject.trim()}
-                      onClick={() => {
-                        onAddSubjectToSection(selectedGradeStudent.classId, gSubject.trim());
-                        setGSubjectCustomMode(false);
-                      }}
-                      className="shrink-0 rounded-xl border border-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
-                    >
-                      Save
-                    </button>
-                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Type</label>
+                  <select
+                    value={gType}
+                    onChange={(e) => setGType(e.target.value as AssessmentType)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="test">Class Test</option>
+                    <option value="quiz">Quiz</option>
+                    <option value="midterm">Midterm</option>
+                    <option value="final">Final</option>
+                    <option value="homework">Homework</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Term</label>
+                  <select
+                    value={gTerm}
+                    onChange={(e) => setGTerm(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="Term 1">Term 1</option>
+                    <option value="Term 2">Term 2</option>
+                    <option value="Term 3">Term 3</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Max Score</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={gMaxScore}
+                    onChange={(e) => setGMaxScore(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Date</label>
+                  <input
+                    type="date"
+                    value={gDate}
+                    onChange={(e) => setGDate(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              {!gSaveTitleForLater && (
+                <div className="rounded-xl border border-[#E5DFD3] overflow-hidden">
+                  <div className="bg-[#FAF8F4] px-3 py-2.5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={gBulkSearch}
+                        onChange={(e) => setGBulkSearch(e.target.value)}
+                        placeholder="Search student, roll, or adm no..."
+                        className="rounded-lg border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-xs w-52"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next: Record<string, boolean> = { ...gBulkSelectedIds };
+                          for (const stu of gBulkSectionStudents) next[stu.id] = true;
+                          setGBulkSelectedIds(next);
+                        }}
+                        className="rounded-lg border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1B4332]"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next: Record<string, boolean> = { ...gBulkSelectedIds };
+                          for (const stu of gBulkSectionStudents) next[stu.id] = false;
+                          setGBulkSelectedIds(next);
+                        }}
+                        className="rounded-lg border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#526071]"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={Math.max(1, Number(gMaxScore) || 100)}
+                        value={gBulkApplyScore}
+                        onChange={(e) => setGBulkApplyScore(e.target.value)}
+                        placeholder="Score"
+                        className="w-20 rounded-lg border border-[#E5DFD3] bg-white px-2 py-1.5 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={gBulkApplyScore.trim() === ''}
+                        onClick={() => {
+                          const nextScores = { ...gBulkScores };
+                          for (const stu of gBulkSectionStudents) {
+                            if (gBulkSelectedIds[stu.id]) {
+                              nextScores[stu.id] = gBulkApplyScore.trim();
+                            }
+                          }
+                          setGBulkScores(nextScores);
+                        }}
+                        className="rounded-lg bg-[#1B4332] text-[#FAF8F4] disabled:opacity-40 px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap"
+                      >
+                        Apply to Selected
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bg-[#FAF8F4]/60 px-3 py-1.5 border-b border-[#E5DFD3] text-[11px] text-[#526071]">
+                    Tip: Press <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Shift</kbd> to jump to the next selected student score.
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-[#E5DFD3]">
+                    {gBulkSectionStudents.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#526071]">
+                        No students in this section match your search.
+                      </div>
+                    ) : (
+                      gBulkSectionStudents.map((stu, stuIdx) => {
+                        const checked = Boolean(gBulkSelectedIds[stu.id]);
+                        const rawScore = gBulkScores[stu.id] ?? '';
+                        const maxNum = Math.max(1, Number(gMaxScore) || 100);
+                        const preview =
+                          rawScore.trim() !== '' && Number.isFinite(Number(rawScore))
+                            ? computeLetterAndGpa(
+                                Math.max(0, Math.min(maxNum, Number(rawScore))),
+                                maxNum
+                              )
+                            : null;
+                        return (
+                          <div
+                            key={stu.id}
+                            className="px-3 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-3 hover:bg-[#FAF8F4]/70"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setGBulkSelectedIds((prev) => ({
+                                  ...prev,
+                                  [stu.id]: e.target.checked,
+                                }))
+                              }
+                              className="rounded border-[#E5DFD3] text-[#1B4332]"
+                            />
+                            <div className="min-w-[160px] flex-1">
+                              <div className="text-xs font-semibold text-[#1E293B]">
+                                {stu.fullName}
+                              </div>
+                              <div className="text-[11px] text-[#526071] font-mono">
+                                Roll {stu.rollNo} · Adm {stu.admissionNo || '—'}
+                              </div>
+                            </div>
+                            <input
+                              ref={(el) => {
+                                bulkMarksInputRefs.current[stu.id] = el;
+                              }}
+                              type="number"
+                              min={0}
+                              max={maxNum}
+                              disabled={!checked}
+                              value={rawScore}
+                              onChange={(e) =>
+                                setGBulkScores((prev) => ({
+                                  ...prev,
+                                  [stu.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={handleMarksKeyDown}
+                              onKeyUp={(e) => handleBulkMarksKeyUp(e, stuIdx)}
+                              placeholder={`/ ${maxNum}`}
+                              className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono disabled:opacity-40"
+                            />
+                            <input
+                              type="text"
+                              disabled={!checked}
+                              value={gBulkRemarks[stu.id] ?? ''}
+                              onChange={(e) =>
+                                setGBulkRemarks((prev) => ({
+                                  ...prev,
+                                  [stu.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Remark (optional)"
+                              className="w-36 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs disabled:opacity-40"
+                            />
+                            <div className="w-16 text-right font-mono text-[11px] font-semibold text-[#1B4332] shrink-0">
+                              {preview ? `${preview.percentage}% ${preview.letterGrade}` : '—'}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               )}
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Assessment Title</label>
-              <input
-                type="text"
-                required
-                value={gAssessment}
-                onChange={(e) => setGAssessment(e.target.value)}
-                placeholder="Chapter 5 Test"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Type</label>
-              <select
-                value={gType}
-                onChange={(e) => setGType(e.target.value as AssessmentType)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              >
-                <option value="test">Class Test</option>
-                <option value="quiz">Quiz</option>
-                <option value="midterm">Midterm</option>
-                <option value="final">Final</option>
-                <option value="homework">Homework</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Term</label>
-              <select
-                value={gTerm}
-                onChange={(e) => setGTerm(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              >
-                <option value="Term 1">Term 1</option>
-                <option value="Term 2">Term 2</option>
-                <option value="Term 3">Term 3</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Score</label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={gScore}
-                onChange={(e) => setGScore(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Max Score</label>
-              <input
-                type="number"
-                min={1}
-                required
-                value={gMaxScore}
-                onChange={(e) => setGMaxScore(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Remarks</label>
-              <input
-                type="text"
-                value={gRemarks}
-                onChange={(e) => setGRemarks(e.target.value)}
-                placeholder="Teacher note"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddGrade(false);
+                    setEditingGradeId(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!gAssessment.trim() || !gSubject.trim() || !gClassId}
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 text-xs font-semibold text-[#FAF8F4]"
+                >
+                  {gSaveTitleForLater ||
+                  Object.entries(gBulkScores).filter(
+                    ([sid, v]) => gBulkSelectedIds[sid] && v.trim() !== ''
+                  ).length === 0
+                    ? 'Save Grade Title (Record Later)'
+                    : `Save ${
+                        Object.entries(gBulkScores).filter(
+                          ([sid, v]) => gBulkSelectedIds[sid] && v.trim() !== ''
+                        ).length
+                      } Student Grades`}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
+                  <select
+                    required
+                    value={gStudentId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      if (nextId === '__add_student__' && onQuickAdd) {
+                        onQuickAdd('student', {
+                          presetClassId: selectedClassId !== 'all' ? selectedClassId : undefined,
+                          onCreated: (res) => {
+                            setGStudentId(res.id);
+                            const nextSubs = getScopedSubjectsForClass(res.classId);
+                            if (
+                              nextSubs.length > 0 &&
+                              !nextSubs.some((s) => s.toLowerCase() === gSubject.toLowerCase())
+                            ) {
+                              setGSubject(nextSubs[0]);
+                            }
+                          },
+                        });
+                        return;
+                      }
+                      setGStudentId(nextId);
+                      const nextStu = bundle.students.find((s) => s.id === nextId);
+                      const nextSubs = getScopedSubjectsForClass(nextStu?.classId);
+                      if (
+                        nextSubs.length > 0 &&
+                        !nextSubs.some((s) => s.toLowerCase() === gSubject.toLowerCase())
+                      ) {
+                        setGSubject(nextSubs[0]);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    {bundle.students.length === 0 && <option value="">Select Student...</option>}
+                    {groupStudentsBySection(bundle.students, bundle.classes).map((group) => (
+                      <optgroup key={`grd-stu-${group.classId || group.label}`} label={group.label}>
+                        {group.students.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            Roll {s.rollNo} · {s.fullName} ({s.admissionNo})
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                    {effectiveRole === 'admin' && onQuickAdd && (
+                      <option value="__add_student__">+ Add Student...</option>
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-[#526071]">Subject</label>
+                    {gSubjectCustomMode && gradeSubjectOptions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setGSubjectCustomMode(false)}
+                        className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                      >
+                        Choose list
+                      </button>
+                    )}
+                  </div>
+                  {gradeSubjectOptions.length > 0 && !gSubjectCustomMode ? (
+                    <select
+                      value={gradeSubjectOptions.includes(gSubject) ? gSubject : gSubject || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__add_subject__') {
+                          setGSubjectCustomMode(true);
+                          setGSubject('');
+                          return;
+                        }
+                        setGSubject(val);
+                      }}
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                    >
+                      {gradeSubjectOptions.map((subName) => (
+                        <option key={subName} value={subName}>
+                          {subName}
+                        </option>
+                      ))}
+                      {gSubject && !gradeSubjectOptions.includes(gSubject) && (
+                        <option value={gSubject}>{gSubject}</option>
+                      )}
+                      <option value="__add_subject__">+ Add Subject...</option>
+                    </select>
+                  ) : (
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        required
+                        autoFocus={gSubjectCustomMode}
+                        value={gSubject}
+                        onChange={(e) => setGSubject(e.target.value)}
+                        placeholder="Enter new subject"
+                        className="flex-1 min-w-0 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                      />
+                      {onAddSubjectToSection && selectedGradeStudent?.classId && (
+                        <button
+                          type="button"
+                          disabled={!gSubject.trim()}
+                          onClick={() => {
+                            onAddSubjectToSection(selectedGradeStudent.classId, gSubject.trim());
+                            setGSubjectCustomMode(false);
+                          }}
+                          className="shrink-0 rounded-xl border border-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Grade Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    list="saved-grade-titles"
+                    value={gAssessment}
+                    onChange={(e) => setGAssessment(e.target.value)}
+                    placeholder="Chapter 5 Test"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                setShowAddGrade(false);
-                setEditingGradeId(null);
-              }}
-              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
-            >
-              {editingGradeId ? 'Update Score' : 'Save Score'}
-            </button>
-          </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Type</label>
+                  <select
+                    value={gType}
+                    onChange={(e) => setGType(e.target.value as AssessmentType)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="test">Class Test</option>
+                    <option value="quiz">Quiz</option>
+                    <option value="midterm">Midterm</option>
+                    <option value="final">Final</option>
+                    <option value="homework">Homework</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Term</label>
+                  <select
+                    value={gTerm}
+                    onChange={(e) => setGTerm(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  >
+                    <option value="Term 1">Term 1</option>
+                    <option value="Term 2">Term 2</option>
+                    <option value="Term 3">Term 3</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Score</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={gScore}
+                    onChange={(e) => setGScore(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Max Score</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={gMaxScore}
+                    onChange={(e) => setGMaxScore(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#526071] mb-1">Remarks</label>
+                  <input
+                    type="text"
+                    value={gRemarks}
+                    onChange={(e) => setGRemarks(e.target.value)}
+                    placeholder="Teacher note"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddGrade(false);
+                    setEditingGradeId(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                >
+                  {editingGradeId ? 'Update Score' : 'Save Score'}
+                </button>
+              </div>
+            </>
+          )}
         </form>
       </FormModal>
 
-      {/* SUBTAB 1: Gradebook & Automated Report Cards */}
-      {subTab === 'gradebook' && (
-        <div key="subtab-gradebook" className="space-y-6 animate-view-enter">
+      {/* UNIFIED TAB: Grades & Class Tests */}
+      {subTab === 'grades' && (
+        <div key="subtab-grades" className="space-y-6 animate-view-enter">
+          {/* View Switcher inside unified Grades & Tests */}
+          <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+            {(
+              [
+                { key: 'entries', label: `Grade Entries (${filteredGrades.length})` },
+                { key: 'cards', label: `Report Cards (${reportCardStudents.length})` },
+                { key: 'standings', label: `Section Standings (${sectionTestingRows.length})` },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setGradeViewSection(item.key)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  gradeViewSection === item.key
+                    ? 'bg-white text-[#1B4332] shadow-sm'
+                    : 'text-[#526071] hover:text-[#1E293B]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
           {/* Quick Automated Report Card Exporter Strip */}
+          {gradeViewSection === 'cards' && (
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1611,8 +2292,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </div>
             )}
           </div>
+          )}
 
           {/* Paginated Grades Table */}
+          {gradeViewSection === 'entries' && (
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -1749,12 +2432,9 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               </div>
             )}
           </div>
-        </div>
-      )}
+          )}
 
-      {/* SUBTAB 2: Admin Class & Section Testing Reports + Batch Test Builder */}
-      {subTab === 'testing' && (
-        <div key="subtab-testing" className="space-y-5 animate-view-enter">
+          {/* Unified Class Tests & Saved Grade Titles */}
           <FormModal
             isOpen={showClassTestForm && canEdit}
             onClose={() => setShowClassTestForm(false)}
@@ -1768,8 +2448,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           >
             <form onSubmit={handleBatchTestSubmit} className="space-y-5">
               {/* Row 1: Class, Section, Test Title, Type, Term, Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+                <div className="lg:col-span-2">
                   <label className="block text-xs font-medium text-[#526071] mb-1">Class</label>
                   <select
                     required
@@ -1809,7 +2489,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     )}
                   </select>
                 </div>
-                <div>
+                <div className="lg:col-span-2">
                   <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
                   <select
                     required
@@ -1848,7 +2528,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     )}
                   </select>
                 </div>
-                <div className="lg:col-span-2">
+                <div className="lg:col-span-3">
                   <label className="block text-xs font-medium text-[#526071] mb-1">Test Title</label>
                   <input
                     type="text"
@@ -1859,7 +2539,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   />
                 </div>
-                <div>
+                <div className="lg:col-span-2">
                   <label className="block text-xs font-medium text-[#526071] mb-1">Type</label>
                   <select
                     value={testType}
@@ -1872,13 +2552,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     <option value="final">Final</option>
                   </select>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="lg:col-span-3 grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-xs font-medium text-[#526071] mb-1">Term</label>
                     <select
                       value={testTerm}
                       onChange={(e) => setTestTerm(e.target.value)}
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-2 text-xs"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-2 text-sm"
                     >
                       <option value="Term 1">Term 1</option>
                       <option value="Term 2">Term 2</option>
@@ -2168,6 +2848,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     </div>
                   </div>
 
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-1.5 text-[11px] text-[#526071]">
+                    <span>
+                      Press <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Shift</kbd> on any marks field to jump to the next student in the same subject, then move to the next subject.
+                    </span>
+                    <span className="font-mono text-[10px] text-[#1B4332] whitespace-nowrap">
+                      Column-first entry
+                    </span>
+                  </div>
+
                   <div className="overflow-x-auto border border-[#E5DFD3] rounded-xl">
                     <table className="w-full text-left border-collapse">
                       <thead>
@@ -2196,7 +2885,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                             </td>
                           </tr>
                         ) : (
-                        filteredModalStudents.map((stu) => {
+                        filteredModalStudents.map((stu, stuIdx) => {
                           let stuObtained = 0;
                           let stuMax = 0;
                           let hasAny = false;
@@ -2227,21 +2916,29 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                                   </div>
                                 </button>
                               </td>
-                              {testSelectedSubjects.map((cfg) => {
+                              {testSelectedSubjects.map((cfg, subIdx) => {
                                 const key = getTestScoreKey(stu.id, cfg.subject);
+                                const refKey = getMarksInputDataKey(stu.id, cfg.subject);
                                 return (
                                   <td key={cfg.subject} className="py-2.5 px-2 text-center">
                                     <input
+                                      ref={(el) => {
+                                        testMarksInputRefs.current[refKey] = el;
+                                      }}
                                       type="number"
                                       min={0}
                                       max={cfg.maxScore}
                                       step={0.5}
+                                      data-marks-student-idx={stuIdx}
+                                      data-marks-subject-idx={subIdx}
                                       value={testScores[key] ?? ''}
                                       onChange={(e) =>
                                         setTestScores((prev) => ({ ...prev, [key]: e.target.value }))
                                       }
+                                      onKeyDown={handleMarksKeyDown}
+                                      onKeyUp={(e) => handleTestMarksKeyUp(e, stuIdx, subIdx)}
                                       placeholder="—"
-                                      className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1.5 text-sm font-mono text-center"
+                                      className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1.5 text-sm font-mono text-center focus:outline-none focus:border-[#1B4332] focus:ring-2 focus:ring-[#1B4332]/20"
                                     />
                                   </td>
                                 );
@@ -2332,15 +3029,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             ))}
           </div>
 
-          {/* Saved Class Tests List (All created & legacy tests) */}
+          {/* Saved Grade Titles & Class Tests List (All created, scheduled & legacy tests) */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="p-5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                  Saved Class Tests
+                  Saved Grade Titles &amp; Class Tests
                 </h2>
                 <p className="text-xs text-[#526071]">
-                  Schedule tests without marks, print blank marksheets, and conduct or update scores anytime.
+                  View every saved grade title and test in one place — leave marks blank now and record scores anytime later.
                 </p>
               </div>
               <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
@@ -2765,6 +3462,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             )}
           </div>
 
+          {gradeViewSection === 'standings' && (
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
           <div className="p-5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -2890,6 +3588,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </table>
           </div>
           </div>
+          )}
         </div>
       )}
 

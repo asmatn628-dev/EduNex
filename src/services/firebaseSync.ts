@@ -47,8 +47,8 @@ import {
   getTeacherInchargeClassIds,
 } from '../utils/teacherScope';
 import {
-  generateNextAdmissionNo,
   normalizeGuardianRelation,
+  resolveStudentAdmissionNo,
 } from '../utils/studentIdentity';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -1008,20 +1008,20 @@ export async function syncMutationToFirestore(
         const id = rec.id || `stu-${Date.now()}`;
         const targetClassId = String(rec.classId || '');
         const resolvedRelation = normalizeGuardianRelation(rec.guardianRelation);
-        let resolvedAdmissionNo = String(rec.admissionNo ?? '').trim();
-        if (!resolvedAdmissionNo) {
-          const allStudentsSnap = await getDocs(
-            query(collection(db, `${base}/students`), limit(500))
-          );
-          const allStudents = allStudentsSnap.docs.map((d) => {
-            const data = d.data() as Partial<StudentRecord>;
-            return { id: d.id, admissionNo: String(data.admissionNo || '') };
-          });
-          const existingSelf = allStudents.find((s) => s.id === id);
-          resolvedAdmissionNo =
-            existingSelf?.admissionNo?.trim() ||
-            generateNextAdmissionNo({ students: allStudents, excludeStudentId: existingSelf ? id : undefined });
-        }
+        const allStudentsSnap = await getDocs(
+          query(collection(db, `${base}/students`), limit(1000))
+        );
+        const allStudents = allStudentsSnap.docs.map((d) => {
+          const data = d.data() as Partial<StudentRecord>;
+          return { id: d.id, admissionNo: String(data.admissionNo || '') };
+        });
+        const existingSelf = allStudents.find((s) => s.id === id);
+        const resolvedAdmissionNo = resolveStudentAdmissionNo({
+          requestedAdmissionNo: rec.admissionNo,
+          existingAdmissionNo: existingSelf?.admissionNo,
+          students: allStudents,
+          excludeStudentId: existingSelf ? id : undefined,
+        });
         if (targetClassId) {
           const sectionSnap = await getDocs(
             query(

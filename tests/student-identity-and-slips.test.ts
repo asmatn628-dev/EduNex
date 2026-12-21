@@ -34,39 +34,63 @@ test('guardian relation defaults to parent and normalizes guardian cleanly', () 
   );
 });
 
-test('generateNextAdmissionNo generates sequential collision-free ADM numbers', () => {
-  const first = generateNextAdmissionNo({ students: [], year: 2026 });
-  assert.equal(first, 'ADM-2026-001');
+test('generateNextAdmissionNo generates digits-only institute-wide sequential numbers', () => {
+  const first = generateNextAdmissionNo({ students: [] });
+  assert.equal(first, '1');
 
   const second = generateNextAdmissionNo({
     students: [
-      { id: 's1', admissionNo: 'ADM-2026-001' },
-      { id: 's2', admissionNo: 'ADM-2026-004' },
+      { id: 's1', admissionNo: '1' },
+      { id: 's2', admissionNo: '4' },
     ],
-    year: 2026,
   });
-  assert.equal(second, 'ADM-2026-005');
+  assert.equal(second, '5');
 
-  // Legacy 4-digit timestamp admission numbers shouldn't jump sequence to 9999
-  const withLegacy = generateNextAdmissionNo({
-    students: [
-      { id: 's1', admissionNo: 'ADM-2026-002' },
-      { id: 's2', admissionNo: 'ADM-8492' },
-    ],
-    year: 2026,
-  });
-  assert.equal(withLegacy, 'ADM-2026-003');
+  // When an institute has 300 students, the next admission number is 301
+  const threeHundred = Array.from({ length: 300 }, (_, i) => ({
+    id: `s-${i + 1}`,
+    admissionNo: String(i + 1),
+  }));
+  assert.equal(generateNextAdmissionNo({ students: threeHundred }), '301');
 
-  // Keeps existing on edit when provided or existing, otherwise auto-generates
+  // Legacy non-digit admission numbers still advance strictly by total institute student count
+  const threeHundredLegacy = Array.from({ length: 300 }, (_, i) => ({
+    id: `leg-${i + 1}`,
+    admissionNo: `ADM-2026-${String(i + 1).padStart(3, '0')}`,
+  }));
+  assert.equal(generateNextAdmissionNo({ students: threeHundredLegacy }), '301');
+
+  // Strips non-digits when provided manually
+  assert.equal(
+    resolveStudentAdmissionNo({
+      requestedAdmissionNo: 'ADM-305',
+      existingAdmissionNo: '12',
+      students: [{ id: 's1', admissionNo: '12' }],
+      excludeStudentId: 's1',
+    }),
+    '305'
+  );
+
+  // Keeps existing numeric admission number on edit when no override provided
+  assert.equal(
+    resolveStudentAdmissionNo({
+      requestedAdmissionNo: '',
+      existingAdmissionNo: '42',
+      students: [{ id: 's1', admissionNo: '42' }],
+      excludeStudentId: 's1',
+    }),
+    '42'
+  );
+
+  // Replaces empty/non-digit admission number with next numeric institute-wide ID
   assert.equal(
     resolveStudentAdmissionNo({
       requestedAdmissionNo: '',
       existingAdmissionNo: 'ADM-2026-002',
-      students: [{ id: 's1', admissionNo: 'ADM-2026-002' }],
+      students: [{ id: 's1', admissionNo: 'ADM-2026-002' }, { id: 's2', admissionNo: '10' }],
       excludeStudentId: 's1',
-      year: 2026,
     }),
-    'ADM-2026-002'
+    '11'
   );
   assert.equal(
     resolveStudentAdmissionNo({
@@ -74,9 +98,8 @@ test('generateNextAdmissionNo generates sequential collision-free ADM numbers', 
       existingAdmissionNo: '',
       students: [{ id: 's1', admissionNo: '' }],
       excludeStudentId: 's1',
-      year: 2026,
     }),
-    'ADM-2026-001'
+    '1'
   );
 });
 

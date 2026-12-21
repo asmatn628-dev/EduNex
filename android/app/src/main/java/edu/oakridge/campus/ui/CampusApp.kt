@@ -570,6 +570,9 @@ fun CampusApp() {
                         OutlinedButton(onClick = { endpointDraft = BuildConfig.DEV_API_BASE_URL }) {
                             Text("Dev Preview")
                         }
+                        OutlinedButton(onClick = { endpointDraft = BuildConfig.SHARED_API_BASE_URL }) {
+                            Text("Shared Preview")
+                        }
                         OutlinedButton(onClick = { endpointDraft = BuildConfig.LOCAL_API_BASE_URL }) {
                             Text("Emulator Local")
                         }
@@ -3210,8 +3213,15 @@ fun CampusApp() {
                         val parsedFee = stuMonthlyFeeDraft.toDoubleOrNull()?.takeIf { it > 0.0 }
                             ?: getSavedDefaultFeeForClass(pickedCls?.id, pickedCls?.gradeLevel ?: stuGradeDraft)
                             ?: getDefaultStudentFeeForClass(pickedCls?.gradeLevel ?: stuGradeDraft)
+                        val existingAdmissionNo = editingStudentId
+                            ?.let { sid -> currentBundle.students.find { it.id == sid }?.admissionNo }
+                            ?.trim()
+                            ?.takeIf { it.matches(Regex("^\\d+$")) }
+                        val resolvedAdmissionNo = existingAdmissionNo
+                            ?: generateNextNumericAdmissionNo(currentBundle.students, editingStudentId)
                         val payload = mutableMapOf<String, Any?>(
                             "id" to stuId,
+                            "admissionNo" to resolvedAdmissionNo,
                             "fullName" to stuNameDraft.trim(),
                             "classId" to stuClassIdDraft,
                             "section" to (pickedCls?.section ?: "A"),

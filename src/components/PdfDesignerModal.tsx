@@ -714,7 +714,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                           </div>
                           <div className="truncate">
                             <span className="font-semibold text-[#526071]">Adm No: </span>
-                            <span className="font-mono text-[#1E293B]">ADM-2026-001</span>
+                            <span className="font-mono text-[#1E293B]">301</span>
                           </div>
                           <div className="truncate">
                             <span className="font-semibold text-[#526071]">Parent: </span>
@@ -821,7 +821,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                       </div>
                       <div className="truncate">
                         <span className="font-semibold text-[#526071]">Adm No: </span>
-                        <span className="font-mono">ADM-2026-002</span>
+                        <span className="font-mono">302</span>
                       </div>
                       <div className="truncate col-span-2">
                         <span className="font-semibold text-[#526071]">Guardian: </span>

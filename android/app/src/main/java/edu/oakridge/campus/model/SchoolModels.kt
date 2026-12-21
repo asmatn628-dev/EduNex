@@ -127,6 +127,12 @@ data class TeacherProfile(
     val status: String = "active"
 )
 
+data class StudentSectionHistoryEntry(
+    val classId: String,
+    val from: String = "",
+    val to: String? = null
+)
+
 data class StudentRecord(
     val id: String,
     val instituteId: String = "",
@@ -136,6 +142,7 @@ data class StudentRecord(
     val section: String = "A",
     val rollNo: String = "01",
     val phone: String = "",
+    val guardianRelation: String = "parent",
     val guardianName: String = "",
     val guardianEmail: String = "",
     val guardianPhone: String = "",
@@ -145,8 +152,32 @@ data class StudentRecord(
     val monthlyFee: Double = 0.0,
     val photoUrl: String = "",
     val photoKey: String = "",
+    val sectionHistory: List<StudentSectionHistoryEntry> = emptyList(),
     val status: String = "active"
 )
+
+fun generateNextNumericAdmissionNo(students: List<StudentRecord>, excludeStudentId: String? = null): String {
+    val used = mutableSetOf<Int>()
+    var maxSeq = 0
+    var totalCount = 0
+    for (stu in students) {
+        if (excludeStudentId != null && stu.id == excludeStudentId) continue
+        totalCount += 1
+        val raw = stu.admissionNo.trim()
+        if (raw.matches(Regex("^\\d+$"))) {
+            val n = raw.toIntOrNull()
+            if (n != null && n > 0) {
+                used.add(n)
+                if (n > maxSeq) maxSeq = n
+            }
+        }
+    }
+    var candidate = maxOf(maxSeq, totalCount) + 1
+    while (used.contains(candidate)) {
+        candidate += 1
+    }
+    return candidate.toString()
+}
 
 data class AttendanceRecord(
     val id: String,
@@ -176,6 +207,38 @@ data class GradeRecord(
     val gpaPoints: Double,
     val remarks: String? = null,
     val gradedAt: String = ""
+)
+
+data class ClassTestSubject(
+    val subject: String,
+    val maxScore: Double = 100.0
+)
+
+data class ClassTest(
+    val id: String,
+    val instituteId: String = "",
+    val classId: String,
+    val title: String,
+    val assessmentType: String = "test",
+    val term: String = "Term 3",
+    val testDate: String = "",
+    val subjects: List<ClassTestSubject> = emptyList(),
+    val passingScore: Double = 60.0,
+    val status: String = "scheduled",
+    val notes: String? = null,
+    val createdBy: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = ""
+)
+
+data class AttendanceOnDemandResponse(
+    val month: String,
+    val date: String? = null,
+    val attendance: List<AttendanceRecord> = emptyList(),
+    val teacherAttendance: List<TeacherAttendanceRecord> = emptyList(),
+    val leaveRequests: List<LeaveRequest> = emptyList(),
+    val availableMonths: List<String> = emptyList(),
+    val source: String = "r2-partitioned"
 )
 
 data class HomeworkAssignment(
@@ -291,6 +354,7 @@ data class InstituteBundle(
     val students: List<StudentRecord> = emptyList(),
     val attendance: List<AttendanceRecord> = emptyList(),
     val grades: List<GradeRecord> = emptyList(),
+    val classTests: List<ClassTest> = emptyList(),
     val homework: List<HomeworkAssignment> = emptyList(),
     val fees: List<FeeInvoice> = emptyList(),
     val payroll: List<PayrollRecord> = emptyList(),

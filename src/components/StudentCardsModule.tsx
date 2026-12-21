@@ -700,9 +700,11 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               <div className="flex items-center gap-1.5">
                 <input
                   type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   value={admissionNo}
-                  onChange={(e) => setAdmissionNo(e.target.value)}
-                  placeholder="Auto-generated"
+                  onChange={(e) => setAdmissionNo(e.target.value.replace(/\D+/g, ''))}
+                  placeholder="Auto (e.g. 301)"
                   className="w-full min-w-[120px] rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
                 />
                 <button
