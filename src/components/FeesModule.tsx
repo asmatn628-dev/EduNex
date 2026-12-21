@@ -594,7 +594,17 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             <select
               value={filterGradeLevel}
               onChange={(e) => {
-                setFilterGradeLevel(e.target.value);
+                const nextGrade = e.target.value;
+                if (nextGrade === '__add_class__' && onQuickAdd) {
+                  onQuickAdd('class', {
+                    onCreated: (res) => {
+                      setFilterGradeLevel(res.gradeLevel || res.label);
+                      setFilterSectionId('all');
+                    },
+                  });
+                  return;
+                }
+                setFilterGradeLevel(nextGrade);
                 setFilterSectionId('all');
               }}
               aria-label="Filter fee ledger by class"
@@ -606,13 +616,29 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                   {grade}
                 </option>
               ))}
+              {isAdmin && onQuickAdd && (
+                <option value="__add_class__">+ Add Class...</option>
+              )}
             </select>
           </div>
           <div className="flex items-center gap-2">
             <label className="text-xs font-medium text-[#526071] whitespace-nowrap">Section</label>
             <select
               value={filterSectionId}
-              onChange={(e) => setFilterSectionId(e.target.value)}
+              onChange={(e) => {
+                const nextSec = e.target.value;
+                if (nextSec === '__add_section__' && onQuickAdd) {
+                  onQuickAdd('section', {
+                    presetGradeLevel: filterGradeLevel !== 'all' ? filterGradeLevel : undefined,
+                    onCreated: (res) => {
+                      if (res.gradeLevel) setFilterGradeLevel(res.gradeLevel);
+                      setFilterSectionId(res.id);
+                    },
+                  });
+                  return;
+                }
+                setFilterSectionId(nextSec);
+              }}
               aria-label="Filter fee ledger by section"
               className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
             >
@@ -624,6 +650,13 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                     : `Sec ${cls.section}`}
                 </option>
               ))}
+              {isAdmin && onQuickAdd && (
+                <option value="__add_section__">
+                  {filterGradeLevel !== 'all'
+                    ? `+ Add Section to ${filterGradeLevel}...`
+                    : '+ Add Section...'}
+                </option>
+              )}
             </select>
           </div>
           {hasScopeFilter && (

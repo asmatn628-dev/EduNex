@@ -65,6 +65,7 @@ interface CalendarAndNoticesModuleProps {
       onCreated: (res: QuickAddCreatedResult) => void;
     }
   ) => void;
+  onAddSubjectToSection?: (classId: string, subjectName: string) => void;
 }
 
 const WEEKDAYS = TIMETABLE_WEEKDAYS;
@@ -79,6 +80,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   onSaveTimetableSlots,
   onDeleteTimetableSlot,
   onQuickAdd,
+  onAddSubjectToSection,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const canManageTimetable = effectiveRole === 'admin';
@@ -127,6 +129,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   const [slotRoom, setSlotRoom] = useState(bundle.classes[0]?.room || '');
   const [batchPeriods, setBatchPeriods] = useState<TimetablePeriodRowDraft[]>([]);
   const [slotFormError, setSlotFormError] = useState<string | null>(null);
+  const [customSubjectRowKeys, setCustomSubjectRowKeys] = useState<string[]>([]);
 
   useEffect(() => {
     if (ttClassId === 'all') return;
@@ -1195,21 +1198,54 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                           />
                         </div>
                         <div className="col-span-1 sm:col-span-2">
-                          <label className="block text-[10px] font-medium text-[#526071] mb-1">
-                            Subject
-                          </label>
-                          {availableSubjectNames.length > 0 ? (
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[10px] font-medium text-[#526071]">
+                              Subject
+                            </label>
+                            {customSubjectRowKeys.includes(row.key) &&
+                              availableSubjectNames.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCustomSubjectRowKeys((prev) =>
+                                      prev.filter((k) => k !== row.key)
+                                    )
+                                  }
+                                  className="text-[10px] font-semibold text-[#1B4332] hover:underline"
+                                >
+                                  Choose list
+                                </button>
+                              )}
+                          </div>
+                          {availableSubjectNames.length > 0 &&
+                          !customSubjectRowKeys.includes(row.key) ? (
                             <select
-                              value={row.subject}
-                              onChange={(e) =>
+                              value={
+                                availableSubjectNames.includes(row.subject)
+                                  ? row.subject
+                                  : row.subject || ''
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '__add_subject__') {
+                                  setCustomSubjectRowKeys((prev) =>
+                                    prev.includes(row.key) ? prev : [...prev, row.key]
+                                  );
+                                  setBatchPeriods((prev) =>
+                                    prev.map((item) =>
+                                      item.key === row.key ? { ...item, subject: '' } : item
+                                    )
+                                  );
+                                  return;
+                                }
                                 setBatchPeriods((prev) =>
                                   prev.map((item) =>
                                     item.key === row.key
-                                      ? { ...item, subject: e.target.value }
+                                      ? { ...item, subject: val }
                                       : item
                                   )
-                                )
-                              }
+                                );
+                              }}
                               className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
                             >
                               {availableSubjectNames.map((name) => (
@@ -1217,24 +1253,46 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                                   {name}
                                 </option>
                               ))}
+                              {row.subject && !availableSubjectNames.includes(row.subject) && (
+                                <option value={row.subject}>{row.subject}</option>
+                              )}
+                              <option value="__add_subject__">+ Add Subject...</option>
                             </select>
                           ) : (
-                            <input
-                              type="text"
-                              required
-                              value={row.subject}
-                              onChange={(e) =>
-                                setBatchPeriods((prev) =>
-                                  prev.map((item) =>
-                                    item.key === row.key
-                                      ? { ...item, subject: e.target.value }
-                                      : item
+                            <div className="flex gap-1">
+                              <input
+                                type="text"
+                                required
+                                autoFocus={customSubjectRowKeys.includes(row.key)}
+                                value={row.subject}
+                                onChange={(e) =>
+                                  setBatchPeriods((prev) =>
+                                    prev.map((item) =>
+                                      item.key === row.key
+                                        ? { ...item, subject: e.target.value }
+                                        : item
+                                    )
                                   )
-                                )
-                              }
-                              placeholder="Subject"
-                              className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
-                            />
+                                }
+                                placeholder="New subject"
+                                className="flex-1 min-w-0 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                              />
+                              {onAddSubjectToSection && slotClassId && (
+                                <button
+                                  type="button"
+                                  disabled={!row.subject.trim()}
+                                  onClick={() => {
+                                    onAddSubjectToSection(slotClassId, row.subject.trim());
+                                    setCustomSubjectRowKeys((prev) =>
+                                      prev.filter((k) => k !== row.key)
+                                    );
+                                  }}
+                                  className="shrink-0 rounded-lg border border-[#1B4332] px-2 py-1 text-[10px] font-semibold text-[#1B4332] disabled:opacity-50"
+                                >
+                                  Save
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                         <div>
@@ -1393,7 +1451,16 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
             </div>
             <select
               value={ttClassId}
-              onChange={(e) => setTtClassId(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__add_section__' && onQuickAdd) {
+                  onQuickAdd('section', {
+                    onCreated: (res) => setTtClassId(res.id),
+                  });
+                  return;
+                }
+                setTtClassId(val);
+              }}
               className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
             >
               <option value="all">All Class Sections</option>
@@ -1402,6 +1469,9 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                   {c.name}
                 </option>
               ))}
+              {effectiveRole === 'admin' && onQuickAdd && (
+                <option value="__add_section__">+ Add Section...</option>
+              )}
             </select>
           </div>
 

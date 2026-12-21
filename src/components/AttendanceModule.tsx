@@ -473,21 +473,34 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
               </div>
             )}
 
-            {canEdit && bundle.classes.length > 1 && (
+            {canEdit && (bundle.classes.length > 1 || (effectiveRole === 'admin' && onQuickAdd)) && (
               <select
                 value={selectedClassId}
                 onChange={(e) => {
-                  setSelectedClassId(e.target.value);
+                  const val = e.target.value;
+                  if (val === '__add_section__' && onQuickAdd) {
+                    onQuickAdd('section', {
+                      onCreated: (res) => {
+                        setSelectedClassId(res.id);
+                        setPage(1);
+                      },
+                    });
+                    return;
+                  }
+                  setSelectedClassId(val);
                   setPage(1);
                 }}
                 className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332]"
               >
-                <option value="all">All Classes & Sections</option>
+                <option value="all">All Classes &amp; Sections</option>
                 {bundle.classes.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
                 ))}
+                {effectiveRole === 'admin' && onQuickAdd && (
+                  <option value="__add_section__">+ Add Section...</option>
+                )}
               </select>
             )}
 

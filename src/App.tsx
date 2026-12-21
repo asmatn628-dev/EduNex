@@ -803,6 +803,7 @@ export default function App() {
   const describeMutation = useCallback(
     (type: PendingSyncMutation['type'], payloadData: unknown): ConfirmActionState => {
       const p = (payloadData || {}) as Record<string, unknown>;
+      const keys = Object.keys(p).filter((k) => p[k] !== undefined);
       const label =
         (typeof p.name === 'string' && p.name.trim()) ||
         (typeof p.fullName === 'string' && p.fullName.trim()) ||
@@ -815,10 +816,10 @@ export default function App() {
         case 'DELETE_CLASS':
           return {
             variant: 'delete',
-            title: 'Delete Class & Section?',
+            title: 'Delete Section?',
             description:
-              'Removing this class will delete its timetable slots. Are you sure you want to continue?',
-            confirmLabel: 'Delete Class',
+              'Removing this section will delete its timetable slots. Are you sure you want to continue?',
+            confirmLabel: 'Delete Section',
           };
         case 'DELETE_STUDENT':
           return {
@@ -831,10 +832,10 @@ export default function App() {
         case 'DELETE_TEACHER':
           return {
             variant: 'delete',
-            title: 'Remove Faculty Member?',
+            title: 'Remove Teacher?',
             description:
-              'Removing this teacher will unassign them from classes and scheduled timetable periods.',
-            confirmLabel: 'Delete Faculty',
+              'Removing this teacher will unassign them from sections and scheduled timetable periods.',
+            confirmLabel: 'Delete Teacher',
           };
         case 'DELETE_GRADE':
           return {
@@ -858,33 +859,74 @@ export default function App() {
             description: 'This class period will be removed from the weekly timetable.',
             confirmLabel: 'Delete Slot',
           };
-        case 'UPSERT_CLASS':
+        case 'UPSERT_CLASS': {
+          const secId = typeof p.id === 'string' ? p.id : '';
+          const existingSec = secId ? bundle?.classes.find((c) => c.id === secId) : undefined;
+          const isSubjectsOnly =
+            keys.includes('subjects') &&
+            keys.every((k) => k === 'id' || k === 'subjects');
+          if (isSubjectsOnly && Array.isArray(p.subjects)) {
+            const nextSubs = p.subjects.map((s) => String(s).trim()).filter(Boolean);
+            const prevLower = new Set((existingSec?.subjects || []).map((s) => s.toLowerCase()));
+            const addedSubs = nextSubs.filter((s) => !prevLower.has(s.toLowerCase()));
+            const secLabel = existingSec?.name || 'this section';
+            if (addedSubs.length === 1) {
+              return {
+                variant: 'save',
+                title: 'Save Subject?',
+                description: `Add subject "${addedSubs[0]}" to ${secLabel}?`,
+                confirmLabel: 'Save Subject',
+              };
+            }
+            return {
+              variant: 'save',
+              title: 'Save Section Subjects?',
+              description: `Save updated subjects for ${secLabel}?`,
+              confirmLabel: 'Save Subjects',
+            };
+          }
+          const secName =
+            label ||
+            (typeof p.gradeLevel === 'string' && typeof p.section === 'string'
+              ? `${p.gradeLevel.trim()} - ${p.section.trim()}`
+              : '');
           return {
             variant: 'save',
-            title: 'Save Class & Section?',
-            description: label
-              ? `Save changes for class "${label}"?`
+            title: existingSec ? 'Save Section Changes?' : 'Save Section?',
+            description: secName
+              ? `Save section "${secName}"?`
               : 'Save this class section record?',
-            confirmLabel: 'Save Class',
+            confirmLabel: 'Save Section',
           };
-        case 'UPSERT_STUDENT':
+        }
+        case 'UPSERT_STUDENT': {
+          const existingStu =
+            typeof p.id === 'string'
+              ? bundle?.students.find((s) => s.id === p.id)
+              : undefined;
           return {
             variant: 'save',
-            title: 'Save Student Profile?',
+            title: existingStu ? 'Save Student Changes?' : 'Save Student?',
             description: label
               ? `Save student details for "${label}"?`
               : 'Save changes to this student record?',
             confirmLabel: 'Save Student',
           };
-        case 'UPSERT_TEACHER':
+        }
+        case 'UPSERT_TEACHER': {
+          const existingTch =
+            typeof p.id === 'string'
+              ? bundle?.teachers.find((t) => t.id === p.id)
+              : undefined;
           return {
             variant: 'save',
-            title: 'Save Faculty Profile?',
+            title: existingTch ? 'Save Teacher Changes?' : 'Save Teacher?',
             description: label
-              ? `Save faculty profile for "${label}"?`
-              : 'Save changes to this faculty profile?',
-            confirmLabel: 'Save Faculty',
+              ? `Save teacher profile for "${label}"?`
+              : 'Save changes to this teacher profile?',
+            confirmLabel: 'Save Teacher',
           };
+        }
         case 'UPSERT_ATTENDANCE':
           return {
             variant: 'save',
@@ -906,8 +948,8 @@ export default function App() {
         case 'UPSERT_TEACHER_ATTENDANCE':
           return {
             variant: 'save',
-            title: 'Save Faculty Attendance?',
-            description: `Record faculty attendance status "${String(p.status || 'present')}"?`,
+            title: 'Save Teacher Attendance?',
+            description: `Record teacher attendance status "${String(p.status || 'present')}"?`,
             confirmLabel: 'Save Attendance',
           };
         case 'UPSERT_GRADE':
@@ -931,7 +973,7 @@ export default function App() {
         case 'UPSERT_HOMEWORK':
           return {
             variant: 'save',
-            title: 'Save Homework Assignment?',
+            title: 'Save Homework?',
             description: label
               ? `Save homework assignment "${label}"?`
               : 'Save this homework assignment?',
@@ -1014,13 +1056,57 @@ export default function App() {
             description: `Mark this leave request as ${String(p.status || 'reviewed')}?`,
             confirmLabel: p.status === 'approved' ? 'Approve Leave' : 'Reject Leave',
           };
-        case 'UPDATE_INSTITUTE':
+        case 'UPDATE_INSTITUTE': {
+          const isClassCatalogOnly =
+            keys.length > 0 && keys.every((k) => k === 'classCatalog');
+          if (isClassCatalogOnly && Array.isArray(p.classCatalog)) {
+            const nextList = p.classCatalog.map((c) => String(c).trim()).filter(Boolean);
+            const prevList = bundle?.institute.classCatalog || [];
+            const prevLower = new Set(prevList.map((c) => c.toLowerCase()));
+            const nextLower = new Set(nextList.map((c) => c.toLowerCase()));
+            const added = nextList.filter((c) => !prevLower.has(c.toLowerCase()));
+            const removed = prevList.filter((c) => !nextLower.has(c.toLowerCase()));
+
+            if (added.length > 0 && removed.length === 0) {
+              return {
+                variant: 'save',
+                title: added.length === 1 ? 'Save Class?' : 'Save Classes?',
+                description: `Add ${added.join(', ')} to your campus classes?`,
+                confirmLabel: added.length === 1 ? 'Save Class' : 'Save Classes',
+              };
+            }
+            if (removed.length > 0 && added.length === 0) {
+              return {
+                variant: 'delete',
+                title: removed.length === 1 ? 'Remove Class?' : 'Remove Classes?',
+                description: `Remove ${removed.join(', ')} from your campus classes?`,
+                confirmLabel: removed.length === 1 ? 'Remove Class' : 'Remove Classes',
+              };
+            }
+            return {
+              variant: 'save',
+              title: 'Save Classes?',
+              description: 'Save updated campus class list?',
+              confirmLabel: 'Save Classes',
+            };
+          }
+          const isLogoOnly =
+            keys.length > 0 && keys.every((k) => k === 'logoUrl' || k === 'logoKey');
+          if (isLogoOnly) {
+            return {
+              variant: 'save',
+              title: 'Save Campus Logo?',
+              description: 'Save the updated institution logo?',
+              confirmLabel: 'Save Logo',
+            };
+          }
           return {
             variant: 'save',
             title: 'Save Institution Settings?',
             description: 'Save updated campus profile details and branding settings?',
             confirmLabel: 'Save Settings',
           };
+        }
         default:
           return {
             variant: 'save',
@@ -1030,7 +1116,7 @@ export default function App() {
           };
       }
     },
-    []
+    [bundle]
   );
 
   const enqueueMutation = useCallback(
@@ -1862,6 +1948,23 @@ export default function App() {
                 }
                 onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                 onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
+                onAddSubjectToSection={
+                  effectiveRole === 'admin' || effectiveRole === 'teacher'
+                    ? (classId, subjectName) => {
+                        const target =
+                          bundle.classes.find((c) => c.id === classId) || bundle.classes[0];
+                        const clean = subjectName.trim();
+                        if (!target || !clean) return;
+                        const existing = Array.isArray(target.subjects) ? target.subjects : [];
+                        if (existing.some((s) => s.toLowerCase() === clean.toLowerCase())) return;
+                        enqueueMutation(
+                          'UPSERT_CLASS',
+                          { id: target.id, subjects: [...existing, clean] },
+                          `Added subject "${clean}" to ${target.name}.`
+                        );
+                      }
+                    : undefined
+                }
               />
             )}
 
@@ -1874,6 +1977,7 @@ export default function App() {
                 }
                 effectiveRole={effectiveRole}
                 focusedStudentId={focusedStudentId}
+                onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
 
@@ -1994,6 +2098,23 @@ export default function App() {
                   enqueueMutation('DELETE_TIMETABLE_SLOT', { id }, 'Timetable slot deleted.')
                 }
                 onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
+                onAddSubjectToSection={
+                  effectiveRole === 'admin'
+                    ? (classId, subjectName) => {
+                        const target =
+                          bundle.classes.find((c) => c.id === classId) || bundle.classes[0];
+                        const clean = subjectName.trim();
+                        if (!target || !clean) return;
+                        const existing = Array.isArray(target.subjects) ? target.subjects : [];
+                        if (existing.some((s) => s.toLowerCase() === clean.toLowerCase())) return;
+                        enqueueMutation(
+                          'UPSERT_CLASS',
+                          { id: target.id, subjects: [...existing, clean] },
+                          `Added subject "${clean}" to ${target.name}.`
+                        );
+                      }
+                    : undefined
+                }
               />
             )}
 

@@ -1889,8 +1889,41 @@ fun CampusApp() {
                                 label = { Text(sub) }
                             )
                         }
+                        if (isAdmin) {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val stu = currentBundle.students.find { it.id == grdStudentIdDraft }
+                                    val sec = currentBundle.classes.find { it.id == stu?.classId }
+                                    val clean = grdSubjectDraft.trim()
+                                    if (sec != null && clean.isNotBlank()) {
+                                        val nextSubs = normalizeSubjectList(sec.subjects + clean)
+                                        requestConfirmation(
+                                            title = "Add Subject to ${sec.name}?",
+                                            message = "Add \"$clean\" to ${sec.name}'s subject list?",
+                                            type = "UPSERT_CLASS",
+                                            payload = mapOf("id" to sec.id, "subjects" to nextSubs),
+                                            notice = "Added \"$clean\" to ${sec.name}."
+                                        )
+                                    } else {
+                                        grdSubjectDraft = ""
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        if (grdSubjectDraft.isNotBlank() && gradeSubjects.none { it.equals(grdSubjectDraft.trim(), ignoreCase = true) }) {
+                                            "+ Save \"${grdSubjectDraft.trim()}\""
+                                        } else {
+                                            "+ Add Subject"
+                                        },
+                                        color = ForestGreen,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            )
+                        }
                     }
-                    OutlinedTextField(value = grdSubjectDraft, onValueChange = { grdSubjectDraft = it }, label = { Text("Subject") }, singleLine = true)
+                    OutlinedTextField(value = grdSubjectDraft, onValueChange = { grdSubjectDraft = it }, label = { Text("Subject (or type new)") }, singleLine = true)
                     OutlinedTextField(value = grdAssessDraft, onValueChange = { grdAssessDraft = it }, label = { Text("Assessment Name") }, singleLine = true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = grdScoreDraft, onValueChange = { grdScoreDraft = it }, label = { Text("Score") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -1983,7 +2016,7 @@ fun CampusApp() {
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
-                                .clickable(enabled = gradeOptions.isNotEmpty()) { testClassExpanded = true }
+                                .clickable(enabled = gradeOptions.isNotEmpty() || isAdmin) { testClassExpanded = true }
                         )
                         DropdownMenu(
                             expanded = testClassExpanded,
@@ -2004,6 +2037,21 @@ fun CampusApp() {
                                     }
                                 )
                             }
+                            if (isAdmin) {
+                                DropdownMenuItem(
+                                    text = { Text("+ Add Class", color = ForestGreen, fontWeight = FontWeight.SemiBold) },
+                                    onClick = {
+                                        testClassExpanded = false
+                                        selectedClassPresets = emptySet()
+                                        manualClassDraft = ""
+                                        onClassCreatedCallback = { newGrade ->
+                                            testGradeDraft = newGrade
+                                            testClassIdDraft = ""
+                                        }
+                                        showAddClassOnlyDialog = true
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -2013,14 +2061,22 @@ fun CampusApp() {
                             value = selectedSectionObj?.section.orEmpty(),
                             onValueChange = {},
                             readOnly = true,
-                            enabled = testGradeDraft.isNotBlank(),
+                            enabled = testGradeDraft.isNotBlank() || isAdmin,
                             label = { Text("Section") },
-                            placeholder = { Text("Select Section") },
+                            placeholder = {
+                                Text(
+                                    when {
+                                        testGradeDraft.isBlank() -> "Select Class or + Add Section"
+                                        sectionOptions.isEmpty() -> "No sections in $testGradeDraft"
+                                        else -> "Select Section"
+                                    }
+                                )
+                            },
                             trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Section") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        if (testGradeDraft.isNotBlank() && sectionOptions.isNotEmpty()) {
+                        if ((testGradeDraft.isNotBlank() && sectionOptions.isNotEmpty()) || isAdmin) {
                             Box(
                                 modifier = Modifier
                                     .matchParentSize()
@@ -2038,6 +2094,28 @@ fun CampusApp() {
                                         testSecExpanded = false
                                         testClassIdDraft = sec.id
                                         applyPreviousTestTemplate(sec.id)
+                                    }
+                                )
+                            }
+                            if (isAdmin) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (testGradeDraft.isNotBlank()) "+ Add Section in $testGradeDraft" else "+ Add Section",
+                                            color = ForestGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    onClick = {
+                                        testSecExpanded = false
+                                        openSectionCreator(testGradeDraft.ifBlank { gradeOptions.firstOrNull().orEmpty() }) { newSecId ->
+                                            val newSec = currentBundle.classes.find { it.id == newSecId }
+                                            if (newSec != null && newSec.gradeLevel.isNotBlank()) {
+                                                testGradeDraft = newSec.gradeLevel
+                                            }
+                                            testClassIdDraft = newSecId
+                                            applyPreviousTestTemplate(newSecId)
+                                        }
                                     }
                                 )
                             }
@@ -2246,11 +2324,11 @@ fun CampusApp() {
                                 label = { Text(cls.name) }
                             )
                         }
-                        if (isAdmin && allClassLabels.isNotEmpty()) {
+                        if (isAdmin) {
                             FilterChip(
                                 selected = false,
                                 onClick = {
-                                    openSectionCreator(allClassLabels.first()) { createdSecId ->
+                                    openSectionCreator(allClassLabels.firstOrNull().orEmpty()) { createdSecId ->
                                         hwClassIdDraft = createdSecId
                                         val sec = currentBundle.classes.find { it.id == createdSecId }
                                         val subs = getEffectiveSectionSubjects(sec)
@@ -2275,8 +2353,40 @@ fun CampusApp() {
                                 label = { Text(sub) }
                             )
                         }
+                        if (isAdmin) {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val sec = currentBundle.classes.find { it.id == hwClassIdDraft }
+                                    val clean = hwSubjectDraft.trim()
+                                    if (sec != null && clean.isNotBlank()) {
+                                        val nextSubs = normalizeSubjectList(sec.subjects + clean)
+                                        requestConfirmation(
+                                            title = "Add Subject to ${sec.name}?",
+                                            message = "Add \"$clean\" to ${sec.name}'s subject list?",
+                                            type = "UPSERT_CLASS",
+                                            payload = mapOf("id" to sec.id, "subjects" to nextSubs),
+                                            notice = "Added \"$clean\" to ${sec.name}."
+                                        )
+                                    } else {
+                                        hwSubjectDraft = ""
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        if (hwSubjectDraft.isNotBlank() && hwSubjects.none { it.equals(hwSubjectDraft.trim(), ignoreCase = true) }) {
+                                            "+ Save \"${hwSubjectDraft.trim()}\""
+                                        } else {
+                                            "+ Add Subject"
+                                        },
+                                        color = ForestGreen,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            )
+                        }
                     }
-                    OutlinedTextField(value = hwSubjectDraft, onValueChange = { hwSubjectDraft = it }, label = { Text("Subject") }, singleLine = true)
+                    OutlinedTextField(value = hwSubjectDraft, onValueChange = { hwSubjectDraft = it }, label = { Text("Subject (or type new)") }, singleLine = true)
                     OutlinedTextField(value = hwTitleDraft, onValueChange = { hwTitleDraft = it }, label = { Text("Assignment Title") }, singleLine = true)
                     OutlinedTextField(value = hwDueDraft, onValueChange = { hwDueDraft = it }, label = { Text("Due Date (YYYY-MM-DD)") }, singleLine = true)
                 }
@@ -2692,7 +2802,7 @@ fun CampusApp() {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        if (stuGradeDraft.isNotBlank() && (sectionOptions.isNotEmpty() || isAdmin)) {
+                        if ((stuGradeDraft.isNotBlank() && sectionOptions.isNotEmpty()) || isAdmin) {
                             Box(
                                 modifier = Modifier
                                     .matchParentSize()
@@ -2724,12 +2834,22 @@ fun CampusApp() {
                                     }
                                 )
                             }
-                            if (isAdmin && stuGradeDraft.isNotBlank()) {
+                            if (isAdmin) {
                                 DropdownMenuItem(
-                                    text = { Text("+ Add Section in $stuGradeDraft", color = ForestGreen, fontWeight = FontWeight.SemiBold) },
+                                    text = {
+                                        Text(
+                                            if (stuGradeDraft.isNotBlank()) "+ Add Section in $stuGradeDraft" else "+ Add Section",
+                                            color = ForestGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
                                     onClick = {
                                         sectionDropdownExpanded = false
-                                        openSectionCreator(stuGradeDraft) { createdSecId ->
+                                        openSectionCreator(stuGradeDraft.ifBlank { gradeOptions.firstOrNull().orEmpty() }) { createdSecId ->
+                                            val createdSec = currentBundle.classes.find { it.id == createdSecId }
+                                            if (createdSec != null && createdSec.gradeLevel.isNotBlank()) {
+                                                stuGradeDraft = createdSec.gradeLevel
+                                            }
                                             stuClassIdDraft = createdSecId
                                             stuPresetSectionId = createdSecId
                                         }
@@ -2886,35 +3006,82 @@ fun CampusApp() {
 
     if (showSectionDialog) {
         var secTeacherDropdownExpanded by remember { mutableStateOf(false) }
+        var secGradeDropdownExpanded by remember { mutableStateOf(false) }
         val selectedTeacherLabel = currentBundle.teachers.find { it.id == clsTeacherIdDraft }?.fullName ?: "Unassigned"
         EduNexPopupDialog(
             onDismissRequest = {
                 showSectionDialog = false
                 onSectionCreatedCallback = null
             },
-            title = { Text(if (editingSectionId != null) "Edit Section" else "Add Section to $clsGradeDraft") },
+            title = {
+                Text(
+                    when {
+                        editingSectionId != null -> "Edit Section"
+                        clsGradeDraft.isNotBlank() -> "Add Section to $clsGradeDraft"
+                        else -> "Add Section"
+                    }
+                )
+            },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(
-                        value = clsGradeDraft,
-                        onValueChange = { nextGrade ->
-                            if (editingSectionId != null) {
-                                clsGradeDraft = nextGrade
-                                if (!clsDisplayNameManual) {
-                                    val g = nextGrade.trim()
-                                    val s = clsSectionDraft.trim()
-                                    clsDisplayNameDraft = if (g.isNotBlank() && s.isNotBlank()) "$g - $s" else ""
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = clsGradeDraft,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Class") },
+                            placeholder = { Text("Select or + Add Class") },
+                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Class") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clickable(enabled = allClassLabels.isNotEmpty() || isAdmin) {
+                                    secGradeDropdownExpanded = true
                                 }
+                        )
+                        DropdownMenu(
+                            expanded = secGradeDropdownExpanded,
+                            onDismissRequest = { secGradeDropdownExpanded = false }
+                        ) {
+                            allClassLabels.forEach { g ->
+                                DropdownMenuItem(
+                                    text = { Text(g) },
+                                    onClick = {
+                                        secGradeDropdownExpanded = false
+                                        clsGradeDraft = g
+                                        if (!clsDisplayNameManual) {
+                                            val s = clsSectionDraft.trim()
+                                            clsDisplayNameDraft = if (g.isNotBlank() && s.isNotBlank()) "$g - $s" else ""
+                                        }
+                                    }
+                                )
                             }
-                        },
-                        readOnly = editingSectionId == null,
-                        label = { Text("Class") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                            if (isAdmin) {
+                                DropdownMenuItem(
+                                    text = { Text("+ Add Class", color = ForestGreen, fontWeight = FontWeight.SemiBold) },
+                                    onClick = {
+                                        secGradeDropdownExpanded = false
+                                        selectedClassPresets = emptySet()
+                                        manualClassDraft = ""
+                                        onClassCreatedCallback = { newGrade ->
+                                            clsGradeDraft = newGrade
+                                            if (!clsDisplayNameManual) {
+                                                val s = clsSectionDraft.trim()
+                                                clsDisplayNameDraft = if (newGrade.isNotBlank() && s.isNotBlank()) "$newGrade - $s" else ""
+                                            }
+                                        }
+                                        showAddClassOnlyDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = clsSectionDraft,
                         onValueChange = { nextSec ->
@@ -3401,11 +3568,11 @@ fun CampusApp() {
                                 label = { Text(if (picked) "${sec.name} ✓" else sec.name) }
                             )
                         }
-                        if (isAdmin && allClassLabels.isNotEmpty()) {
+                        if (isAdmin) {
                             FilterChip(
                                 selected = false,
                                 onClick = {
-                                    openSectionCreator(allClassLabels.first()) { newSecId ->
+                                    openSectionCreator(allClassLabels.firstOrNull().orEmpty()) { newSecId ->
                                         if (!tchClassTeacherSectionIdsDraft.contains(newSecId)) {
                                             tchClassTeacherSectionIdsDraft = tchClassTeacherSectionIdsDraft + newSecId
                                         }
@@ -4483,7 +4650,7 @@ fun CampusApp() {
                                             }
                                         }
                                     }
-                                    if (feeGrades.isNotEmpty()) {
+                                    if (feeGrades.isNotEmpty() || isAdmin) {
                                         item {
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 item {
@@ -4506,10 +4673,27 @@ fun CampusApp() {
                                                         label = { Text(grade) }
                                                     )
                                                 }
+                                                if (isAdmin) {
+                                                    item {
+                                                        FilterChip(
+                                                            selected = false,
+                                                            onClick = {
+                                                                selectedClassPresets = emptySet()
+                                                                manualClassDraft = ""
+                                                                onClassCreatedCallback = { newGrade ->
+                                                                    feeFilterGrade = newGrade
+                                                                    feeFilterSectionId = "all"
+                                                                }
+                                                                showAddClassOnlyDialog = true
+                                                            },
+                                                            label = { Text("+ Add Class", color = ForestGreen, fontWeight = FontWeight.SemiBold) }
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    if (feeSections.isNotEmpty()) {
+                                    if (feeSections.isNotEmpty() || isAdmin) {
                                         item {
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 item {
@@ -4530,6 +4714,24 @@ fun CampusApp() {
                                                             )
                                                         }
                                                     )
+                                                }
+                                                if (isAdmin) {
+                                                    item {
+                                                        FilterChip(
+                                                            selected = false,
+                                                            onClick = {
+                                                                val presetGrade = if (feeFilterGrade != "all") feeFilterGrade else allClassLabels.firstOrNull().orEmpty()
+                                                                openSectionCreator(presetGrade) { newSecId ->
+                                                                    val createdSec = currentBundle.classes.find { it.id == newSecId }
+                                                                    if (createdSec != null && createdSec.gradeLevel.isNotBlank()) {
+                                                                        feeFilterGrade = createdSec.gradeLevel
+                                                                    }
+                                                                    feeFilterSectionId = newSecId
+                                                                }
+                                                            },
+                                                            label = { Text("+ Add Section", color = ForestGreen, fontWeight = FontWeight.SemiBold) }
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

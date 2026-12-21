@@ -116,6 +116,14 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
+  // Inline sub-creators inside QuickAddEntityModal selects
+  const [secAddingTeacher, setSecAddingTeacher] = useState(false);
+  const [inlineTchName, setInlineTchName] = useState('');
+  const [inlineTchPhone, setInlineTchPhone] = useState('');
+  const [stuAddingClass, setStuAddingClass] = useState(false);
+  const [inlineStuClassName, setInlineStuClassName] = useState('');
+  const [stuAddingSection, setStuAddingSection] = useState(false);
+  const [inlineStuSectionName, setInlineStuSectionName] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -133,6 +141,9 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setSecTeacherId('');
       setSecSubjects([...DEFAULT_SECTION_SUBJECTS]);
       setSecSubjectInput('');
+      setSecAddingTeacher(false);
+      setInlineTchName('');
+      setInlineTchPhone('');
     } else if (mode === 'teacher') {
       setTchFullName('');
       setTchPhone('');
@@ -175,6 +186,10 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setStuFeeAutoFilled(prefilled !== null);
       setStuPhotoUrl('');
       setStuPhotoKey('');
+      setStuAddingClass(false);
+      setInlineStuClassName('');
+      setStuAddingSection(false);
+      setInlineStuSectionName('');
     }
   }, [open, mode, presetGradeLevel, presetClassId, orderedClasses, bundle.classes, bundle.students, bundle.fees]);
 
@@ -530,6 +545,11 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       value={secGradeLevel}
                       onChange={(e) => {
                         const g = e.target.value;
+                        if (g === '__add_class__') {
+                          setSecCustomGradeMode(true);
+                          setSecGradeLevel('');
+                          return;
+                        }
                         setSecGradeLevel(g);
                         if (!secNameManual) {
                           setSecDisplayName(
@@ -545,6 +565,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                           {g}
                         </option>
                       ))}
+                      <option value="__add_class__">+ Add Class...</option>
                     </select>
                   )}
                 </div>
@@ -609,13 +630,22 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#526071] mb-1">
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-[#526071]">
                   Class Teacher (Optional)
                 </label>
                 <select
                   value={secTeacherId}
-                  onChange={(e) => setSecTeacherId(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__add_teacher__') {
+                      setSecAddingTeacher(true);
+                      setInlineTchName('');
+                      setInlineTchPhone('');
+                      return;
+                    }
+                    setSecTeacherId(val);
+                  }}
                   className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                 >
                   <option value="">Unassigned</option>
@@ -624,7 +654,77 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       {t.fullName}
                     </option>
                   ))}
+                  <option value="__add_teacher__">+ Add Teacher...</option>
                 </select>
+                {secAddingTeacher && (
+                  <div className="rounded-xl border border-[#1B4332]/30 bg-white p-3 space-y-2">
+                    <div className="text-[11px] font-semibold text-[#1B4332]">Quick Add Teacher</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={inlineTchName}
+                        onChange={(e) => setInlineTchName(e.target.value)}
+                        placeholder="Teacher Full Name"
+                        className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={inlineTchPhone}
+                        onChange={(e) => setInlineTchPhone(e.target.value)}
+                        placeholder="Phone (e.g. 03001234567)"
+                        className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSecAddingTeacher(false);
+                          setInlineTchName('');
+                          setInlineTchPhone('');
+                        }}
+                        className="rounded-lg border border-[#E5DFD3] px-2.5 py-1 text-[11px] font-medium text-[#526071]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!inlineTchName.trim() || !inlineTchPhone.trim()}
+                        onClick={() => {
+                          const newId = `tch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                          const fullName = inlineTchName.trim();
+                          const phone = inlineTchPhone.trim();
+                          onEnqueueMutation(
+                            'UPSERT_TEACHER',
+                            {
+                              id: newId,
+                              fullName,
+                              employeeNo: `FAC-${Date.now().toString().slice(-4)}`,
+                              phone,
+                              department: 'Academic Faculty',
+                              subjects: [],
+                              baseSalary: 4500,
+                              allowances: 0,
+                              deductions: 0,
+                              status: 'active',
+                              classTeacherSectionIds: [],
+                            },
+                            `Teacher "${fullName}" added.`,
+                            () => {
+                              setSecTeacherId(newId);
+                              setSecAddingTeacher(false);
+                              setInlineTchName('');
+                              setInlineTchPhone('');
+                            }
+                          );
+                        }}
+                        className="rounded-lg bg-[#1B4332] px-3 py-1 text-[11px] font-semibold text-[#FAF8F4] disabled:opacity-50"
+                      >
+                        Add &amp; Select
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2">
@@ -834,12 +934,13 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
           {mode === 'student' && (
             <div className="space-y-3">
-              {bundle.classes.length === 0 ? (
+              {bundle.classes.length === 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  Please add at least one Class &amp; Section before adding a student.
+                  No classes or sections yet — use <strong>+ Add Class...</strong> and{' '}
+                  <strong>+ Add Section...</strong> inside the dropdowns below to create them right here.
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
                       Student Full Name
@@ -933,10 +1034,16 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       Class
                     </label>
                     <select
-                      required
+                      required={!stuAddingClass}
                       value={stuGradeLevel}
                       onChange={(e) => {
                         const g = e.target.value;
+                        if (g === '__add_class__') {
+                          setStuAddingClass(true);
+                          setInlineStuClassName('');
+                          return;
+                        }
+                        setStuAddingClass(false);
                         setStuGradeLevel(g);
                         const matches = bundle.classes.filter(
                           (c) => (c.gradeLevel || c.name).trim().toLowerCase() === g.trim().toLowerCase()
@@ -969,17 +1076,65 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                           {g}
                         </option>
                       ))}
+                      {stuGradeLevel &&
+                        !orderedClasses.some(
+                          (g) => g.toLowerCase() === stuGradeLevel.trim().toLowerCase()
+                        ) && <option value={stuGradeLevel}>{stuGradeLevel}</option>}
+                      <option value="__add_class__">+ Add Class...</option>
                     </select>
+                    {stuAddingClass && (
+                      <div className="mt-1.5 flex gap-1.5">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={inlineStuClassName}
+                          onChange={(e) => setInlineStuClassName(e.target.value)}
+                          placeholder="e.g. Class 1 or PG"
+                          className="flex-1 min-w-0 rounded-lg border border-[#1B4332] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={!inlineStuClassName.trim()}
+                          onClick={() => {
+                            const clean = inlineStuClassName.trim().slice(0, 40);
+                            if (!clean) return;
+                            const merged = mergeClassLabels([...orderedClasses, clean]).sort(
+                              sortClassLabels
+                            );
+                            onEnqueueMutation(
+                              'UPDATE_INSTITUTE',
+                              { classCatalog: merged },
+                              `Added class "${clean}".`,
+                              () => {
+                                setStuGradeLevel(clean);
+                                setStuClassId('');
+                                setStuAddingClass(false);
+                                setInlineStuClassName('');
+                              }
+                            );
+                          }}
+                          className="shrink-0 rounded-lg bg-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
                       Section
                     </label>
                     <select
-                      required
+                      required={!stuAddingSection}
                       value={stuClassId}
                       onChange={(e) => {
                         const val = e.target.value;
+                        if (val === '__add_section__') {
+                          setStuAddingSection(true);
+                          setInlineStuSectionName('');
+                          return;
+                        }
+                        setStuAddingSection(false);
                         setStuClassId(val);
                         setStuRollNo(
                           val
@@ -999,11 +1154,14 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                           setStuFeeAutoFilled(prefilled !== null);
                         }
                       }}
-                      disabled={studentSectionsForGrade.length === 0}
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm disabled:opacity-60"
+                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                     >
                       <option value="">
-                        {studentSectionsForGrade.length === 0 ? 'No sections in class' : 'Select Section'}
+                        {!stuGradeLevel
+                          ? 'Select Class First'
+                          : studentSectionsForGrade.length === 0
+                          ? `No sections in ${stuGradeLevel}`
+                          : 'Select Section'}
                       </option>
                       {studentSectionsForGrade.map((sec) => (
                         <option key={sec.id} value={sec.id}>
@@ -1011,7 +1169,56 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                           {sec.room ? ` (${sec.room})` : ''}
                         </option>
                       ))}
+                      <option value="__add_section__">
+                        {stuGradeLevel ? `+ Add Section to ${stuGradeLevel}...` : '+ Add Section...'}
+                      </option>
                     </select>
+                    {stuAddingSection && (
+                      <div className="mt-1.5 flex gap-1.5">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={inlineStuSectionName}
+                          onChange={(e) => setInlineStuSectionName(e.target.value)}
+                          placeholder={stuGradeLevel ? 'e.g. A, Morning' : 'Section name (select class first)'}
+                          className="flex-1 min-w-0 rounded-lg border border-[#1B4332] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={!inlineStuSectionName.trim() || !stuGradeLevel.trim()}
+                          onClick={() => {
+                            const grade = stuGradeLevel.trim();
+                            const sec = inlineStuSectionName.trim();
+                            if (!grade || !sec) return;
+                            const id = `cls-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                            const displayName = `${grade} - ${sec}`;
+                            onEnqueueMutation(
+                              'UPSERT_CLASS',
+                              {
+                                id,
+                                gradeLevel: grade,
+                                section: sec,
+                                name: displayName,
+                                room: '',
+                                classTeacherId: '',
+                                subjects: [...DEFAULT_SECTION_SUBJECTS],
+                              },
+                              `Section "${displayName}" added.`,
+                              () => {
+                                setStuClassId(id);
+                                setStuRollNo('01');
+                                setStuRollAutoFilled(true);
+                                setStuAddingSection(false);
+                                setInlineStuSectionName('');
+                              }
+                            );
+                          }}
+                          className="shrink-0 rounded-lg bg-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
@@ -1088,21 +1295,18 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       </p>
                     )}
                   </div>
-                </div>
-              )}
-              {bundle.classes.length > 0 && (
-                <StudentPhotoPicker
-                  compact
-                  name={stuFullName}
-                  photoUrl={stuPhotoUrl}
-                  photoKey={stuPhotoKey}
-                  token={token}
-                  onChange={(next) => {
-                    setStuPhotoUrl(next.photoUrl);
-                    setStuPhotoKey(next.photoKey);
-                  }}
-                />
-              )}
+              </div>
+              <StudentPhotoPicker
+                compact
+                name={stuFullName}
+                photoUrl={stuPhotoUrl}
+                photoKey={stuPhotoKey}
+                token={token}
+                onChange={(next) => {
+                  setStuPhotoUrl(next.photoUrl);
+                  setStuPhotoKey(next.photoKey);
+                }}
+              />
             </div>
           )}
 

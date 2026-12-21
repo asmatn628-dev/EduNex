@@ -9,16 +9,27 @@ import { exportStudentReportCardPdf } from '../services/pdfGenerator';
 import { groupStudentsBySection } from '../utils/rollNo';
 import { FileText } from 'lucide-react';
 
+import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
+
 interface AnalyticsModuleProps {
   bundle: InstituteBundle;
   effectiveRole: UserRole;
   focusedStudentId?: string;
+  onQuickAdd?: (
+    mode: QuickAddEntityMode,
+    options: {
+      presetGradeLevel?: string;
+      presetClassId?: string;
+      onCreated: (res: QuickAddCreatedResult) => void;
+    }
+  ) => void;
 }
 
 export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
   bundle,
   effectiveRole,
   focusedStudentId,
+  onQuickAdd,
 }) => {
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     focusedStudentId || bundle.students[0]?.id || ''
@@ -101,8 +112,21 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
 
   if (!student) {
     return (
-      <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center text-sm text-[#526071]">
-        Add students and record assessment scores to view academic analytics.
+      <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center text-sm text-[#526071] space-y-3">
+        <p>Add students and record assessment scores to view academic analytics.</p>
+        {effectiveRole === 'admin' && onQuickAdd && (
+          <button
+            type="button"
+            onClick={() =>
+              onQuickAdd('student', {
+                onCreated: (res) => setSelectedStudentId(res.id),
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[38px]"
+          >
+            + Add Student
+          </button>
+        )}
       </div>
     );
   }
@@ -123,7 +147,17 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
           {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
             <select
               value={student.id}
-              onChange={(e) => setSelectedStudentId(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__add_student__' && onQuickAdd) {
+                  onQuickAdd('student', {
+                    presetClassId: student.classId || undefined,
+                    onCreated: (res) => setSelectedStudentId(res.id),
+                  });
+                  return;
+                }
+                setSelectedStudentId(val);
+              }}
               className="rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm font-medium focus:outline-none focus:border-[#1B4332]"
             >
               {groupStudentsBySection(bundle.students, bundle.classes).map((group) => (
@@ -135,6 +169,9 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
                   ))}
                 </optgroup>
               ))}
+              {effectiveRole === 'admin' && onQuickAdd && (
+                <option value="__add_student__">+ Add Student...</option>
+              )}
             </select>
           )}
 

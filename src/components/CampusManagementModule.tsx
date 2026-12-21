@@ -2018,7 +2018,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               </div>
               <select
                 value={stuFilterClassId}
-                onChange={(e) => setStuFilterClassId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__add_section__' && onQuickAdd) {
+                    onQuickAdd('section', {
+                      onCreated: (res) => setStuFilterClassId(res.id),
+                    });
+                    return;
+                  }
+                  setStuFilterClassId(val);
+                }}
                 className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
                 <option value="all">{teacherMode ? 'All My Classes' : 'All Classes'}</option>
@@ -2027,6 +2036,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     {c.name}
                   </option>
                 ))}
+                {!teacherMode && onQuickAdd && (
+                  <option value="__add_section__">+ Add Section...</option>
+                )}
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-2">

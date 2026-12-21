@@ -82,6 +82,7 @@ interface GradesAndHomeworkModuleProps {
       onCreated: (res: QuickAddCreatedResult) => void;
     }
   ) => void;
+  onAddSubjectToSection?: (classId: string, subjectName: string) => void;
 }
 
 export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = ({
@@ -96,6 +97,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   onToggleHomework,
   onOpenStudent,
   onQuickAdd,
+  onAddSubjectToSection,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'gradebook' | 'testing' | 'homework'>('gradebook');
@@ -109,6 +111,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [reviewingHwId, setReviewingHwId] = useState<string | null>(null);
   const [hwReviewNotes, setHwReviewNotes] = useState<Record<string, string>>({});
   const [page, setPage] = useState(1);
+  const [addingFilterSubject, setAddingFilterSubject] = useState(false);
+  const [newFilterSubject, setNewFilterSubject] = useState('');
+  const [gSubjectCustomMode, setGSubjectCustomMode] = useState(false);
+  const [hwSubjectCustomMode, setHwSubjectCustomMode] = useState(false);
   const pageSize = 10;
 
   // Section-configured subjects across the institute + logged assessments/homework
@@ -735,11 +741,20 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       {/* Filters */}
       <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          {bundle.classes.length > 0 && (
+          {(bundle.classes.length > 0 || (effectiveRole === 'admin' && onQuickAdd)) && (
             <select
               value={selectedClassId}
               onChange={(e) => {
                 const nextClsId = e.target.value;
+                if (nextClsId === '__add_section__' && onQuickAdd) {
+                  onQuickAdd('section', {
+                    onCreated: (res) => {
+                      setSelectedClassId(res.id);
+                      setPage(1);
+                    },
+                  });
+                  return;
+                }
                 setSelectedClassId(nextClsId);
                 if (nextClsId !== 'all' && selectedSubjectFilter !== 'all') {
                   const nextCls = bundle.classes.find((c) => c.id === nextClsId);
@@ -760,6 +775,9 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   {c.name}
                 </option>
               ))}
+              {effectiveRole === 'admin' && onQuickAdd && (
+                <option value="__add_section__">+ Add Section...</option>
+              )}
             </select>
           )}
 
@@ -780,7 +798,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           <select
             value={selectedSubjectFilter}
             onChange={(e) => {
-              setSelectedSubjectFilter(e.target.value);
+              const val = e.target.value;
+              if (val === '__add_subject__') {
+                setAddingFilterSubject(true);
+                setNewFilterSubject('');
+                return;
+              }
+              setSelectedSubjectFilter(val);
               setPage(1);
             }}
             className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
@@ -791,7 +815,51 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 {subName}
               </option>
             ))}
+            {canEdit && (onAddSubjectToSection || (effectiveRole === 'admin' && onQuickAdd)) && (
+              <option value="__add_subject__">+ Add Subject...</option>
+            )}
           </select>
+          {addingFilterSubject && (
+            <div className="inline-flex items-center gap-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={newFilterSubject}
+                onChange={(e) => setNewFilterSubject(e.target.value)}
+                placeholder="New subject..."
+                className="rounded-xl border border-[#1B4332] bg-white px-3 py-1.5 text-sm w-36 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!newFilterSubject.trim()}
+                onClick={() => {
+                  const clean = newFilterSubject.trim();
+                  const targetClassId =
+                    selectedClassId !== 'all' ? selectedClassId : bundle.classes[0]?.id || '';
+                  if (clean && targetClassId && onAddSubjectToSection) {
+                    onAddSubjectToSection(targetClassId, clean);
+                    setSelectedSubjectFilter(clean);
+                    setPage(1);
+                  }
+                  setNewFilterSubject('');
+                  setAddingFilterSubject(false);
+                }}
+                className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
+              >
+                Add
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewFilterSubject('');
+                  setAddingFilterSubject(false);
+                }}
+                className="rounded-xl border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-xs font-medium text-[#526071]"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
 
           {subTab === 'homework' && (
             <select
@@ -1014,11 +1082,30 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Subject</label>
-              {gradeSubjectOptions.length > 0 ? (
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-[#526071]">Subject</label>
+                {gSubjectCustomMode && gradeSubjectOptions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setGSubjectCustomMode(false)}
+                    className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                  >
+                    Choose list
+                  </button>
+                )}
+              </div>
+              {gradeSubjectOptions.length > 0 && !gSubjectCustomMode ? (
                 <select
-                  value={gSubject}
-                  onChange={(e) => setGSubject(e.target.value)}
+                  value={gradeSubjectOptions.includes(gSubject) ? gSubject : gSubject || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__add_subject__') {
+                      setGSubjectCustomMode(true);
+                      setGSubject('');
+                      return;
+                    }
+                    setGSubject(val);
+                  }}
                   className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                 >
                   {gradeSubjectOptions.map((subName) => (
@@ -1026,16 +1113,36 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       {subName}
                     </option>
                   ))}
+                  {gSubject && !gradeSubjectOptions.includes(gSubject) && (
+                    <option value={gSubject}>{gSubject}</option>
+                  )}
+                  <option value="__add_subject__">+ Add Subject...</option>
                 </select>
               ) : (
-                <input
-                  type="text"
-                  required
-                  value={gSubject}
-                  onChange={(e) => setGSubject(e.target.value)}
-                  placeholder="Enter subject name"
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    autoFocus={gSubjectCustomMode}
+                    value={gSubject}
+                    onChange={(e) => setGSubject(e.target.value)}
+                    placeholder="Enter new subject"
+                    className="flex-1 min-w-0 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                  {onAddSubjectToSection && selectedGradeStudent?.classId && (
+                    <button
+                      type="button"
+                      disabled={!gSubject.trim()}
+                      onClick={() => {
+                        onAddSubjectToSection(selectedGradeStudent.classId, gSubject.trim());
+                        setGSubjectCustomMode(false);
+                      }}
+                      className="shrink-0 rounded-xl border border-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             <div>
@@ -2028,11 +2135,30 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Subject</label>
-                  {hwSubjectOptions.length > 0 ? (
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-[#526071]">Subject</label>
+                    {hwSubjectCustomMode && hwSubjectOptions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setHwSubjectCustomMode(false)}
+                        className="text-[11px] font-semibold text-[#1B4332] hover:underline"
+                      >
+                        Choose list
+                      </button>
+                    )}
+                  </div>
+                  {hwSubjectOptions.length > 0 && !hwSubjectCustomMode ? (
                     <select
-                      value={hwSubject}
-                      onChange={(e) => setHwSubject(e.target.value)}
+                      value={hwSubjectOptions.includes(hwSubject) ? hwSubject : hwSubject || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__add_subject__') {
+                          setHwSubjectCustomMode(true);
+                          setHwSubject('');
+                          return;
+                        }
+                        setHwSubject(val);
+                      }}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                     >
                       {hwSubjectOptions.map((subName) => (
@@ -2040,16 +2166,36 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                           {subName}
                         </option>
                       ))}
+                      {hwSubject && !hwSubjectOptions.includes(hwSubject) && (
+                        <option value={hwSubject}>{hwSubject}</option>
+                      )}
+                      <option value="__add_subject__">+ Add Subject...</option>
                     </select>
                   ) : (
-                    <input
-                      type="text"
-                      required
-                      value={hwSubject}
-                      onChange={(e) => setHwSubject(e.target.value)}
-                      placeholder="Enter subject name"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        required
+                        autoFocus={hwSubjectCustomMode}
+                        value={hwSubject}
+                        onChange={(e) => setHwSubject(e.target.value)}
+                        placeholder="Enter new subject"
+                        className="flex-1 min-w-0 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                      />
+                      {onAddSubjectToSection && hwClassId && (
+                        <button
+                          type="button"
+                          disabled={!hwSubject.trim()}
+                          onClick={() => {
+                            onAddSubjectToSection(hwClassId, hwSubject.trim());
+                            setHwSubjectCustomMode(false);
+                          }}
+                          className="shrink-0 rounded-xl border border-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
                 <div>
