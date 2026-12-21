@@ -156,27 +156,39 @@ export function getSectionSubjectsWithCatalog(params: {
 }): { names: string[]; defaultMaxByKey: Record<string, number> } {
   const { cls, subjects = [], extraSubjects = [] } = params;
   const defaultMaxByKey: Record<string, number> = {};
-  const fromCatalog: string[] = [];
+  const explicitCatalog: string[] = [];
+  const gradeFallbackCatalog: string[] = [];
 
   for (const rec of subjects) {
     if (rec.status === 'archived') continue;
-    const linkedById = Array.isArray(rec.classIds) && rec.classIds.includes(cls.id);
+    const hasExplicitClassIds = Array.isArray(rec.classIds) && rec.classIds.length > 0;
+    const linkedById = hasExplicitClassIds && rec.classIds.includes(cls.id);
     const linkedByGrade =
-      (!Array.isArray(rec.classIds) || rec.classIds.length === 0) &&
+      !hasExplicitClassIds &&
       Boolean(rec.gradeLevel) &&
       rec.gradeLevel!.trim().toLowerCase() === (cls.gradeLevel || '').trim().toLowerCase();
     const key = rec.name.trim().toLowerCase();
     if (key && Number.isFinite(rec.maxScore) && rec.maxScore > 0) {
       defaultMaxByKey[key] = Math.round(rec.maxScore);
     }
-    if (linkedById || linkedByGrade) {
-      fromCatalog.push(rec.name);
+    if (linkedById) {
+      explicitCatalog.push(rec.name);
+    } else if (linkedByGrade) {
+      gradeFallbackCatalog.push(rec.name);
     }
   }
 
-  const base = getEffectiveSectionSubjects(cls);
-  // If section explicitly lists subjects, preserve that order and append any catalog-linked extras
-  const names = normalizeSubjectList([...base, ...fromCatalog, ...extraSubjects]);
+  // Strictly use subjects actually added to THIS section.
+  // Only fall back to grade-level catalog subjects (with empty classIds) when the section has zero explicit subjects.
+  const explicitSection = normalizeSubjectList(cls.subjects);
+  const resolvedBase =
+    explicitSection.length > 0 || explicitCatalog.length > 0
+      ? [...explicitSection, ...explicitCatalog]
+      : gradeFallbackCatalog.length > 0
+      ? gradeFallbackCatalog
+      : getEffectiveSectionSubjects(cls);
+
+  const names = normalizeSubjectList([...resolvedBase, ...extraSubjects]);
   return { names, defaultMaxByKey };
 }
 
@@ -272,9 +284,31 @@ export function resolveMarksheetScope(params: {
     }
   }
 
-  const allSubjects = Array.from(subjectMap.values()).map((item) => ({
+  // Sort subjects so shared subjects (taken by ALL sections) appear FIRST,
+  // and section-specific subjects (e.g. Biology vs Math) appear at the LAST columns.
+  const rawSubjects = Array.from(subjectMap.values()).map((item) => ({
     ...item,
     isSharedByAllSections: item.sectionIds.length === sections.length,
+  }));
+  const orderIndex = new Map(rawSubjects.map((s, idx) => [s.key, idx]));
+  const allSubjects = [...rawSubjects].sort((a, b) => {
+    if (a.isSharedByAllSections !== b.isSharedByAllSections) {
+      return a.isSharedByAllSections ? -1 : 1;
+    }
+    if (a.sectionIds.length !== b.sectionIds.length) {
+      return b.sectionIds.length - a.sectionIds.length;
+    }
+    return (orderIndex.get(a.key) ?? 0) - (orderIndex.get(b.key) ?? 0);
+  });
+
+  const sortedRankByKey = new Map(allSubjects.map((s, idx) => [s.key, idx]));
+  const orderedBreakdowns = sectionBreakdowns.map((br) => ({
+    ...br,
+    subjects: [...br.subjects].sort(
+      (a, b) =>
+        (sortedRankByKey.get(a.trim().toLowerCase()) ?? 999) -
+        (sortedRankByKey.get(b.trim().toLowerCase()) ?? 999)
+    ),
   }));
 
   const subjectsDifferAcrossSections =
@@ -288,9 +322,222 @@ export function resolveMarksheetScope(params: {
     sections,
     students: activeStudents,
     allSubjects,
-    sectionBreakdowns,
+    sectionBreakdowns: orderedBreakdowns,
     subjectsDifferAcrossSections,
   };
+}
+
+export interface MarksheetSubjectGroup {
+  key: string;
+  sections: ClassSection[];
+  sectionLabels: string[];
+  label: string;
+  subjects: string[];
+  students: StudentRecord[];
+}
+
+/**
+ * Groups sections that share the exact same selected subject list so each rendered
+ * mark sheet table contains ONLY the subjects added to those sections (zero N/A columns),
+ * with shared subjects ordered first and unique subjects at the last columns.
+ */
+export function buildMarksheetSubjectGroups(params: {
+  scope: ResolvedMarksheetScope;
+  selectedSubjects: ReadonlyArray<string>;
+  customSubjectKeys?: ReadonlyArray<string>;
+  forceSeparatePerSection?: boolean;
+}): MarksheetSubjectGroup[] {
+  const {
+    scope,
+    selectedSubjects,
+    customSubjectKeys = [],
+    forceSeparatePerSection = false,
+  } = params;
+
+  const customSet = new Set(customSubjectKeys.map((k) => k.trim().toLowerCase()));
+  const infoByKey = new Map(scope.allSubjects.map((s) => [s.key, s]));
+
+  const orderedSelected = [...selectedSubjects].sort((a, b) => {
+    const infoA = infoByKey.get(a.trim().toLowerCase());
+    const infoB = infoByKey.get(b.trim().toLowerCase());
+    const sharedA = infoA?.isSharedByAllSections ?? customSet.has(a.trim().toLowerCase());
+    const sharedB = infoB?.isSharedByAllSections ?? customSet.has(b.trim().toLowerCase());
+    if (sharedA !== sharedB) return sharedA ? -1 : 1;
+    const countA = infoA?.sectionIds.length ?? scope.sections.length;
+    const countB = infoB?.sectionIds.length ?? scope.sections.length;
+    if (countA !== countB) return countB - countA;
+    return 0;
+  });
+
+  if (scope.sections.length <= 1) {
+    const sec = scope.sections[0];
+    const secSubs = sec
+      ? orderedSelected.filter((sub) =>
+          isSubjectOfferedInSection({
+            subject: sub,
+            classId: sec.id,
+            subjectInfoByKey: infoByKey,
+            isCustomSubject: customSet.has(sub.trim().toLowerCase()),
+          })
+        )
+      : orderedSelected;
+    return [
+      {
+        key: sec?.id || 'single',
+        sections: scope.sections,
+        sectionLabels: scope.sections.map((s) => getShortSectionLabel(s)),
+        label: scope.label,
+        subjects: secSubs.length > 0 ? secSubs : orderedSelected,
+        students: scope.students,
+      },
+    ];
+  }
+
+  if (forceSeparatePerSection) {
+    return scope.sections.map((sec) => {
+      const secSubs = orderedSelected.filter((sub) =>
+        isSubjectOfferedInSection({
+          subject: sub,
+          classId: sec.id,
+          subjectInfoByKey: infoByKey,
+          isCustomSubject: customSet.has(sub.trim().toLowerCase()),
+        })
+      );
+      const secStudents = scope.students.filter((st) => st.classId === sec.id);
+      return {
+        key: sec.id,
+        sections: [sec],
+        sectionLabels: [getShortSectionLabel(sec)],
+        label: sec.name,
+        subjects: secSubs,
+        students: secStudents,
+      };
+    });
+  }
+
+  // Group sections with identical selected subjects to eliminate all N/A columns
+  const groupMap = new Map<string, { sections: ClassSection[]; subjects: string[] }>();
+  for (const sec of scope.sections) {
+    const secSubs = orderedSelected.filter((sub) =>
+      isSubjectOfferedInSection({
+        subject: sub,
+        classId: sec.id,
+        subjectInfoByKey: infoByKey,
+        isCustomSubject: customSet.has(sub.trim().toLowerCase()),
+      })
+    );
+    const sig = secSubs.map((s) => s.trim().toLowerCase()).join('|');
+    const existing = groupMap.get(sig);
+    if (existing) {
+      existing.sections.push(sec);
+    } else {
+      groupMap.set(sig, { sections: [sec], subjects: secSubs });
+    }
+  }
+
+  const out: MarksheetSubjectGroup[] = [];
+  for (const [sig, entry] of groupMap.entries()) {
+    const ids = new Set(entry.sections.map((s) => s.id));
+    const secLabels = entry.sections.map((s) => getShortSectionLabel(s));
+    const groupLabel =
+      entry.sections.length === scope.sections.length
+        ? scope.label
+        : entry.sections.length === 1
+        ? entry.sections[0].name
+        : `${scope.gradeLevel} — Sec ${secLabels.join(', ')}`;
+    out.push({
+      key: sig || entry.sections.map((s) => s.id).join('-'),
+      sections: entry.sections,
+      sectionLabels: secLabels,
+      label: groupLabel,
+      subjects: entry.subjects,
+      students: scope.students.filter((st) => ids.has(st.classId)),
+    });
+  }
+  return out;
+}
+
+export function getSectionExtraBlankCount(params: {
+  classId: string;
+  defaultExtraBlankRows?: number;
+  extraBlankRowsBySection?: Readonly<Record<string, number>>;
+}): number {
+  const { classId, defaultExtraBlankRows = 0, extraBlankRowsBySection } = params;
+  const raw =
+    extraBlankRowsBySection && Object.prototype.hasOwnProperty.call(extraBlankRowsBySection, classId)
+      ? extraBlankRowsBySection[classId]
+      : defaultExtraBlankRows;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(15, Math.round(num)));
+}
+
+export interface MarksheetBodyRowSlot {
+  student: StudentRecord | null;
+  classId: string;
+  sectionLabel: string;
+  isBlankExtra: boolean;
+}
+
+/**
+ * Emits students grouped section-by-section, appending each section's configured
+ * empty blank rows immediately after that section's own students.
+ */
+export function buildMarksheetGroupRowSlots(params: {
+  sections: ReadonlyArray<ClassSection>;
+  students: ReadonlyArray<StudentRecord>;
+  defaultExtraBlankRows?: number;
+  extraBlankRowsBySection?: Readonly<Record<string, number>>;
+}): MarksheetBodyRowSlot[] {
+  const {
+    sections,
+    students,
+    defaultExtraBlankRows = 0,
+    extraBlankRowsBySection,
+  } = params;
+
+  const slots: MarksheetBodyRowSlot[] = [];
+  const handledStudentIds = new Set<string>();
+
+  for (const sec of sections) {
+    const secLabel = getShortSectionLabel(sec);
+    const secStudents = students.filter((s) => s.classId === sec.id);
+    for (const stu of secStudents) {
+      handledStudentIds.add(stu.id);
+      slots.push({
+        student: stu,
+        classId: sec.id,
+        sectionLabel: secLabel,
+        isBlankExtra: false,
+      });
+    }
+    const extraCount = getSectionExtraBlankCount({
+      classId: sec.id,
+      defaultExtraBlankRows,
+      extraBlankRowsBySection,
+    });
+    for (let i = 0; i < extraCount; i++) {
+      slots.push({
+        student: null,
+        classId: sec.id,
+        sectionLabel: secLabel,
+        isBlankExtra: true,
+      });
+    }
+  }
+
+  for (const stu of students) {
+    if (!handledStudentIds.has(stu.id)) {
+      slots.push({
+        student: stu,
+        classId: stu.classId,
+        sectionLabel: stu.section || '—',
+        isBlankExtra: false,
+      });
+    }
+  }
+
+  return slots;
 }
 
 export function formatSubjectSectionBadge(

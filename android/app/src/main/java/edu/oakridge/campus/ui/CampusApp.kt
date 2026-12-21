@@ -609,7 +609,6 @@ fun CampusApp() {
         var identifier by remember { mutableStateOf("") }
         var password by remember { mutableStateOf("") }
         var showPw by remember { mutableStateOf(false) }
-        var institutes by remember { mutableStateOf<List<PublicInstitute>>(emptyList()) }
 
         // Create Admin state
         var instType by remember { mutableStateOf("School") }
@@ -700,13 +699,6 @@ fun CampusApp() {
                 }
                 googleLoading = false
             }
-        }
-
-        LaunchedEffect(showEndpointDialog) {
-            runCatching { repo.fetchPublicInstitutes() }
-                .onSuccess {
-                    institutes = it
-                }
         }
 
         BackHandler(enabled = authMode == "create" && pendingSelection == null && !showEndpointDialog) {
@@ -971,33 +963,6 @@ fun CampusApp() {
                                 }
                             }
 
-                            if (institutes.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Active Institutions (${institutes.size})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = SlateMuted
-                                )
-                                institutes.take(4).forEach { inst ->
-                                    Card(
-                                        border = BorderStroke(1.dp, HairlineBorder),
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp).fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column {
-                                                Text(inst.name, fontWeight = FontWeight.SemiBold, color = SlateInk)
-                                                Text("${inst.instituteType} · ${inst.studentCount} students", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
-                                            }
-                                            Text(inst.code, fontWeight = FontWeight.Bold, color = ForestGreen)
-                                        }
-                                    }
-                                }
-                            }
                         } else {
                             Text(
                                 "Register your School, Academy, College, or Coaching Center as Administrator.",
@@ -1117,7 +1082,7 @@ fun CampusApp() {
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
-                                value = if (googleSetup != null) googleSetup!!.email else adminEmail,
+                                value = googleSetup?.email ?: adminEmail,
                                 onValueChange = { if (googleSetup == null) adminEmail = it },
                                 readOnly = googleSetup != null,
                                 label = { Text("Admin Email (For updates only)") },
@@ -1183,8 +1148,9 @@ fun CampusApp() {
                                                     firebaseIdToken = activeGoogle?.idToken
                                                 )
                                             } catch (err: UnauthorizedException) {
-                                                if (!activeGoogle?.refreshToken.isNullOrBlank()) {
-                                                    val freshToken = repo.refreshFirebaseIdToken(activeGoogle!!.refreshToken!!)
+                                                val refreshTok = activeGoogle?.refreshToken
+                                                if (activeGoogle != null && !refreshTok.isNullOrBlank()) {
+                                                    val freshToken = repo.refreshFirebaseIdToken(refreshTok)
                                                     val updatedGoogle = activeGoogle.copy(idToken = freshToken)
                                                     repo.savePendingGoogleSetup(updatedGoogle)
                                                     googleSetup = updatedGoogle
@@ -1234,7 +1200,7 @@ fun CampusApp() {
         return
     }
 
-    val currentAuth = auth!!
+    val currentAuth = auth ?: return
 
     // Mandatory password update dialog if mustChangePassword
     if (currentAuth.user.mustChangePassword || showPasswordDialog) {
@@ -1515,8 +1481,9 @@ fun CampusApp() {
         } ?: currentBundle.classes.firstOrNull { it.id != sampleSec?.id }
         promoteTargetSectionId = matchingSec?.id.orEmpty()
         promoteMergeTargetId = currentBundle.classes.firstOrNull { !sectionIds.contains(it.id) }?.id.orEmpty()
-        promoteTargetYear = if (!sampleSec?.academicYear.isNullOrBlank()) {
-            advanceYearRange(sampleSec!!.academicYear)
+        val sampleYear = sampleSec?.academicYear
+        promoteTargetYear = if (!sampleYear.isNullOrBlank()) {
+            advanceYearRange(sampleYear)
         } else {
             defaultClassYearNow()
         }
@@ -1608,6 +1575,7 @@ fun CampusApp() {
         )
     }
     var showPdfOptionsDialog by remember { mutableStateOf(false) }
+    var showMarkSheetsDialog by remember { mutableStateOf(false) }
     fun savePdfDesignSettings(next: PdfDesignSettings) {
         pdfDesignSettings = next
         pdfPrefs.edit()
@@ -1831,7 +1799,7 @@ fun CampusApp() {
             }
             testSubjectsDraft = subjects
             testMaxScoresDraft = maxMap
-            val srcName = latest.first().assessmentName
+            val srcName = latest.firstOrNull()?.assessmentName.orEmpty()
             testAutoFillHint = if (sectionTests.isNotEmpty()) {
                 "Auto-filled from previous test \"$srcName\"."
             } else {
@@ -2144,7 +2112,7 @@ fun CampusApp() {
                                         val sec = currentBundle.classes.find { it.id == s.classId }
                                         val subs = getEffectiveSectionSubjects(sec)
                                         if (subs.none { it.equals(grdSubjectDraft, ignoreCase = true) }) {
-                                            grdSubjectDraft = subs.first()
+                                            grdSubjectDraft = subs.firstOrNull() ?: "Urdu"
                                         }
                                     },
                                     label = { Text(s.fullName) }
@@ -2160,7 +2128,7 @@ fun CampusApp() {
                                             val sec = currentBundle.classes.find { it.id == newStu?.classId }
                                             val subs = getEffectiveSectionSubjects(sec)
                                             if (subs.none { it.equals(grdSubjectDraft, ignoreCase = true) }) {
-                                                grdSubjectDraft = subs.first()
+                                                grdSubjectDraft = subs.firstOrNull() ?: "Urdu"
                                             }
                                         }
                                     },
@@ -2610,7 +2578,7 @@ fun CampusApp() {
                                     hwClassIdDraft = cls.id
                                     val subs = getEffectiveSectionSubjects(cls)
                                     if (subs.none { it.equals(hwSubjectDraft, ignoreCase = true) }) {
-                                        hwSubjectDraft = subs.first()
+                                        hwSubjectDraft = subs.firstOrNull() ?: "Urdu"
                                     }
                                 },
                                 label = { Text(cls.name) }
@@ -2625,7 +2593,7 @@ fun CampusApp() {
                                         val sec = currentBundle.classes.find { it.id == createdSecId }
                                         val subs = getEffectiveSectionSubjects(sec)
                                         if (subs.none { it.equals(hwSubjectDraft, ignoreCase = true) }) {
-                                            hwSubjectDraft = subs.first()
+                                            hwSubjectDraft = subs.firstOrNull() ?: "Urdu"
                                         }
                                     }
                                 },
@@ -2708,6 +2676,18 @@ fun CampusApp() {
             dismissButton = {
                 TextButton(onClick = { showHomeworkDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showMarkSheetsDialog) {
+        MarkSheetsDialog(
+            bundle = currentBundle,
+            auth = currentAuth,
+            repo = repo,
+            pdfDesignSettings = pdfDesignSettings,
+            onSaveBatchMutations = { items, notice -> commitBatchMutations(items, notice) },
+            onUnauthorized = { handleUnauthorized() },
+            onDismiss = { showMarkSheetsDialog = false }
         )
     }
 
@@ -4149,7 +4129,8 @@ fun CampusApp() {
                                             promoteTargetGrade = g
                                             val firstSec = currentBundle.classes.firstOrNull { it.gradeLevel.equals(g, ignoreCase = true) }
                                             promoteTargetSectionId = firstSec?.id.orEmpty()
-                                            if (!firstSec?.academicYear.isNullOrBlank()) promoteTargetYear = firstSec!!.academicYear
+                                            val firstYear = firstSec?.academicYear
+                                            if (!firstYear.isNullOrBlank()) promoteTargetYear = firstYear
                                         }
                                     )
                                 }
@@ -4590,7 +4571,8 @@ fun CampusApp() {
         !showNoticeDialog &&
         overviewStudentId == null &&
         overviewTeacherId == null &&
-        !showPendingSyncDialog
+        !showPendingSyncDialog &&
+        !showMarkSheetsDialog
 
     fun goBackFromMain() {
         when {
@@ -4703,7 +4685,7 @@ fun CampusApp() {
                     isSun || dateStr in holidayDates
                 }
             val totalHolidayCount = max(holidayDates.size, sundayHolidayCount)
-            val attended = workingAttRecs.count { it.status == "present" || it.status == "late" || it.status == "excused" }
+            val attended = workingAttRecs.count { it.status == "present" || it.status == "late" || it.status == "excused" || it.status == "leave" }
             val attRate = if (workingAttRecs.isNotEmpty()) ((attended * 100.0) / workingAttRecs.size).roundToInt() else 100
             val stuGrades = currentBundle.grades.filter { it.studentId == stu.id }
             val avgPct = if (stuGrades.isNotEmpty()) stuGrades.map { it.percentage }.average().roundToInt() else 0
@@ -5465,7 +5447,7 @@ fun CampusApp() {
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         listOf("present" to "Present", "late" to "Late", "absent" to "Absent", "excused" to "Leave").forEach { (status, btnLabel) ->
-                                            val isSelected = att?.status == status
+                                            val isSelected = att?.status == status || (status == "excused" && att?.status == "leave")
                                             OutlinedButton(
                                                 onClick = {
                                                     commitMutation(
@@ -6069,6 +6051,21 @@ fun CampusApp() {
                                                 ) {
                                                     Text("+ New Class Test (Multi-Subject)", color = WarmCream)
                                                 }
+                                                OutlinedButton(
+                                                    enabled = currentBundle.classes.isNotEmpty(),
+                                                    onClick = { showMarkSheetsDialog = true },
+                                                    border = BorderStroke(1.dp, ForestGreen),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.AutoAwesome,
+                                                        contentDescription = null,
+                                                        tint = ForestGreen,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Mark Sheets & AI Scan", color = ForestGreen, fontWeight = FontWeight.SemiBold)
+                                                }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     OutlinedButton(
                                                         enabled = currentBundle.students.isNotEmpty() || isAdmin,
@@ -6077,7 +6074,7 @@ fun CampusApp() {
                                                             val firstSec = currentBundle.classes.find { it.id == firstStu?.classId }
                                                             editingGradeId = null
                                                             grdStudentIdDraft = firstStu?.id.orEmpty()
-                                                            grdSubjectDraft = getEffectiveSectionSubjects(firstSec).first()
+                                                            grdSubjectDraft = getEffectiveSectionSubjects(firstSec).firstOrNull() ?: "Urdu"
                                                             grdAssessDraft = ""
                                                             grdScoreDraft = "85"
                                                             grdMaxDraft = "100"
@@ -6092,7 +6089,7 @@ fun CampusApp() {
                                                         onClick = {
                                                             val firstSec = currentBundle.classes.firstOrNull()
                                                             hwClassIdDraft = firstSec?.id.orEmpty()
-                                                            hwSubjectDraft = getEffectiveSectionSubjects(firstSec).first()
+                                                            hwSubjectDraft = getEffectiveSectionSubjects(firstSec).firstOrNull() ?: "Urdu"
                                                             hwTitleDraft = ""
                                                             showHomeworkDialog = true
                                                         },

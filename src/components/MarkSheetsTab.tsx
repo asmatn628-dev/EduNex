@@ -25,9 +25,12 @@ import { usePdfDesign } from '../context/PdfDesignContext';
 import type { ResolvedClassTest } from '../utils/classTests';
 import {
   buildBatchGradesFromDetectedReview,
+  buildMarksheetGroupRowSlots,
   buildMarksheetScopeOptions,
+  buildMarksheetSubjectGroups,
   buildSectionBreakdownLines,
   formatSubjectSectionBadge,
+  getSectionExtraBlankCount,
   getShortSectionLabel,
   isSubjectOfferedInSection,
   normalizeDetectedMarksheet,
@@ -212,8 +215,9 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
   const [includeTotalColumn, setIncludeTotalColumn] = useState(true);
   const [includeRemarksColumn, setIncludeRemarksColumn] = useState(true);
   const [extraBlankRows, setExtraBlankRows] = useState(2);
+  const [extraBlankRowsBySection, setExtraBlankRowsBySection] = useState<Record<string, number>>({});
 
-  // Reset subject selection cleanly whenever the scope changes
+  // Reset subject selection & section blank rows cleanly whenever the scope changes
   useEffect(() => {
     if (!scope) {
       setSelectedSubjectKeys([]);
@@ -225,6 +229,15 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
       for (const s of scope.allSubjects) {
         if (!next[s.key]) {
           next[s.key] = String(s.defaultMaxScore || 100);
+        }
+      }
+      return next;
+    });
+    setExtraBlankRowsBySection((prev) => {
+      const next: Record<string, number> = { ...prev };
+      for (const sec of scope.sections) {
+        if (next[sec.id] === undefined) {
+          next[sec.id] = extraBlankRows;
         }
       }
       return next;
@@ -366,6 +379,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
         includeTotalColumn,
         includeRemarksColumn,
         extraBlankRows,
+        extraBlankRowsBySection,
         designMode,
       },
       designOverride: designOverride || pdfSettings,
@@ -675,8 +689,15 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
     return { validNumeric, absent, needsReview };
   }, [reviewState, selectedSubjects]);
 
-  const previewStudents = scope ? scope.students.slice(0, 5) : [];
-  const showSecColInPreview = Boolean(scope && scope.kind === 'class' && scope.sections.length > 1 && classLayout === 'combined');
+  const previewGroups = useMemo(() => {
+    if (!scope || selectedSubjects.length === 0) return [];
+    return buildMarksheetSubjectGroups({
+      scope,
+      selectedSubjects,
+      customSubjectKeys,
+      forceSeparatePerSection: scope.kind === 'class' && scope.sections.length > 1 && classLayout === 'separate_pages',
+    }).filter((g) => g.subjects.length > 0);
+  }, [scope, selectedSubjects, customSubjectKeys, classLayout]);
 
   return (
     <div className="space-y-5">
@@ -855,21 +876,61 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
               />
             </div>
           ) : (
-            <div>
-              <label className="block text-xs font-semibold text-[#1E293B] mb-1.5">
-                Extra Blank Rows
-              </label>
-              <select
-                value={extraBlankRows}
-                onChange={(e) => setExtraBlankRows(Number(e.target.value))}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
-              >
-                <option value={0}>None (Exact Roster)</option>
-                <option value={2}>+2 Extra Rows</option>
-                <option value={5}>+5 Extra Rows</option>
-                <option value={10}>+10 Extra Rows</option>
-              </select>
-            </div>
+            (() => {
+              const sectionsInScope = scope?.sections || [];
+              const isMultiSec = sectionsInScope.length > 1;
+              const perSecCounts = sectionsInScope.map((sec) =>
+                getSectionExtraBlankCount({
+                  classId: sec.id,
+                  defaultExtraBlankRows: extraBlankRows,
+                  extraBlankRowsBySection,
+                })
+              );
+              const allSameCount =
+                perSecCounts.length === 0
+                  ? extraBlankRows
+                  : perSecCounts.every((c) => c === perSecCounts[0])
+                  ? perSecCounts[0]
+                  : null;
+              const selectValue = allSameCount !== null ? String(allSameCount) : 'mixed';
+              return (
+                <div>
+                  <label className="block text-xs font-semibold text-[#1E293B] mb-1.5">
+                    {isMultiSec ? 'Extra Blank Rows (For All Sections)' : 'Extra Blank Rows'}
+                  </label>
+                  <select
+                    value={selectValue}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (!Number.isFinite(val)) return;
+                      setExtraBlankRows(val);
+                      if (sectionsInScope.length > 0) {
+                        setExtraBlankRowsBySection((prev) => {
+                          const next = { ...prev };
+                          for (const sec of sectionsInScope) {
+                            next[sec.id] = val;
+                          }
+                          return next;
+                        });
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+                  >
+                    {selectValue === 'mixed' && (
+                      <option value="mixed" disabled>
+                        Custom per section
+                      </option>
+                    )}
+                    <option value="0">None (Exact Roster)</option>
+                    <option value="1">+1 Extra Row</option>
+                    <option value="2">+2 Extra Rows</option>
+                    <option value="3">+3 Extra Rows</option>
+                    <option value="5">+5 Extra Rows</option>
+                    <option value="10">+10 Extra Rows</option>
+                  </select>
+                </div>
+              );
+            })()
           )}
         </div>
 
@@ -1001,7 +1062,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                           : 'text-[#526071] hover:text-[#1E293B]'
                       }`}
                     >
-                      Combined Sheet
+                      Combined / Auto-Fit (No N/A)
                     </button>
                     <button
                       type="button"
@@ -1018,24 +1079,57 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                 )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {breakdownLines.map((line) => (
-                  <div
-                    key={line.classId}
-                    className="rounded-lg bg-white border border-[#E5DFD3] px-3 py-2 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[#1B4332]">
-                        Section {line.sectionLabel}
-                      </span>
-                      <span className="text-[11px] text-[#526071]">
-                        {line.studentCount} students · {line.subjects.length} subjects
-                      </span>
+                {breakdownLines.map((line) => {
+                  const secExtra = getSectionExtraBlankCount({
+                    classId: line.classId,
+                    defaultExtraBlankRows: extraBlankRows,
+                    extraBlankRowsBySection,
+                  });
+                  return (
+                    <div
+                      key={line.classId}
+                      className="rounded-lg bg-white border border-[#E5DFD3] px-3 py-2 text-xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#1B4332]">
+                          Section {line.sectionLabel}
+                        </span>
+                        <span className="text-[11px] text-[#526071]">
+                          {line.studentCount} students · {line.subjects.length} subjects
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#334155] leading-relaxed">
+                        {line.subjects.length > 0 ? line.subjects.join(', ') : 'No subjects selected'}
+                      </p>
+                      {mode === 'print' && (
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#F3EFE6]">
+                          <span className="text-[11px] font-medium text-[#526071]">
+                            Empty rows (Sec {line.sectionLabel}):
+                          </span>
+                          <select
+                            value={secExtra}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              setExtraBlankRowsBySection((prev) => ({
+                                ...prev,
+                                [line.classId]: v,
+                              }));
+                            }}
+                            aria-label={`Extra blank rows for Section ${line.sectionLabel}`}
+                            className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1 text-[11px] font-semibold text-[#1B4332] focus:outline-none focus:border-[#1B4332]"
+                          >
+                            <option value={0}>0 (None)</option>
+                            <option value={1}>+1 Row</option>
+                            <option value={2}>+2 Rows</option>
+                            <option value={3}>+3 Rows</option>
+                            <option value={5}>+5 Rows</option>
+                            <option value={10}>+10 Rows</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
-                    <p className="text-[11px] text-[#334155] mt-1 leading-relaxed">
-                      {line.subjects.length > 0 ? line.subjects.join(', ') : 'No subjects selected'}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1213,123 +1307,148 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
             </div>
           </div>
 
-          {/* Live Sheet Preview */}
-          {scope && selectedSubjects.length > 0 ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-[#526071]">
+          {/* Live Sheet Preview — One Clean Table per Distinct Subject Group (Zero N/A Columns) */}
+          {scope && selectedSubjects.length > 0 && previewGroups.length > 0 ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526071]">
                 <span>
                   Preview ({scope.students.length} student{scope.students.length === 1 ? '' : 's'} ·{' '}
-                  {selectedSubjects.length} subject{selectedSubjects.length === 1 ? '' : 's'}
-                  {scope.kind === 'class' && scope.sections.length > 1
-                    ? classLayout === 'separate_pages'
-                      ? ' · Separate page per section'
-                      : ' · Combined with section breakdown'
+                  {previewGroups.length > 1
+                    ? `${previewGroups.length} section groups — no N/A columns`
+                    : `${selectedSubjects.length} subject${selectedSubjects.length === 1 ? '' : 's'}`}
+                  {scope.kind === 'class' && scope.sections.length > 1 && classLayout === 'separate_pages'
+                    ? ' · Separate page per section'
                     : ''}
                   )
                 </span>
-                <span>Showing first {previewStudents.length} rows</span>
+                <span>Shared subjects listed first, unique subjects last</span>
               </div>
-              <div className="overflow-x-auto rounded-xl border border-[#E5DFD3]">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-[#1B4332] text-[#FAF8F4]">
-                      <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center w-14">Roll</th>
-                      {showSecColInPreview && (
-                        <th className="border border-[#1B4332]/40 px-2 py-2 text-center w-12">Sec</th>
-                      )}
-                      {includeAdmissionNo && (
-                        <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center">Adm No</th>
-                      )}
-                      <th className="border border-[#1B4332]/40 px-3 py-2 text-left min-w-[140px]">Student Name</th>
-                      {selectedSubjects.map((sub) => (
-                        <th key={sub} className="border border-[#1B4332]/40 px-2.5 py-2 text-center min-w-[78px]">
-                          {sub}
-                        </th>
-                      ))}
-                      {includeTotalColumn && (
-                        <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center w-16">Total</th>
-                      )}
-                      {includeRemarksColumn && (
-                        <th className="border border-[#1B4332]/40 px-2.5 py-2 text-left w-24">Remarks</th>
-                      )}
-                    </tr>
-                    <tr className="bg-[#F3EFE6] text-[#1B4332] font-semibold">
-                      <th
-                        colSpan={
-                          2 + (showSecColInPreview ? 1 : 0) + (includeAdmissionNo ? 1 : 0)
-                        }
-                        className="border border-[#E5DFD3] px-3 py-1.5 text-right text-[11px]"
-                      >
-                        Full / Max Marks →
-                      </th>
-                      {selectedSubjects.map((sub) => (
-                        <th key={sub} className="border border-[#E5DFD3] px-2 py-1.5 text-center text-[11px]">
-                          {maxMarksMode === 'blank'
-                            ? '_____'
-                            : `/ ${numericMaxByKey[sub.toLowerCase()] || 100}`}
-                        </th>
-                      ))}
-                      {includeTotalColumn && (
-                        <th className="border border-[#E5DFD3] px-2 py-1.5 text-center text-[11px]">
-                          {maxMarksMode === 'blank' ? '_____' : `/ ${totalCustomMax}`}
-                        </th>
-                      )}
-                      {includeRemarksColumn && <th className="border border-[#E5DFD3] px-2 py-1.5" />}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {previewStudents.map((stu) => (
-                      <tr key={stu.id} className="bg-white even:bg-[#FAF8F4]/70">
-                        <td className="border border-[#E5DFD3] px-2.5 py-2.5 text-center font-semibold">
-                          {stu.rollNo || '—'}
-                        </td>
-                        {showSecColInPreview && (
-                          <td className="border border-[#E5DFD3] px-2 py-2.5 text-center font-semibold text-[#526071]">
-                            {getShortSectionLabel(
-                              scope.sections.find((s) => s.id === stu.classId) || {
-                                section: stu.section,
-                                name: '',
-                              }
+
+              {previewGroups.map((group) => {
+                const groupSlots = buildMarksheetGroupRowSlots({
+                  sections: group.sections,
+                  students: group.students,
+                  defaultExtraBlankRows: extraBlankRows,
+                  extraBlankRowsBySection,
+                });
+                const previewSlots =
+                  groupSlots.length <= 12
+                    ? groupSlots
+                    : [
+                        ...groupSlots.filter((sl) => !sl.isBlankExtra).slice(0, 5),
+                        ...groupSlots.filter((sl) => sl.isBlankExtra).slice(0, 3),
+                      ];
+                const totalGroupExtra = groupSlots.filter((sl) => sl.isBlankExtra).length;
+                const groupShowSec = group.sections.length > 1;
+                const groupTotalCustom = group.subjects.reduce(
+                  (sum, sub) => sum + (numericMaxByKey[sub.toLowerCase()] || 100),
+                  0
+                );
+                return (
+                  <div key={group.key} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-[#1B4332]">
+                      <span>{previewGroups.length > 1 ? group.label : scope.label}</span>
+                      <span className="text-[#526071] font-medium">
+                        {group.students.length} student{group.students.length === 1 ? '' : 's'}
+                        {totalGroupExtra > 0 ? ` + ${totalGroupExtra} blank` : ''} · {group.subjects.length} subject{group.subjects.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto rounded-xl border border-[#E5DFD3]">
+                      <table className="w-full text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-[#1B4332] text-[#FAF8F4]">
+                            <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center w-14">Roll</th>
+                            {groupShowSec && (
+                              <th className="border border-[#1B4332]/40 px-2 py-2 text-center w-12">Sec</th>
                             )}
-                          </td>
-                        )}
-                        {includeAdmissionNo && (
-                          <td className="border border-[#E5DFD3] px-2.5 py-2.5 text-center text-[#526071]">
-                            {stu.admissionNo || '—'}
-                          </td>
-                        )}
-                        <td className="border border-[#E5DFD3] px-3 py-2.5 font-medium text-[#1E293B]">
-                          {stu.fullName}
-                        </td>
-                        {selectedSubjects.map((sub) => {
-                          const offered =
-                            !showSecColInPreview ||
-                            isSubjectOfferedInSection({
-                              subject: sub,
-                              classId: stu.classId,
-                              subjectInfoByKey,
-                              isCustomSubject: customKeySet.has(sub.toLowerCase()),
-                            });
-                          return (
-                            <td
-                              key={sub}
-                              className={`border border-[#E5DFD3] px-2 py-2.5 text-center ${
-                                offered
-                                  ? 'bg-white'
-                                  : 'bg-slate-200/80 text-slate-500 italic text-[11px]'
-                              }`}
+                            {includeAdmissionNo && (
+                              <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center">Adm No</th>
+                            )}
+                            <th className="border border-[#1B4332]/40 px-3 py-2 text-left min-w-[140px]">Student Name</th>
+                            {group.subjects.map((sub) => (
+                              <th key={sub} className="border border-[#1B4332]/40 px-2.5 py-2 text-center min-w-[78px]">
+                                {sub}
+                              </th>
+                            ))}
+                            {includeTotalColumn && (
+                              <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center w-16">Total</th>
+                            )}
+                            {includeRemarksColumn && (
+                              <th className="border border-[#1B4332]/40 px-2.5 py-2 text-left w-24">Remarks</th>
+                            )}
+                          </tr>
+                          <tr className="bg-[#F3EFE6] text-[#1B4332] font-semibold">
+                            <th
+                              colSpan={
+                                2 + (groupShowSec ? 1 : 0) + (includeAdmissionNo ? 1 : 0)
+                              }
+                              className="border border-[#E5DFD3] px-3 py-1.5 text-center text-[11px]"
                             >
-                              {offered ? '' : 'N/A'}
-                            </td>
-                          );
-                        })}
-                        {includeTotalColumn && <td className="border border-[#E5DFD3] px-2 py-2.5" />}
-                        {includeRemarksColumn && <td className="border border-[#E5DFD3] px-2 py-2.5" />}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                              Full Marks
+                            </th>
+                            {group.subjects.map((sub) => (
+                              <th key={sub} className="border border-[#E5DFD3] px-2 py-1.5 text-center text-[11px]">
+                                {maxMarksMode === 'blank'
+                                  ? '_____'
+                                  : `/ ${numericMaxByKey[sub.toLowerCase()] || 100}`}
+                              </th>
+                            ))}
+                            {includeTotalColumn && (
+                              <th className="border border-[#E5DFD3] px-2 py-1.5 text-center text-[11px]">
+                                {maxMarksMode === 'blank' ? '_____' : `/ ${groupTotalCustom}`}
+                              </th>
+                            )}
+                            {includeRemarksColumn && <th className="border border-[#E5DFD3] px-2 py-1.5 text-center" />}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {previewSlots.map((slot, sIdx) => (
+                            <tr
+                              key={slot.student ? slot.student.id : `blank-${slot.classId}-${sIdx}`}
+                              className={slot.isBlankExtra ? 'bg-[#FAF8F4]/50' : 'bg-white even:bg-[#FAF8F4]/70'}
+                            >
+                              <td className="border border-[#E5DFD3] px-2.5 py-2.5 text-center font-semibold">
+                                {slot.student ? slot.student.rollNo || '—' : ''}
+                              </td>
+                              {groupShowSec && (
+                                <td className="border border-[#E5DFD3] px-2 py-2.5 text-center font-semibold text-[#526071]">
+                                  {slot.student
+                                    ? getShortSectionLabel(
+                                        scope.sections.find((s) => s.id === slot.student!.classId) || {
+                                          section: slot.student.section,
+                                          name: '',
+                                        }
+                                      )
+                                    : slot.sectionLabel}
+                                </td>
+                              )}
+                              {includeAdmissionNo && (
+                                <td className="border border-[#E5DFD3] px-2.5 py-2.5 text-center text-[#526071]">
+                                  {slot.student ? slot.student.admissionNo || '—' : ''}
+                                </td>
+                              )}
+                              <td className="border border-[#E5DFD3] px-3 py-2.5 font-medium text-[#1E293B]">
+                                {slot.student ? (
+                                  slot.student.fullName
+                                ) : (
+                                  <span className="text-[11px] italic text-[#94A3B8]">
+                                    Empty row (Sec {slot.sectionLabel})
+                                  </span>
+                                )}
+                              </td>
+                              {group.subjects.map((sub) => (
+                                <td key={sub} className="border border-[#E5DFD3] px-2 py-2.5 text-center bg-white" />
+                              ))}
+                              {includeTotalColumn && <td className="border border-[#E5DFD3] px-2 py-2.5" />}
+                              {includeRemarksColumn && <td className="border border-[#E5DFD3] px-2 py-2.5" />}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-[#E5DFD3] bg-[#FAF8F4] py-10 text-center text-xs text-[#526071]">
@@ -1537,128 +1656,145 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                 </div>
               )}
 
-              <div className="overflow-x-auto rounded-xl border border-[#E5DFD3]">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-[#1B4332] text-[#FAF8F4]">
-                      <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center w-14">Roll</th>
-                      {scope.sections.length > 1 && (
-                        <th className="border border-[#1B4332]/40 px-2 py-2 text-center w-12">Sec</th>
-                      )}
-                      <th className="border border-[#1B4332]/40 px-3 py-2 text-left min-w-[150px]">
-                        Student Name
-                      </th>
-                      {selectedSubjects.map((sub) => (
-                        <th
-                          key={sub}
-                          className="border border-[#1B4332]/40 px-2.5 py-2 text-center min-w-[96px]"
-                        >
-                          {sub}
-                        </th>
-                      ))}
-                    </tr>
-                    <tr className="bg-[#F3EFE6] text-[#1B4332]">
-                      <th
-                        colSpan={scope.sections.length > 1 ? 3 : 2}
-                        className="border border-[#E5DFD3] px-3 py-1.5 text-right text-[11px] font-semibold"
-                      >
-                        Max Marks (editable) →
-                      </th>
-                      {selectedSubjects.map((sub) => {
-                        const key = sub.toLowerCase();
-                        return (
-                          <th key={sub} className="border border-[#E5DFD3] px-2 py-1 text-center">
-                            <input
-                              type="number"
-                              min={1}
-                              max={1000}
-                              value={reviewMaxByKey[key] ?? ''}
-                              onChange={(e) =>
-                                setReviewMaxByKey((prev) => ({
-                                  ...prev,
-                                  [key]: e.target.value,
-                                }))
-                              }
-                              className="w-16 mx-auto text-center rounded border border-[#E5DFD3] bg-white px-1.5 py-0.5 text-[11px] font-bold text-[#1B4332]"
-                            />
-                          </th>
-                        );
-                      })}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {reviewState.rows.map((row) => (
-                      <tr
-                        key={row.student.id}
-                        className={row.matchedFromAi ? 'bg-white' : 'bg-[#FAF8F4]/70'}
-                      >
-                        <td className="border border-[#E5DFD3] px-2.5 py-2 text-center font-semibold">
-                          {row.student.rollNo || '—'}
-                        </td>
-                        {scope.sections.length > 1 && (
-                          <td className="border border-[#E5DFD3] px-2 py-2 text-center font-semibold text-[#526071]">
-                            {row.sectionLabel}
-                          </td>
-                        )}
-                        <td className="border border-[#E5DFD3] px-3 py-2 font-medium text-[#1E293B]">
-                          <div>{row.student.fullName}</div>
-                          {!row.matchedFromAi && (
-                            <span className="text-[10px] text-[#526071]">Not detected on sheet</span>
+              {(() => {
+                const reviewGroups = buildMarksheetSubjectGroups({
+                  scope,
+                  selectedSubjects,
+                  customSubjectKeys,
+                  forceSeparatePerSection: false,
+                }).filter((g) => g.subjects.length > 0);
+                return (
+                  <div className="space-y-4">
+                    {reviewGroups.map((group) => {
+                      const groupStudentIds = new Set(group.students.map((s) => s.id));
+                      const groupRows = reviewState.rows.filter((r) => groupStudentIds.has(r.student.id));
+                      const showSec = group.sections.length > 1;
+                      return (
+                        <div key={group.key} className="space-y-1.5">
+                          {reviewGroups.length > 1 && (
+                            <div className="text-[11px] font-semibold text-[#1B4332]">
+                              {group.label} ({groupRows.length} students · {group.subjects.length} subjects)
+                            </div>
                           )}
-                        </td>
-                        {selectedSubjects.map((sub) => {
-                          const key = sub.toLowerCase();
-                          const cell = row.cells[key];
-                          if (!cell || cell.status === 'na') {
-                            return (
-                              <td
-                                key={sub}
-                                className="border border-[#E5DFD3] px-2 py-2 text-center bg-slate-200/80 text-slate-500 italic text-[11px]"
-                              >
-                                N/A
-                              </td>
-                            );
-                          }
-                          return (
-                            <td
-                              key={sub}
-                              className={`border border-[#E5DFD3] px-2 py-1.5 text-center ${
-                                cell.needsReview
-                                  ? 'bg-amber-50'
-                                  : cell.status === 'absent'
-                                  ? 'bg-slate-50'
-                                  : 'bg-white'
-                              }`}
-                            >
-                              <input
-                                type="text"
-                                value={cell.scoreText}
-                                onChange={(e) =>
-                                  updateReviewCell(row.student.id, key, e.target.value)
-                                }
-                                placeholder="—"
-                                title={cell.warning || (cell.rawText ? `Read: "${cell.rawText}" (${cell.confidence})` : 'Enter score or A')}
-                                className={`w-full max-w-[76px] mx-auto text-center rounded-lg border px-2 py-1 text-xs font-semibold focus:outline-none focus:border-[#1B4332] ${
-                                  cell.needsReview
-                                    ? 'border-amber-400 bg-white text-amber-900'
-                                    : cell.status === 'absent'
-                                    ? 'border-slate-300 bg-slate-100 text-slate-700'
-                                    : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B]'
-                                }`}
-                              />
-                              {cell.warning && (
-                                <div className="text-[10px] text-amber-800 mt-0.5 leading-tight">
-                                  {cell.warning}
-                                </div>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                          <div className="overflow-x-auto rounded-xl border border-[#E5DFD3]">
+                            <table className="w-full text-xs border-collapse">
+                              <thead>
+                                <tr className="bg-[#1B4332] text-[#FAF8F4]">
+                                  <th className="border border-[#1B4332]/40 px-2.5 py-2 text-center w-14">Roll</th>
+                                  {showSec && (
+                                    <th className="border border-[#1B4332]/40 px-2 py-2 text-center w-12">Sec</th>
+                                  )}
+                                  <th className="border border-[#1B4332]/40 px-3 py-2 text-left min-w-[150px]">
+                                    Student Name
+                                  </th>
+                                  {group.subjects.map((sub) => (
+                                    <th
+                                      key={sub}
+                                      className="border border-[#1B4332]/40 px-2.5 py-2 text-center min-w-[96px]"
+                                    >
+                                      {sub}
+                                    </th>
+                                  ))}
+                                </tr>
+                                <tr className="bg-[#F3EFE6] text-[#1B4332]">
+                                  <th
+                                    colSpan={showSec ? 3 : 2}
+                                    className="border border-[#E5DFD3] px-3 py-1.5 text-center text-[11px] font-semibold"
+                                  >
+                                    Full Marks (editable)
+                                  </th>
+                                  {group.subjects.map((sub) => {
+                                    const key = sub.toLowerCase();
+                                    return (
+                                      <th key={sub} className="border border-[#E5DFD3] px-2 py-1 text-center">
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={1000}
+                                          value={reviewMaxByKey[key] ?? ''}
+                                          onChange={(e) =>
+                                            setReviewMaxByKey((prev) => ({
+                                              ...prev,
+                                              [key]: e.target.value,
+                                            }))
+                                          }
+                                          className="w-16 mx-auto text-center rounded border border-[#E5DFD3] bg-white px-1.5 py-0.5 text-[11px] font-bold text-[#1B4332]"
+                                        />
+                                      </th>
+                                    );
+                                  })}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {groupRows.map((row) => (
+                                  <tr
+                                    key={row.student.id}
+                                    className={row.matchedFromAi ? 'bg-white' : 'bg-[#FAF8F4]/70'}
+                                  >
+                                    <td className="border border-[#E5DFD3] px-2.5 py-2 text-center font-semibold">
+                                      {row.student.rollNo || '—'}
+                                    </td>
+                                    {showSec && (
+                                      <td className="border border-[#E5DFD3] px-2 py-2 text-center font-semibold text-[#526071]">
+                                        {row.sectionLabel}
+                                      </td>
+                                    )}
+                                    <td className="border border-[#E5DFD3] px-3 py-2 font-medium text-[#1E293B]">
+                                      <div>{row.student.fullName}</div>
+                                      {!row.matchedFromAi && (
+                                        <span className="text-[10px] text-[#526071]">Not detected on sheet</span>
+                                      )}
+                                    </td>
+                                    {group.subjects.map((sub) => {
+                                      const key = sub.toLowerCase();
+                                      const cell = row.cells[key];
+                                      if (!cell) return <td key={sub} className="border border-[#E5DFD3] px-2 py-1.5" />;
+                                      return (
+                                        <td
+                                          key={sub}
+                                          className={`border border-[#E5DFD3] px-2 py-1.5 text-center ${
+                                            cell.needsReview
+                                              ? 'bg-amber-50'
+                                              : cell.status === 'absent'
+                                              ? 'bg-slate-50'
+                                              : 'bg-white'
+                                          }`}
+                                        >
+                                          <input
+                                            type="text"
+                                            value={cell.scoreText}
+                                            onChange={(e) =>
+                                              updateReviewCell(row.student.id, key, e.target.value)
+                                            }
+                                            placeholder="—"
+                                            title={cell.warning || (cell.rawText ? `Read: "${cell.rawText}" (${cell.confidence})` : 'Enter score or AB')}
+                                            className={`w-full max-w-[76px] mx-auto text-center rounded-lg border px-2 py-1 text-xs font-semibold focus:outline-none focus:border-[#1B4332] ${
+                                              cell.needsReview
+                                                ? 'border-amber-400 bg-white text-amber-900'
+                                                : cell.status === 'absent'
+                                                ? 'border-slate-300 bg-slate-100 text-slate-700'
+                                                : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B]'
+                                            }`}
+                                          />
+                                          {cell.warning && (
+                                            <div className="text-[10px] text-amber-800 mt-0.5 leading-tight">
+                                              {cell.warning}
+                                            </div>
+                                          )}
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
               {reviewState.unmatchedAiRows.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 space-y-1">

@@ -24,9 +24,11 @@ import { sortStudentsByRollNo } from '../utils/rollNo';
 import type { ResolvedClassTest } from '../utils/classTests';
 import { computeStudentPositions, isFailingResult } from '../utils/pdfRanking';
 import {
+  buildMarksheetGroupRowSlots,
+  buildMarksheetSubjectGroups,
   buildSectionBreakdownLines,
+  getSectionExtraBlankCount,
   getShortSectionLabel,
-  isSubjectOfferedInSection,
   type MarksheetClassLayout,
   type MarksheetMaxMarksMode,
   type ResolvedMarksheetScope,
@@ -1979,6 +1981,7 @@ export interface EmptyMarkSheetPdfOptions {
   includeTotalColumn: boolean;
   includeRemarksColumn: boolean;
   extraBlankRows: number;
+  extraBlankRowsBySection?: Record<string, number>;
   designMode: 'standard' | 'pro';
 }
 
@@ -2080,7 +2083,7 @@ function drawSectionBreakdownPanel(params: {
 
   doc.setFont(theme.font, 'bold');
   doc.setFontSize(7.8);
-  doc.text('SUBJECT BREAKDOWN BY SECTION (Shaded N/A cells mean subject is not taken by that section)', marginX + 10, y + 13);
+  doc.text('SUBJECT BREAKDOWN BY SECTION (Each section prints only its own subjects)', marginX + 10, y + 13);
 
   doc.setFont(theme.font, 'normal');
   doc.setFontSize(8);
@@ -2123,57 +2126,136 @@ export function exportEmptyMarkSheetPdf(params: {
   const theme = getTheme(effectiveOverride);
 
   const customKeySet = new Set(customSubjectKeys.map((k) => k.trim().toLowerCase()));
-  const subjectInfoByKey = new Map(scope.allSubjects.map((s) => [s.key, s]));
   const sectionLabelById = new Map(
     scope.sections.map((s) => [s.id, getShortSectionLabel(s)])
   );
+
+  const useSeparatePages =
+    scope.kind === 'class' &&
+    scope.sections.length > 1 &&
+    options.classLayout === 'separate_pages';
+
+  // Build exact subject groups: sections with identical subjects share a table;
+  // sections with different subjects (e.g. Medical vs Engineering) each get their
+  // OWN clean table with zero N/A columns, shared subjects first and unique last.
+  const subjectGroups = buildMarksheetSubjectGroups({
+    scope,
+    selectedSubjects,
+    customSubjectKeys: Array.from(customKeySet),
+    forceSeparatePerSection: useSeparatePages,
+  }).filter((g) => g.subjects.length > 0);
+
+  const groupsToRender =
+    subjectGroups.length > 0
+      ? subjectGroups
+      : [
+          {
+            key: 'default',
+            sections: scope.sections,
+            sectionLabels: scope.sections.map((s) => getShortSectionLabel(s)),
+            label: scope.label,
+            subjects: selectedSubjects,
+            students: scope.students,
+          },
+        ];
+
+  const maxSubjectCountForOrientation = Math.max(
+    ...groupsToRender.map((g) => g.subjects.length),
+    1
+  );
+
+  const orientation =
+    maxSubjectCountForOrientation + (options.includeAdmissionNo ? 1 : 0) + (options.includeRemarksColumn ? 1 : 0) >= 5
+      ? 'landscape'
+      : 'portrait';
+
+  const doc = new jsPDF({
+    unit: 'pt',
+    format: 'a4',
+    orientation,
+  });
+
+  const cleanTitle = options.title.trim() || 'Empty Mark Sheet';
+  const typeLabel = options.assessmentType ? options.assessmentType.toUpperCase() : 'TEST';
+  const termLabel = options.term || 'Term 3';
+  const dateLabel = options.testDate || new Date().toISOString().slice(0, 10);
+
+  const countGroupExtraRows = (secs: ReadonlyArray<ClassSection>) =>
+    secs.reduce(
+      (sum, sec) =>
+        sum +
+        getSectionExtraBlankCount({
+          classId: sec.id,
+          defaultExtraBlankRows: options.extraBlankRows,
+          extraBlankRowsBySection: options.extraBlankRowsBySection,
+        }),
+      0
+    );
 
   const renderSectionGroup = (params2: {
     doc: jsPDF;
     pageTitle: string;
     pageSubtitle: string;
     metaLine: string;
+    groupSections: ClassSection[];
     groupSubjects: string[];
     groupStudents: StudentRecord[];
     showSectionColumn: boolean;
     showBreakdown: boolean;
-    isFirstPage: boolean;
-  }) => {
+    startY?: number;
+    addNewPage: boolean;
+  }): number => {
     const {
-      doc,
+      doc: targetDoc,
       pageTitle,
       pageSubtitle,
       metaLine,
+      groupSections,
       groupSubjects,
       groupStudents,
       showSectionColumn,
       showBreakdown,
-      isFirstPage,
+      startY,
+      addNewPage,
     } = params2;
     const marginX = 30;
-    if (!isFirstPage) {
-      doc.addPage();
-    }
-    drawSheetCornerMarks(doc);
+    const pageW = targetDoc.internal.pageSize.getWidth();
+    const pageH = targetDoc.internal.pageSize.getHeight();
+    const availW = pageW - marginX * 2;
 
-    let y = isSimple
-      ? drawEmptySheetSimpleHeader({
-          doc,
-          instituteName: institute.name,
-          title: pageTitle,
-          subtitle: pageSubtitle,
-          metaLine,
-          marginX,
-          font: theme.font,
-        })
-      : drawHeader({
-          doc,
-          theme,
-          title: `${institute.name} — ${pageTitle}`,
-          subtitle: pageSubtitle,
-          metaLine,
-          marginX,
-        });
+    if (addNewPage) {
+      targetDoc.addPage();
+    }
+
+    let y: number;
+    if (typeof startY === 'number') {
+      // Compact inline heading when stacking a second subject group on the same page
+      y = startY;
+      targetDoc.setFont(theme.font, 'bold');
+      targetDoc.setFontSize(9.5);
+      targetDoc.setTextColor(...(isSimple ? INK_RGB : theme.primary));
+      targetDoc.text(`${pageSubtitle}  ·  ${groupSubjects.length} Subject(s)  ·  ${groupStudents.length} Student(s)`, marginX, y);
+      y += 8;
+    } else {
+      y = isSimple
+        ? drawEmptySheetSimpleHeader({
+            doc: targetDoc,
+            instituteName: institute.name,
+            title: pageTitle,
+            subtitle: pageSubtitle,
+            metaLine,
+            marginX,
+            font: theme.font,
+          })
+        : drawHeader({
+            doc: targetDoc,
+            theme,
+            title: `${institute.name} — ${pageTitle}`,
+            subtitle: pageSubtitle,
+            metaLine,
+            marginX,
+          });
+    }
 
     const isBlankMax = options.maxMarksMode === 'blank';
     const sumCustomMax = groupSubjects.reduce((acc, sub) => {
@@ -2181,8 +2263,8 @@ export function exportEmptyMarkSheetPdf(params: {
       return acc + (Number.isFinite(val) && val > 0 ? Math.round(val) : 100);
     }, 0);
 
-    if (!isSimple) {
-      y = drawSummaryCards(doc, theme, y, marginX, [
+    if (typeof startY !== 'number' && !isSimple) {
+      y = drawSummaryCards(targetDoc, theme, y, marginX, [
         { label: 'Class / Section', value: showSectionColumn ? scope.label : pageSubtitle.split('  ·  ')[0], tone: 'primary' },
         { label: 'Subjects', value: String(groupSubjects.length), tone: 'secondary' },
         { label: 'Students', value: String(groupStudents.length), tone: 'accent' },
@@ -2194,10 +2276,10 @@ export function exportEmptyMarkSheetPdf(params: {
       ]);
     }
 
-    if (showBreakdown && scope.sectionBreakdowns.length > 1) {
-      const breakdownLines = buildSectionBreakdownLines(scope.sectionBreakdowns, groupSubjects);
+    if (typeof startY !== 'number' && showBreakdown && scope.sectionBreakdowns.length > 1) {
+      const breakdownLines = buildSectionBreakdownLines(scope.sectionBreakdowns, selectedSubjects);
       y = drawSectionBreakdownPanel({
-        doc,
+        doc: targetDoc,
         theme,
         isSimple,
         y,
@@ -2206,7 +2288,7 @@ export function exportEmptyMarkSheetPdf(params: {
       });
     }
 
-    // Build headers: Row 1 = Labels, Row 2 = Upline for Full / Max Marks
+    // Build headers: Row 1 = Labels, Row 2 = Centered Full Marks upline
     const fixedCols: string[] = ['Roll'];
     if (showSectionColumn) fixedCols.push('Sec');
     if (options.includeAdmissionNo) fixedCols.push('Adm No');
@@ -2218,7 +2300,7 @@ export function exportEmptyMarkSheetPdf(params: {
 
     const headRow1 = [...fixedCols, ...groupSubjects, ...trailingCols];
     const headRow2: string[] = [
-      ...fixedCols.map((_, idx) => (idx === fixedCols.length - 1 ? 'Full / Max Marks →' : '')),
+      ...fixedCols.map((_, idx) => (idx === fixedCols.length - 1 ? 'Full Marks' : '')),
       ...groupSubjects.map((sub) => {
         if (isBlankMax) return '_____';
         const val = Number(options.customMaxMarksBySubject[sub.trim().toLowerCase()]);
@@ -2228,44 +2310,52 @@ export function exportEmptyMarkSheetPdf(params: {
       ...(options.includeRemarksColumn ? [''] : []),
     ];
 
-    const bodyRows: string[][] = groupStudents.map((stu) => {
-      const fixedValues: string[] = [stu.rollNo || '—'];
-      if (showSectionColumn) fixedValues.push(sectionLabelById.get(stu.classId) || stu.section || '—');
-      if (options.includeAdmissionNo) fixedValues.push(stu.admissionNo || '—');
-      fixedValues.push(stu.fullName);
-
-      const subjectCells = groupSubjects.map((sub) => {
-        if (!showSectionColumn) return '';
-        const offered = isSubjectOfferedInSection({
-          subject: sub,
-          classId: stu.classId,
-          subjectInfoByKey,
-          isCustomSubject: customKeySet.has(sub.trim().toLowerCase()),
-        });
-        return offered ? '' : 'N/A';
-      });
-
-      return [...fixedValues, ...subjectCells, ...trailingCols.map(() => '')];
+    const rowSlots = buildMarksheetGroupRowSlots({
+      sections: groupSections,
+      students: groupStudents,
+      defaultExtraBlankRows: options.extraBlankRows,
+      extraBlankRowsBySection: options.extraBlankRowsBySection,
     });
 
-    const extraCount = Math.max(0, Math.min(15, Math.round(options.extraBlankRows || 0)));
-    for (let i = 0; i < extraCount; i++) {
-      bodyRows.push([...fixedCols.map(() => ''), ...groupSubjects.map(() => ''), ...trailingCols.map(() => '')]);
-    }
+    const bodyRows: string[][] = rowSlots.map((slot) => {
+      if (slot.student) {
+        const stu = slot.student;
+        const fixedValues: string[] = [stu.rollNo || '—'];
+        if (showSectionColumn) fixedValues.push(sectionLabelById.get(stu.classId) || stu.section || '—');
+        if (options.includeAdmissionNo) fixedValues.push(stu.admissionNo || '—');
+        fixedValues.push(stu.fullName);
+        return [...fixedValues, ...groupSubjects.map(() => ''), ...trailingCols.map(() => '')];
+      }
+      const blankFixed: string[] = [''];
+      if (showSectionColumn) blankFixed.push(slot.sectionLabel);
+      if (options.includeAdmissionNo) blankFixed.push('');
+      blankFixed.push('');
+      return [...blankFixed, ...groupSubjects.map(() => ''), ...trailingCols.map(() => '')];
+    });
 
+    // Dynamically adjust column widths & row height to fit THIS group's subject count (e.g. 7 vs 8) & student count
     const totalCols = headRow1.length;
-    const subColStart = fixedCols.length;
-    const subColEnd = subColStart + groupSubjects.length;
-    const pageW = doc.internal.pageSize.getWidth();
-    const availW = pageW - marginX * 2;
-    const rollW = 34;
-    const secW = showSectionColumn ? 32 : 0;
-    const admW = options.includeAdmissionNo ? 64 : 0;
-    const nameW = Math.min(170, Math.max(115, availW * 0.24));
-    const totalW = options.includeTotalColumn ? 48 : 0;
-    const remarksW = options.includeRemarksColumn ? 76 : 0;
+    const rollW = 32;
+    const secW = showSectionColumn ? 30 : 0;
+    const admW = options.includeAdmissionNo ? 58 : 0;
+    const nameW = Math.min(165, Math.max(108, availW * (groupSubjects.length >= 8 ? 0.21 : 0.24)));
+    const totalW = options.includeTotalColumn ? (groupSubjects.length >= 8 ? 44 : 48) : 0;
+    const remarksW = options.includeRemarksColumn ? (groupSubjects.length >= 8 ? 64 : 74) : 0;
     const remainingForSubs = Math.max(60, availW - rollW - secW - admW - nameW - totalW - remarksW);
     const eachSubW = groupSubjects.length > 0 ? remainingForSubs / groupSubjects.length : remainingForSubs;
+
+    const headRow1H = groupSubjects.length >= 8 ? 24 : 22;
+    const headRow2H = 19;
+    const footerReserve = 78;
+    const availBodyH = Math.max(120, pageH - y - headRow1H - headRow2H - footerReserve);
+    const rowCount = Math.max(1, bodyRows.length);
+    const idealRowH = availBodyH / rowCount;
+    // Automatically tighten slightly so a section fits cleanly on one page (17.5pt min for neat handwriting),
+    // or expand up to 26pt for small sections without awkward empty gaps.
+    const autoRowH = Math.max(17.5, Math.min(26, idealRowH >= 24 ? 24 : idealRowH));
+    const autoCellPadV = autoRowH <= 19 ? 2.6 : autoRowH <= 21 ? 3.5 : 4.8;
+    const autoFontSize = groupSubjects.length >= 9 || totalCols >= 11 ? 7.2 : totalCols >= 9 ? 7.7 : 8.3;
+    const autoHeadFontSize = groupSubjects.length >= 8 ? 7.1 : 7.8;
 
     const columnStyles: UserOptions['columnStyles'] = {
       0: { cellWidth: rollW, halign: 'center', fontStyle: 'bold' },
@@ -2293,7 +2383,7 @@ export function exportEmptyMarkSheetPdf(params: {
       columnStyles[cIdx] = { cellWidth: remarksW, halign: 'left' };
     }
 
-    autoTable(doc, {
+    autoTable(targetDoc, {
       startY: y,
       head: [headRow1, headRow2],
       body: bodyRows,
@@ -2301,9 +2391,9 @@ export function exportEmptyMarkSheetPdf(params: {
       columnStyles,
       styles: {
         font: theme.font,
-        fontSize: totalCols >= 9 ? 7.8 : 8.5,
-        cellPadding: { top: 5.5, bottom: 5.5, left: 4, right: 4 },
-        minCellHeight: 24,
+        fontSize: autoFontSize,
+        cellPadding: { top: autoCellPadV, bottom: autoCellPadV, left: 3.5, right: 3.5 },
+        minCellHeight: autoRowH,
         valign: 'middle',
         textColor: INK_RGB,
         lineColor: isSimple ? [71, 85, 105] : theme.border,
@@ -2312,153 +2402,106 @@ export function exportEmptyMarkSheetPdf(params: {
       headStyles: isSimple
         ? {
             font: theme.font,
+            fontSize: autoHeadFontSize,
             fillColor: [241, 245, 249],
             textColor: [15, 23, 42],
             fontStyle: 'bold',
             lineColor: [51, 65, 85],
             lineWidth: 0.75,
             halign: 'center',
-            minCellHeight: 20,
+            valign: 'middle',
+            minCellHeight: headRow1H,
           }
         : {
             font: theme.font,
+            fontSize: autoHeadFontSize,
             fillColor: theme.primary,
             textColor: theme.headerText,
             fontStyle: 'bold',
             lineColor: theme.accent,
             lineWidth: 0.6,
             halign: 'center',
-            minCellHeight: 22,
+            valign: 'middle',
+            minCellHeight: headRow1H,
           },
       alternateRowStyles: isSimple
         ? { fillColor: WHITE_RGB }
         : { fillColor: mixRgb(theme.tint, WHITE_RGB, 0.72) },
       didParseCell: (data) => {
         if (data.section === 'head' && data.row.index === 1) {
-          // Dedicated Full/Max Marks upline row
+          // Dedicated Full Marks upline row — MUST be centered in every column
           data.cell.styles.fillColor = isSimple ? [255, 255, 255] : theme.tint;
           data.cell.styles.textColor = isSimple ? [30, 41, 59] : theme.primary;
           data.cell.styles.fontStyle = 'bold';
-          data.cell.styles.fontSize = 8;
-          data.cell.styles.minCellHeight = 20;
-          if (data.column.index === fixedCols.length - 1) {
-            data.cell.styles.halign = 'right';
-          } else {
-            data.cell.styles.halign = 'center';
-          }
+          data.cell.styles.fontSize = groupSubjects.length >= 8 ? 7.2 : 7.8;
+          data.cell.styles.minCellHeight = headRow2H;
+          data.cell.styles.halign = 'center';
+          data.cell.styles.valign = 'middle';
         }
         if (data.section === 'head' && data.row.index === 0 && data.column.index === fixedCols.length - 1) {
           data.cell.styles.halign = 'left';
         }
-        if (
-          data.section === 'body' &&
-          data.column.index >= subColStart &&
-          data.column.index < subColEnd &&
-          data.cell.raw === 'N/A'
-        ) {
-          data.cell.styles.fillColor = [226, 232, 240];
-          data.cell.styles.textColor = [100, 116, 139];
-          data.cell.styles.fontStyle = 'italic';
-          data.cell.styles.fontSize = 7.2;
-        }
-      },
-      didDrawPage: () => {
-        drawSheetCornerMarks(doc);
       },
       margin: { left: marginX, right: marginX, bottom: 58 },
     });
 
-    const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 420;
-    const noteY = Math.min(doc.internal.pageSize.getHeight() - 80, finalY + 14);
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...MUTED_RGB);
-    doc.text(
-      'Tip: Write obtained marks clearly in each box (or "A" for Absent). Keep all four corner marks visible when photographing to auto-fill marks.',
-      marginX,
-      noteY
-    );
-    drawSignatures(doc, theme, finalY + 52, marginX, 'Subject / Invigilating Teacher', 'Principal / Exam Controller');
+    const finalY = (targetDoc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 420;
+    return finalY;
   };
 
-  const useSeparatePages =
-    scope.kind === 'class' &&
-    scope.sections.length > 1 &&
-    options.classLayout === 'separate_pages';
+  let lastTableFinalY = 0;
+  groupsToRender.forEach((group, idx) => {
+    const pageSubtitle = `${group.label}  ·  ${termLabel}  ·  ${typeLabel}  ·  Date: ${dateLabel}`;
+    const metaLine = `Empty Mark Sheet · ${group.subjects.length} Subject(s) · ${group.students.length} Student(s) · ${
+      options.maxMarksMode === 'blank' ? 'Full Marks: Write on upline' : 'Full Marks: Printed on upline'
+    }`;
 
-  const maxSubjectCountForOrientation = useSeparatePages
-    ? Math.max(
-        ...scope.sections.map(
-          (sec) =>
-            selectedSubjects.filter((sub) =>
-              isSubjectOfferedInSection({
-                subject: sub,
-                classId: sec.id,
-                subjectInfoByKey,
-                isCustomSubject: customKeySet.has(sub.trim().toLowerCase()),
-              })
-            ).length
-        ),
-        1
-      )
-    : selectedSubjects.length;
+    const pageH = doc.internal.pageSize.getHeight();
+    const grpExtra = countGroupExtraRows(group.sections);
+    const estHeightForGroup = 55 + (group.students.length + grpExtra) * 20 + 70;
+    const canPackInline =
+      !useSeparatePages &&
+      idx > 0 &&
+      lastTableFinalY > 0 &&
+      pageH - (lastTableFinalY + 30) >= estHeightForGroup;
 
-  const orientation =
-    maxSubjectCountForOrientation + (options.includeAdmissionNo ? 1 : 0) + (options.includeRemarksColumn ? 1 : 0) >= 5
-      ? 'landscape'
-      : 'portrait';
-
-  const doc = new jsPDF({
-    unit: 'pt',
-    format: 'a4',
-    orientation,
-  });
-
-  const cleanTitle = options.title.trim() || 'Empty Mark Sheet';
-  const typeLabel = options.assessmentType ? options.assessmentType.toUpperCase() : 'TEST';
-  const termLabel = options.term || 'Term 3';
-  const dateLabel = options.testDate || new Date().toISOString().slice(0, 10);
-
-  if (useSeparatePages) {
-    scope.sections.forEach((sec, idx) => {
-      const secSubjects = selectedSubjects.filter((sub) =>
-        isSubjectOfferedInSection({
-          subject: sub,
-          classId: sec.id,
-          subjectInfoByKey,
-          isCustomSubject: customKeySet.has(sub.trim().toLowerCase()),
-        })
-      );
-      const secStudents = scope.students.filter((s) => s.classId === sec.id);
-      renderSectionGroup({
-        doc,
-        pageTitle: cleanTitle,
-        pageSubtitle: `${sec.name}  ·  ${termLabel}  ·  ${typeLabel}  ·  Date: ${dateLabel}`,
-        metaLine: `Empty Mark Sheet · ${secSubjects.length} Subject(s) · ${secStudents.length} Student(s) · Full Marks: ${
-          options.maxMarksMode === 'blank' ? 'Write on upline' : 'Printed on upline'
-        }`,
-        groupSubjects: secSubjects.length > 0 ? secSubjects : selectedSubjects,
-        groupStudents: secStudents,
-        showSectionColumn: false,
-        showBreakdown: false,
-        isFirstPage: idx === 0,
-      });
-    });
-  } else {
-    renderSectionGroup({
+    lastTableFinalY = renderSectionGroup({
       doc,
       pageTitle: cleanTitle,
-      pageSubtitle: `${scope.label}  ·  ${termLabel}  ·  ${typeLabel}  ·  Date: ${dateLabel}`,
-      metaLine: `Empty Mark Sheet · ${selectedSubjects.length} Subject(s) · ${scope.students.length} Student(s) · ${
-        options.maxMarksMode === 'blank' ? 'Full Marks: Write on upline' : 'Full Marks: Printed on upline'
-      }`,
-      groupSubjects: selectedSubjects,
-      groupStudents: scope.students,
-      showSectionColumn: scope.kind === 'class' && scope.sections.length > 1,
-      showBreakdown: scope.kind === 'class' && scope.sections.length > 1,
-      isFirstPage: true,
+      pageSubtitle: canPackInline ? group.label : pageSubtitle,
+      metaLine,
+      groupSections: group.sections,
+      groupSubjects: group.subjects,
+      groupStudents: group.students,
+      showSectionColumn: group.sections.length > 1,
+      showBreakdown: idx === 0 && scope.kind === 'class' && scope.sections.length > 1 && !useSeparatePages && groupsToRender.length > 1,
+      startY: canPackInline ? lastTableFinalY + 26 : undefined,
+      addNewPage: idx > 0 && !canPackInline,
     });
-  }
+
+    const isLastGroup = idx === groupsToRender.length - 1;
+    const nextGroup = groupsToRender[idx + 1];
+    const nextEstH = nextGroup
+      ? 55 + (nextGroup.students.length + countGroupExtraRows(nextGroup.sections)) * 20 + 70
+      : 0;
+    const nextWillPackInline =
+      !useSeparatePages &&
+      Boolean(nextGroup) &&
+      pageH - (lastTableFinalY + 30) >= nextEstH;
+
+    if (isLastGroup || useSeparatePages || !nextWillPackInline) {
+      const noteY = Math.min(pageH - 72, lastTableFinalY + 14);
+      doc.setFont(theme.font, 'normal');
+      doc.setFontSize(7.6);
+      doc.setTextColor(...MUTED_RGB);
+      doc.text(
+        'Note: Write obtained marks clearly in each box (or "AB" for Absent).',
+        30,
+        noteY
+      );
+      drawSignatures(doc, theme, Math.min(pageH - 42, lastTableFinalY + 46), 30, 'Subject / Invigilating Teacher', 'Principal / Exam Controller');
+    }
+  });
 
   applyFootersToAllPages(doc, theme, institute, 30);
   const safeScope = scope.label.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');

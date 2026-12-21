@@ -423,3 +423,53 @@ fun computeStudentPositionsByPct(
     return out
 }
 
+data class MarksheetScopeItem(
+    val value: String, // "class:<gradeLevel>" or "section:<classId>"
+    val isFullClass: Boolean,
+    val label: String,
+    val gradeLevel: String,
+    val classIds: List<String>
+)
+
+data class MarksheetSectionBreakdown(
+    val classId: String,
+    val className: String,
+    val sectionLabel: String,
+    val subjects: List<String>,
+    val studentCount: Int
+)
+
+data class MarksheetSubjectInfo(
+    val subject: String,
+    val key: String,
+    val sectionIds: List<String>,
+    val sectionLabels: List<String>,
+    val isSharedByAllSections: Boolean,
+    val defaultMaxScore: Double = 100.0
+)
+
+data class DetectedMarkCell(
+    val subject: String,
+    val rawText: String = "",
+    val score: Double? = null,
+    val maxScore: Double? = null,
+    val confidence: String = "medium", // high | medium | low
+    val status: String = "blank" // numeric | absent | blank | unclear
+)
+
+data class DetectedMarkRow(
+    val rollNo: String = "",
+    val section: String? = null,
+    val studentName: String = "",
+    val studentId: String? = null,
+    val marks: List<DetectedMarkCell> = emptyList()
+)
+
+data class DetectedMarksheetPayload(
+    val detectedTitle: String? = null,
+    val detectedMaxMarksBySubject: Map<String, Double?> = emptyMap(),
+    val rows: List<DetectedMarkRow> = emptyList(),
+    val notes: List<String> = emptyList()
+)
+
+

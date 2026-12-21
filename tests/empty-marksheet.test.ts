@@ -2,9 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildBatchGradesFromDetectedReview,
+  buildMarksheetGroupRowSlots,
   buildMarksheetScopeOptions,
+  buildMarksheetSubjectGroups,
   buildSectionBreakdownLines,
   formatSubjectSectionBadge,
+  getSectionExtraBlankCount,
   normalizeDetectedMarksheet,
   resolveMarksheetScope,
 } from '../src/utils/emptyMarksheet';
@@ -213,5 +216,169 @@ describe('emptyMarksheet scoping and section breakdown', () => {
     assert.equal(batch.skippedInvalid, 2);
     assert.equal(batch.entries[0].id, 'grd-existing-math');
     assert.equal(batch.entries[0].score, 46);
+  });
+
+  it('orders shared subjects first, prevents grade-level Biology leaking into Engineering, and groups sections with zero N/A columns', () => {
+    const fscClasses: ClassSection[] = [
+      {
+        id: 'cls-med',
+        instituteId: 'inst-1',
+        name: 'FSc Part 1 - Medical',
+        gradeLevel: 'FSc Part 1',
+        section: 'Medical',
+        classTeacherId: 'tch-1',
+        room: '201',
+        subjects: ['Biology', 'English', 'Urdu', 'Physics', 'Chemistry', 'Islamiat', 'Pak Studies'],
+        academicYear: '2026',
+      },
+      {
+        id: 'cls-eng',
+        instituteId: 'inst-1',
+        name: 'FSc Part 1 - Engineering',
+        gradeLevel: 'FSc Part 1',
+        section: 'Engineering',
+        classTeacherId: 'tch-2',
+        room: '202',
+        subjects: ['Mathematics', 'English', 'Urdu', 'Physics', 'Chemistry', 'Islamiat', 'Pak Studies'],
+        academicYear: '2026',
+      },
+      {
+        id: 'cls-ics',
+        instituteId: 'inst-1',
+        name: 'FSc Part 1 - ICS',
+        gradeLevel: 'FSc Part 1',
+        section: 'ICS',
+        classTeacherId: 'tch-3',
+        room: '203',
+        subjects: ['English', 'Urdu', 'Physics', 'Chemistry', 'Islamiat', 'Pak Studies'],
+        academicYear: '2026',
+      },
+    ];
+
+    // Catalog record for Biology has gradeLevel="FSc Part 1" and empty classIds — MUST NOT leak into Engineering!
+    const fscCatalog: SubjectRecord[] = [
+      {
+        id: 'sub-bio',
+        instituteId: 'inst-1',
+        code: 'BIO-11',
+        name: 'Biology',
+        gradeLevel: 'FSc Part 1',
+        department: 'Science',
+        description: '',
+        credits: 4,
+        weeklyPeriods: 5,
+        passingScore: 40,
+        maxScore: 85,
+        teacherIds: [],
+        classIds: [],
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    const fscStudents: StudentRecord[] = [
+      { ...students[0], id: 'stu-m1', classId: 'cls-med', section: 'Medical' },
+      { ...students[1], id: 'stu-e1', classId: 'cls-eng', section: 'Engineering' },
+      { ...students[0], id: 'stu-i1', classId: 'cls-ics', section: 'ICS' },
+    ];
+
+    const scope = resolveMarksheetScope({
+      scopeValue: 'class:FSc Part 1',
+      classes: fscClasses,
+      students: fscStudents,
+      subjects: fscCatalog,
+    })!;
+
+    // 1. Biology MUST NOT appear in Engineering or ICS
+    const medBreakdown = scope.sectionBreakdowns.find((b) => b.classId === 'cls-med')!;
+    const engBreakdown = scope.sectionBreakdowns.find((b) => b.classId === 'cls-eng')!;
+    const icsBreakdown = scope.sectionBreakdowns.find((b) => b.classId === 'cls-ics')!;
+    assert.ok(medBreakdown.subjects.includes('Biology'));
+    assert.ok(!engBreakdown.subjects.includes('Biology'));
+    assert.ok(!icsBreakdown.subjects.includes('Biology'));
+
+    // 2. Shared subjects MUST appear FIRST, section-specific (Mathematics from Engineering, Biology from Medical) at the LAST positions
+    const allNames = scope.allSubjects.map((s) => s.subject);
+    assert.deepEqual(allNames.slice(-2), ['Mathematics', 'Biology']);
+    assert.equal(medBreakdown.subjects[medBreakdown.subjects.length - 1], 'Biology');
+    assert.equal(engBreakdown.subjects[engBreakdown.subjects.length - 1], 'Mathematics');
+
+    // 3. Subject groups isolate Medical (7), Engineering (7), and ICS (6) with zero N/A columns
+    const groups = buildMarksheetSubjectGroups({
+      scope,
+      selectedSubjects: allNames,
+    });
+    assert.equal(groups.length, 3);
+    const medGrp = groups.find((g) => g.sections[0].id === 'cls-med')!;
+    const engGrp = groups.find((g) => g.sections[0].id === 'cls-eng')!;
+    const icsGrp = groups.find((g) => g.sections[0].id === 'cls-ics')!;
+    assert.equal(medGrp.subjects.length, 7);
+    assert.equal(engGrp.subjects.length, 7);
+    assert.equal(icsGrp.subjects.length, 6);
+    assert.ok(!engGrp.subjects.includes('Biology'));
+    assert.ok(!medGrp.subjects.includes('Mathematics'));
+  });
+
+  it('adds per-section empty blank rows immediately after each section with clamping and fallback', () => {
+    assert.equal(
+      getSectionExtraBlankCount({
+        classId: 'cls-10a',
+        defaultExtraBlankRows: 2,
+        extraBlankRowsBySection: { 'cls-10a': 0 },
+      }),
+      0
+    );
+    assert.equal(
+      getSectionExtraBlankCount({
+        classId: 'cls-10b',
+        defaultExtraBlankRows: 2,
+        extraBlankRowsBySection: { 'cls-10a': 0 },
+      }),
+      2
+    );
+    assert.equal(
+      getSectionExtraBlankCount({
+        classId: 'cls-10a',
+        defaultExtraBlankRows: 2,
+        extraBlankRowsBySection: { 'cls-10a': 99 },
+      }),
+      15
+    );
+    assert.equal(
+      getSectionExtraBlankCount({
+        classId: 'cls-10a',
+        defaultExtraBlankRows: 2,
+        extraBlankRowsBySection: { 'cls-10a': -4 },
+      }),
+      0
+    );
+
+    const slots = buildMarksheetGroupRowSlots({
+      sections: classes,
+      students,
+      defaultExtraBlankRows: 2,
+      extraBlankRowsBySection: {
+        'cls-10a': 1,
+        'cls-10b': 3,
+      },
+    });
+
+    // Expected order: Sec A student, 1 Sec A blank row, Sec B student, 3 Sec B blank rows
+    assert.equal(slots.length, 6);
+    assert.deepEqual(
+      slots.map((s) => ({
+        studentId: s.student?.id ?? null,
+        sectionLabel: s.sectionLabel,
+        isBlankExtra: s.isBlankExtra,
+      })),
+      [
+        { studentId: 'stu-a1', sectionLabel: 'A', isBlankExtra: false },
+        { studentId: null, sectionLabel: 'A', isBlankExtra: true },
+        { studentId: 'stu-b1', sectionLabel: 'B', isBlankExtra: false },
+        { studentId: null, sectionLabel: 'B', isBlankExtra: true },
+        { studentId: null, sectionLabel: 'B', isBlankExtra: true },
+        { studentId: null, sectionLabel: 'B', isBlankExtra: true },
+      ]
+    );
   });
 });

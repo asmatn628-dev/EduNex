@@ -1,5 +1,6 @@
 package edu.oakridge.campus.util
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -10,12 +11,14 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.util.Base64
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import edu.oakridge.campus.model.AttendanceRecord
 import edu.oakridge.campus.model.ClassSection
 import edu.oakridge.campus.model.FeeInvoice
 import edu.oakridge.campus.model.GradeRecord
 import edu.oakridge.campus.model.Institute
+import edu.oakridge.campus.model.MarksheetSectionBreakdown
 import edu.oakridge.campus.model.PdfDesignSettings
 import edu.oakridge.campus.model.StudentRecord
 import edu.oakridge.campus.model.computeStudentPositionsByPct
@@ -57,6 +60,11 @@ object PdfAndWhatsAppUtils {
         return percentage < passingScore
     }
 
+    private fun formatScoreClean(value: Double): String {
+        return if (value % 1.0 == 0.0) value.toInt().toString()
+        else String.format(Locale.US, "%.1f", value)
+    }
+
     fun openWhatsAppNotification(context: Context, phone: String, message: String) {
         val digits = phone.filter { it.isDigit() }
         val encoded = Uri.encode(message)
@@ -68,28 +76,43 @@ object PdfAndWhatsAppUtils {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "No WhatsApp or browser app found.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun bitmapToJpegBase64(bitmap: Bitmap, maxEdge: Int = 2000, quality: Int = 86): String {
+        val width = bitmap.width.coerceAtLeast(1)
+        val height = bitmap.height.coerceAtLeast(1)
+        val scale = if (maxOf(width, height) > maxEdge) {
+            maxEdge.toFloat() / maxOf(width, height).toFloat()
+        } else 1f
+        val targetW = (width * scale).toInt().coerceAtLeast(1)
+        val targetH = (height * scale).toInt().coerceAtLeast(1)
+        val resized = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, targetW, targetH, true) else bitmap
+        val out = ByteArrayOutputStream()
+        resized.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 95), out)
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    fun compressUriToHighResJpegBase64(context: Context, uri: Uri, maxEdge: Int = 2000, quality: Int = 86): Pair<String, Bitmap>? {
+        return try {
+            val stream = context.contentResolver.openInputStream(uri) ?: return null
+            val original = stream.use { BitmapFactory.decodeStream(it) } ?: return null
+            val b64 = bitmapToJpegBase64(original, maxEdge, quality)
+            b64 to original
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun compressImageUriToDataUrl(context: Context, uri: Uri, maxSize: Int = 240): String? {
         return try {
             val stream = context.contentResolver.openInputStream(uri) ?: return null
             val original = stream.use { BitmapFactory.decodeStream(it) } ?: return null
-            val width = original.width
-            val height = original.height
-            val scale = if (width >= height && width > maxSize) {
-                maxSize.toFloat() / width.toFloat()
-            } else if (height > width && height > maxSize) {
-                maxSize.toFloat() / height.toFloat()
-            } else {
-                1f
-            }
-            val targetW = (width * scale).toInt().coerceAtLeast(1)
-            val targetH = (height * scale).toInt().coerceAtLeast(1)
-            val resized = Bitmap.createScaledBitmap(original, targetW, targetH, true)
-            val out = ByteArrayOutputStream()
-            resized.compress(Bitmap.CompressFormat.JPEG, 78, out)
-            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            val b64 = bitmapToJpegBase64(original, maxSize, 78)
             "data:image/jpeg;base64,$b64"
         } catch (_: Exception) {
             null
@@ -223,7 +246,7 @@ object PdfAndWhatsAppUtils {
             val rowBold = if (rowFail) failBoldPaint else boldPaint
             canvas.drawText(g.subject.take(20), 36f, y, rowPaint)
             canvas.drawText(g.assessmentName.take(28), 170f, y, rowPaint)
-            canvas.drawText("${g.score.toInt()}/${g.maxScore.toInt()} (${g.percentage.toInt()}%)", 360f, y, rowPaint)
+            canvas.drawText("${formatScoreClean(g.score)}/${formatScoreClean(g.maxScore)} (${formatScoreClean(g.percentage)}%)", 360f, y, rowPaint)
             canvas.drawText(g.letterGrade, 445f, y, rowBold)
             canvas.drawText(String.format(Locale.US, "%.1f", g.gpaPoints), 510f, y, rowPaint)
             y += 22f
@@ -484,6 +507,432 @@ object PdfAndWhatsAppUtils {
         return outFile
     }
 
+    fun exportEmptyMarkSheetPdf(
+        context: Context,
+        institute: Institute,
+        scopeLabel: String,
+        isFullClassMultiSection: Boolean,
+        sections: List<ClassSection>,
+        students: List<StudentRecord>,
+        selectedSubjects: List<String>,
+        subjectSectionIdsMap: Map<String, Set<String>>,
+        customSubjectKeys: Set<String>,
+        sectionBreakdowns: List<MarksheetSectionBreakdown>,
+        title: String,
+        term: String,
+        assessmentType: String,
+        testDate: String,
+        maxMarksMode: String, // "blank" | "custom"
+        customMaxMarksByKey: Map<String, Int>,
+        separatePagePerSection: Boolean,
+        includeTotalColumn: Boolean,
+        includeRemarksColumn: Boolean,
+        extraBlankRows: Int,
+        extraBlankRowsBySection: Map<String, Int> = emptyMap(),
+        designMode: String, // "standard" | "pro"
+        designSettings: PdfDesignSettings = PdfDesignSettings()
+    ): File {
+        val isPro = designMode == "pro"
+        val primaryInt = if (isPro) parseHexColor(designSettings.primaryColor, Color.rgb(27, 67, 50)) else Color.rgb(30, 41, 59)
+        val secondaryInt = if (isPro) parseHexColor(designSettings.secondaryColor, Color.rgb(45, 106, 79)) else Color.rgb(71, 85, 105)
+        val accentInt = if (isPro) parseHexColor(designSettings.accentColor, Color.rgb(217, 119, 6)) else Color.rgb(100, 116, 139)
+        val tintInt = if (isPro) parseHexColor(designSettings.tintColor, Color.rgb(243, 239, 230)) else Color.rgb(241, 245, 249)
+        val headerTextInt = if (isPro) parseHexColor(designSettings.headerTextColor, Color.rgb(250, 248, 244)) else Color.rgb(15, 23, 42)
+        val inkInt = Color.rgb(30, 41, 59)
+        val mutedInt = Color.rgb(82, 96, 113)
+        val naBgInt = Color.rgb(226, 232, 240)
+        val naTextInt = Color.rgb(100, 116, 139)
+
+        val useSeparate = isFullClassMultiSection && separatePagePerSection
+        val maxSubCount = if (useSeparate) {
+            sections.maxOfOrNull { sec ->
+                selectedSubjects.count { sub ->
+                    val k = sub.trim().lowercase(Locale.US)
+                    k in customSubjectKeys || (subjectSectionIdsMap[k]?.contains(sec.id) ?: true)
+                }
+            } ?: selectedSubjects.size
+        } else {
+            selectedSubjects.size
+        }
+        val landscape = (maxSubCount + if (includeRemarksColumn) 1 else 0) >= 5
+        val pageW = if (landscape) 842 else 595
+        val pageH = if (landscape) 595 else 842
+        val marginX = 28f
+        val availW = pageW - marginX * 2f
+
+        val pdf = PdfDocument()
+        var pageNum = 0
+
+        val cornerPaint = Paint().apply {
+            color = Color.rgb(148, 163, 184)
+            strokeWidth = 0.9f
+            style = Paint.Style.STROKE
+        }
+        fun drawCorners(canvas: android.graphics.Canvas) {
+            val ins = 12f
+            val arm = 10f
+            canvas.drawLine(ins, ins, ins + arm, ins, cornerPaint)
+            canvas.drawLine(ins, ins, ins, ins + arm, cornerPaint)
+            canvas.drawLine(pageW - ins - arm, ins, pageW - ins, ins, cornerPaint)
+            canvas.drawLine(pageW - ins, ins, pageW - ins, ins + arm, cornerPaint)
+            canvas.drawLine(ins, pageH - ins, ins + arm, pageH - ins, cornerPaint)
+            canvas.drawLine(ins, pageH - ins - arm, ins, pageH - ins, cornerPaint)
+            canvas.drawLine(pageW - ins - arm, pageH - ins, pageW - ins, pageH - ins, cornerPaint)
+            canvas.drawLine(pageW - ins, pageH - ins - arm, pageW - ins, pageH - ins, cornerPaint)
+        }
+
+        val gridPaint = Paint().apply {
+            color = if (isPro) primaryInt else Color.rgb(71, 85, 105)
+            alpha = if (isPro) 90 else 255
+            strokeWidth = 0.7f
+            style = Paint.Style.STROKE
+        }
+        val headFill = Paint().apply { color = if (isPro) primaryInt else tintInt }
+        val uplineFill = Paint().apply { color = if (isPro) tintInt else Color.WHITE }
+        val naFill = Paint().apply { color = naBgInt }
+        val altFill = Paint().apply { color = Color.rgb(248, 250, 252) }
+        val headTextPaint = Paint().apply {
+            color = headerTextInt
+            textSize = 8.2f
+            isFakeBoldText = true
+            isAntiAlias = true
+        }
+        val uplineTextPaint = Paint().apply {
+            color = if (isPro) primaryInt else inkInt
+            textSize = 7.8f
+            isFakeBoldText = true
+            isAntiAlias = true
+        }
+        val bodyTextPaint = Paint().apply {
+            color = inkInt
+            textSize = 8.3f
+            isAntiAlias = true
+        }
+        val boldBodyPaint = Paint().apply {
+            color = inkInt
+            textSize = 8.3f
+            isFakeBoldText = true
+            isAntiAlias = true
+        }
+        val mutedPaint = Paint().apply {
+            color = mutedInt
+            textSize = 7.4f
+            isAntiAlias = true
+        }
+
+        fun fitText(text: String, maxW: Float, paint: Paint): String {
+            if (paint.measureText(text) <= maxW) return text
+            var cut = text
+            while (cut.length > 2 && paint.measureText("$cut…") > maxW) {
+                cut = cut.dropLast(1)
+            }
+            return "$cut…"
+        }
+
+        val secLabelById = sections.associate { s ->
+            s.id to s.section.ifBlank { s.name.substringAfterLast("-").trim() }
+        }
+
+        fun renderGroup(
+            groupTitle: String,
+            groupSubtitle: String,
+            groupSections: List<ClassSection>,
+            groupStudents: List<StudentRecord>,
+            groupSubjects: List<String>,
+            showSecCol: Boolean,
+            showBreakdown: Boolean
+        ) {
+            val isBlankMax = maxMarksMode == "blank"
+            val sumCustomMax = groupSubjects.sumOf { sub ->
+                customMaxMarksByKey[sub.trim().lowercase(Locale.US)] ?: 100
+            }
+
+            // Dynamically adjust column widths based on THIS group's subject count (e.g. 7 vs 8)
+            val rollW = 28f
+            val secW = if (showSecCol) 26f else 0f
+            val nameW = minOf(158f, maxOf(102f, availW * if (groupSubjects.size >= 8) 0.21f else 0.24f))
+            val totalW = if (includeTotalColumn) (if (groupSubjects.size >= 8) 40f else 44f) else 0f
+            val remarksW = if (includeRemarksColumn) (if (groupSubjects.size >= 8) 58f else 66f) else 0f
+            val subPool = maxOf(60f, availW - rollW - secW - nameW - totalW - remarksW)
+            val eachSubW = if (groupSubjects.isNotEmpty()) subPool / groupSubjects.size else subPool
+
+            // Scale header/upline font size slightly for denser 8+ subject layouts
+            headTextPaint.textSize = if (groupSubjects.size >= 8) 7.1f else 7.9f
+            uplineTextPaint.textSize = if (groupSubjects.size >= 8) 7.1f else 7.8f
+            bodyTextPaint.textSize = if (groupSubjects.size >= 8) 7.6f else 8.3f
+            boldBodyPaint.textSize = if (groupSubjects.size >= 8) 7.6f else 8.3f
+
+            data class ColDef(val label: String, val upline: String, val width: Float, val key: String, val kind: String)
+            val cols = mutableListOf<ColDef>()
+            cols.add(ColDef("Roll", "", rollW, "", "roll"))
+            if (showSecCol) cols.add(ColDef("Sec", "", secW, "", "sec"))
+            cols.add(ColDef("Student Name", "Full Marks", nameW, "", "name"))
+            groupSubjects.forEach { sub ->
+                val k = sub.trim().lowercase(Locale.US)
+                val up = if (isBlankMax) "____" else "/ ${customMaxMarksByKey[k] ?: 100}"
+                cols.add(ColDef(sub, up, eachSubW, k, "sub"))
+            }
+            if (includeTotalColumn) cols.add(ColDef("Total", if (isBlankMax) "____" else "/ $sumCustomMax", totalW, "", "total"))
+            if (includeRemarksColumn) cols.add(ColDef("Remarks", "", remarksW, "", "remarks"))
+
+            data class RowSlot(val student: StudentRecord?, val sectionLabel: String)
+            val rowEntries = mutableListOf<RowSlot>()
+            val handledStudentIds = mutableSetOf<String>()
+            groupSections.forEach { sec ->
+                val sLbl = secLabelById[sec.id] ?: sec.section
+                groupStudents.filter { it.classId == sec.id }.forEach { stu ->
+                    handledStudentIds.add(stu.id)
+                    rowEntries.add(RowSlot(stu, sLbl))
+                }
+                val secBlankCount = (extraBlankRowsBySection[sec.id] ?: extraBlankRows).coerceIn(0, 15)
+                repeat(secBlankCount) {
+                    rowEntries.add(RowSlot(null, sLbl))
+                }
+            }
+            groupStudents.filter { it.id !in handledStudentIds }.forEach { stu ->
+                rowEntries.add(RowSlot(stu, secLabelById[stu.classId] ?: stu.section))
+            }
+
+            val headH = if (groupSubjects.size >= 8) 23f else 21f
+            val uplineH = 19f
+            val estHeaderTop = if (isPro) 80f else 72f
+            val estBreakdown = if (showBreakdown && sectionBreakdowns.size > 1) 28f + sectionBreakdowns.size * 12f else 0f
+            val estAvailBody = maxOf(120f, pageH - (estHeaderTop + estBreakdown + headH + uplineH) - 72f)
+            val totalRowCount = maxOf(1, rowEntries.size)
+            val idealRowH = estAvailBody / totalRowCount
+            // Automatically adjust row height to fit the section neatly on one page (17.5pt min for handwriting)
+            val rowH = idealRowH.coerceIn(17.5f, if (idealRowH >= 24f) 24f else 26f)
+            var rowCursor = 0
+            var firstPageOfGroup = true
+
+            while (rowCursor < rowEntries.size || firstPageOfGroup) {
+                pageNum += 1
+                val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create()
+                val page = pdf.startPage(pageInfo)
+                val canvas = page.canvas
+
+                var y = 26f
+                if (isPro) {
+                    val hdrH = 66f
+                    canvas.drawRect(0f, 0f, pageW.toFloat(), hdrH, Paint().apply { color = primaryInt })
+                    drawMultiColorRibbon(canvas, hdrH, pageW.toFloat(), 4f, designSettings.copy(mode = "pro"))
+                    val tPaint = Paint().apply { color = headerTextInt; textSize = 14f; isFakeBoldText = true; isAntiAlias = true }
+                    val sPaint = Paint().apply { color = headerTextInt; textSize = 8.8f; isAntiAlias = true }
+                    canvas.drawText(fitText("${institute.name} — $groupTitle", availW, tPaint), marginX, 29f, tPaint)
+                    canvas.drawText(fitText(groupSubtitle, availW, sPaint), marginX, 45f, sPaint)
+                    canvas.drawText(
+                        "Empty Mark Sheet · ${groupSubjects.size} Subject(s) · ${groupStudents.size} Student(s) · Full Marks: ${if (isBlankMax) "Write on upline" else sumCustomMax}",
+                        marginX,
+                        58f,
+                        sPaint
+                    )
+                    y = hdrH + 14f
+                } else {
+                    canvas.drawLine(marginX, 24f, pageW - marginX, 24f, Paint().apply { color = inkInt; strokeWidth = 1.2f })
+                    val tPaint = Paint().apply { color = inkInt; textSize = 13.5f; isFakeBoldText = true; isAntiAlias = true }
+                    val rPaint = Paint().apply { color = inkInt; textSize = 10f; isFakeBoldText = true; isAntiAlias = true }
+                    canvas.drawText(fitText(institute.name, availW - 140f, tPaint), marginX, 41f, tPaint)
+                    val titleW = rPaint.measureText(groupTitle)
+                    canvas.drawText(groupTitle, pageW - marginX - titleW, 41f, rPaint)
+                    val subPaint = Paint().apply { color = mutedInt; textSize = 8.5f; isAntiAlias = true }
+                    canvas.drawText(fitText(groupSubtitle, availW, subPaint), marginX, 55f, subPaint)
+                    canvas.drawLine(marginX, 62f, pageW - marginX, 62f, Paint().apply { color = Color.rgb(148, 163, 184); strokeWidth = 0.7f })
+                    y = 72f
+                }
+
+                // Section breakdown card on first page when sections have different subjects
+                if (firstPageOfGroup && showBreakdown && sectionBreakdowns.size > 1) {
+                    val selectedKeys = selectedSubjects.map { it.trim().lowercase(Locale.US) }.toSet()
+                    val lineH = 12f
+                    val boxH = 20f + sectionBreakdowns.size * lineH
+                    val boxPaint = Paint().apply { color = tintInt }
+                    canvas.drawRect(marginX, y, pageW - marginX, y + boxH, boxPaint)
+                    canvas.drawRect(marginX, y, pageW - marginX, y + boxH, gridPaint)
+                    if (isPro) {
+                        canvas.drawRect(marginX, y, marginX + 3.5f, y + boxH, Paint().apply { color = secondaryInt })
+                    }
+                    val bTitle = Paint().apply { color = primaryInt; textSize = 7.4f; isFakeBoldText = true; isAntiAlias = true }
+                    canvas.drawText("SUBJECT BREAKDOWN BY SECTION (Each section prints only its own subjects)", marginX + 8f, y + 11f, bTitle)
+                    sectionBreakdowns.forEachIndexed { bIdx, br ->
+                        val ly = y + 23f + bIdx * lineH
+                        val subsStr = br.subjects.filter { it.trim().lowercase(Locale.US) in selectedKeys }.joinToString(", ").ifBlank { "None" }
+                        val lineText = "Sec ${br.sectionLabel} (${br.studentCount}): $subsStr"
+                        canvas.drawText(fitText(lineText, availW - 16f, bodyTextPaint), marginX + 8f, ly, bodyTextPaint)
+                    }
+                    y += boxH + 8f
+                }
+
+                // Draw Header Row 1 (Labels)
+                var x = marginX
+                cols.forEach { col ->
+                    canvas.drawRect(x, y, x + col.width, y + headH, headFill)
+                    canvas.drawRect(x, y, x + col.width, y + headH, gridPaint)
+                    val labelTxt = fitText(col.label, col.width - 5f, headTextPaint)
+                    val tx = if (col.kind == "name") x + 5f else x + (col.width - headTextPaint.measureText(labelTxt)) / 2f
+                    val ty = y + (headH + headTextPaint.textSize * 0.72f) / 2f
+                    canvas.drawText(labelTxt, tx, ty, headTextPaint)
+                    x += col.width
+                }
+                y += headH
+
+                // Draw Header Row 2 (Full Marks Upline — centered in EVERY column)
+                x = marginX
+                cols.forEach { col ->
+                    canvas.drawRect(x, y, x + col.width, y + uplineH, uplineFill)
+                    canvas.drawRect(x, y, x + col.width, y + uplineH, gridPaint)
+                    if (col.upline.isNotEmpty()) {
+                        val upTxt = fitText(col.upline, col.width - 5f, uplineTextPaint)
+                        val tx = x + (col.width - uplineTextPaint.measureText(upTxt)) / 2f
+                        val ty = y + (uplineH + uplineTextPaint.textSize * 0.72f) / 2f
+                        canvas.drawText(upTxt, tx, ty, uplineTextPaint)
+                    }
+                    x += col.width
+                }
+                y += uplineH
+
+                // Draw student rows (zero N/A cells — each group holds ONLY its own subjects)
+                val maxBodyBottom = pageH - 68f
+                var drawnOnPage = 0
+                while (rowCursor < rowEntries.size && y + rowH <= maxBodyBottom) {
+                    val slot = rowEntries[rowCursor]
+                    val stu = slot.student
+                    val isAlt = isPro && drawnOnPage % 2 == 1
+                    x = marginX
+                    cols.forEach { col ->
+                        if (isAlt) {
+                            canvas.drawRect(x, y, x + col.width, y + rowH, altFill)
+                        }
+                        canvas.drawRect(x, y, x + col.width, y + rowH, gridPaint)
+
+                        val textY = y + (rowH + bodyTextPaint.textSize * 0.72f) / 2f
+                        if (stu != null) {
+                            when (col.kind) {
+                                "roll" -> {
+                                    val txt = fitText(stu.rollNo.ifBlank { "—" }, col.width - 4f, boldBodyPaint)
+                                    val tx = x + (col.width - boldBodyPaint.measureText(txt)) / 2f
+                                    canvas.drawText(txt, tx, textY, boldBodyPaint)
+                                }
+                                "sec" -> {
+                                    val txt = fitText(slot.sectionLabel, col.width - 4f, boldBodyPaint)
+                                    val tx = x + (col.width - boldBodyPaint.measureText(txt)) / 2f
+                                    canvas.drawText(txt, tx, textY, boldBodyPaint)
+                                }
+                                "name" -> {
+                                    val txt = fitText(stu.fullName, col.width - 8f, bodyTextPaint)
+                                    canvas.drawText(txt, x + 5f, textY, bodyTextPaint)
+                                }
+                            }
+                        } else if (col.kind == "sec" && slot.sectionLabel.isNotBlank()) {
+                            val txt = fitText(slot.sectionLabel, col.width - 4f, mutedPaint)
+                            val tx = x + (col.width - mutedPaint.measureText(txt)) / 2f
+                            canvas.drawText(txt, tx, textY, mutedPaint)
+                        }
+                        x += col.width
+                    }
+                    y += rowH
+                    rowCursor += 1
+                    drawnOnPage += 1
+                }
+
+                // Absent note + signature line + clean footer (no auto-fill text)
+                val noteY = minOf(pageH - 52f, y + 12f)
+                canvas.drawText("Note: Write obtained marks clearly in each box (or \"AB\" for Absent).", marginX, noteY, mutedPaint)
+                val sigY = minOf(pageH - 34f, y + 34f)
+                val sigPaint = Paint().apply { color = mutedInt; strokeWidth = 0.7f }
+                canvas.drawLine(marginX, sigY, marginX + 145f, sigY, sigPaint)
+                canvas.drawLine(pageW - marginX - 145f, sigY, pageW - marginX, sigY, sigPaint)
+                canvas.drawText("Subject / Invigilating Teacher", marginX, sigY + 10f, mutedPaint)
+                canvas.drawText("Principal / Exam Controller", pageW - marginX - 145f, sigY + 10f, mutedPaint)
+                val pageLbl = "Page $pageNum"
+                canvas.drawText("${institute.name} · $cleanTitle", marginX, pageH - 14f, mutedPaint)
+                canvas.drawText(pageLbl, pageW - marginX - mutedPaint.measureText(pageLbl), pageH - 14f, mutedPaint)
+
+                pdf.finishPage(page)
+                firstPageOfGroup = false
+            }
+        }
+
+        val cleanTitle = title.trim().ifBlank { "Empty Mark Sheet" }
+        val metaSuffix = "$term · ${assessmentType.uppercase(Locale.US)} · $testDate"
+
+        // Order subjects with shared (all-section) subjects FIRST and unique subjects LAST
+        val sharedRank = selectedSubjects.associate { sub ->
+            val k = sub.trim().lowercase(Locale.US)
+            val count = if (k in customSubjectKeys) sections.size else (subjectSectionIdsMap[k]?.size ?: sections.size)
+            k to count
+        }
+        val orderedSelected = selectedSubjects.sortedByDescending { sub ->
+            val k = sub.trim().lowercase(Locale.US)
+            val c = sharedRank[k] ?: sections.size
+            if (c >= sections.size) 1000 else c
+        }
+
+        fun subjectsForSection(sec: ClassSection): List<String> {
+            return orderedSelected.filter { sub ->
+                val k = sub.trim().lowercase(Locale.US)
+                k in customSubjectKeys || (subjectSectionIdsMap[k]?.contains(sec.id) ?: true)
+            }.ifEmpty { orderedSelected }
+        }
+
+        if (useSeparate) {
+            sections.forEach { sec ->
+                val secSubs = subjectsForSection(sec)
+                val secStudents = students.filter { it.classId == sec.id }
+                renderGroup(
+                    groupTitle = cleanTitle,
+                    groupSubtitle = "${sec.name}  ·  $metaSuffix",
+                    groupSections = listOf(sec),
+                    groupStudents = secStudents,
+                    groupSubjects = secSubs,
+                    showSecCol = false,
+                    showBreakdown = false
+                )
+            }
+        } else {
+            // Group sections sharing the exact same subject list — eliminates ALL N/A columns!
+            val grouped = linkedMapOf<String, Pair<MutableList<ClassSection>, List<String>>>()
+            sections.forEach { sec ->
+                val secSubs = subjectsForSection(sec)
+                val sig = secSubs.joinToString("|") { it.trim().lowercase(Locale.US) }
+                val existing = grouped[sig]
+                if (existing != null) {
+                    existing.first.add(sec)
+                } else {
+                    grouped[sig] = mutableListOf(sec) to secSubs
+                }
+            }
+            val groupList = grouped.values.toList()
+            groupList.forEachIndexed { idx, (grpSecs, grpSubs) ->
+                val secIds = grpSecs.map { it.id }.toSet()
+                val grpStudents = students.filter { it.classId in secIds }
+                val grpSubtitle = if (grpSecs.size == sections.size) {
+                    "$scopeLabel  ·  $metaSuffix"
+                } else if (grpSecs.size == 1) {
+                    "${grpSecs.first().name}  ·  $metaSuffix"
+                } else {
+                    val labels = grpSecs.joinToString(", ") { secLabelById[it.id] ?: it.section }
+                    "$scopeLabel (Sec $labels)  ·  $metaSuffix"
+                }
+                renderGroup(
+                    groupTitle = cleanTitle,
+                    groupSubtitle = grpSubtitle,
+                    groupSections = grpSecs,
+                    groupStudents = grpStudents,
+                    groupSubjects = grpSubs,
+                    showSecCol = grpSecs.size > 1,
+                    showBreakdown = idx == 0 && sections.size > 1 && groupList.size > 1
+                )
+            }
+        }
+
+        val safeScope = scopeLabel.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_')
+        val styleTag = if (isPro) "Pro" else "Simple"
+        val outFile = File(context.cacheDir, "${institute.code.lowercase(Locale.US)}_${safeScope}_${styleTag}_Marksheet.pdf")
+        FileOutputStream(outFile).use { pdf.writeTo(it) }
+        pdf.close()
+        return outFile
+    }
+
     fun sharePdf(context: Context, file: File, subject: String) {
         val uri = FileProvider.getUriForFile(
             context,
@@ -499,10 +948,15 @@ object PdfAndWhatsAppUtils {
         val chooser = Intent.createChooser(shareIntent, "Share PDF").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        try {
+            context.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "No app available to open or share PDF.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun shareReportCardPdf(context: Context, file: File, studentName: String) {
         sharePdf(context, file, "Report Card - $studentName")
     }
 }
+
