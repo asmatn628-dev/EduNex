@@ -133,6 +133,7 @@ export interface StudentRecord {
   address: string;
   photoUrl?: string;
   photoKey?: string;
+  monthlyFee?: number;
   status: 'active' | 'inactive';
 }
 

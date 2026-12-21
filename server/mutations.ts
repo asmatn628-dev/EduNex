@@ -951,6 +951,12 @@ export function applyInstituteMutation(
               rec.photoKey !== undefined
                 ? String(rec.photoKey).trim() || undefined
                 : existing?.photoKey,
+            monthlyFee:
+              rec.monthlyFee !== undefined
+                ? Number.isFinite(Number(rec.monthlyFee)) && Number(rec.monthlyFee) > 0
+                  ? Math.round(Number(rec.monthlyFee))
+                  : undefined
+                : existing?.monthlyFee,
             status: rec.status === 'inactive' ? 'inactive' : 'active',
           },
           { keepEmptyStrings: ['guardianEmail', 'guardianPhone', 'address'] }

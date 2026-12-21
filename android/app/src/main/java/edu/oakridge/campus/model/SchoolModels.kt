@@ -123,6 +123,7 @@ data class StudentRecord(
     val dob: String = "",
     val address: String = "",
     val bloodGroup: String = "Not Set",
+    val monthlyFee: Double = 0.0,
     val photoUrl: String = "",
     val photoKey: String = "",
     val status: String = "active"

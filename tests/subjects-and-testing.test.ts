@@ -1536,4 +1536,189 @@ describe('Student & teacher overview analytics', () => {
   });
 });
 
+describe('Student monthly fee prefill & persistence', () => {
+  it('prefills monthly fee from the previous student in the same class and section, with invoice fallback', async () => {
+    const { getPreviousStudentFee } = await import('../src/utils/studentFee.ts');
+    const { bucket } = createFixtures();
 
+    const students = [
+      { ...bucket.students[0], id: 's1', classId: 'cls-10a', monthlyFee: 2500 },
+      { ...bucket.students[0], id: 's2', classId: 'cls-10a', monthlyFee: 3200 },
+      { ...bucket.students[0], id: 's3', classId: 'cls-9b', monthlyFee: 1800 },
+      { ...bucket.students[0], id: 's4', classId: 'cls-10a', monthlyFee: undefined },
+    ];
+
+    // Most recent student with monthlyFee in cls-10a wins
+    assert.equal(getPreviousStudentFee({ students, classId: 'cls-10a' }), 3200);
+    // Excludes specified student when editing
+    assert.equal(
+      getPreviousStudentFee({ students, classId: 'cls-10a', excludeStudentId: 's2' }),
+      2500
+    );
+    // Separate section stays isolated
+    assert.equal(getPreviousStudentFee({ students, classId: 'cls-9b' }), 1800);
+
+    // Fallback to latest fee invoice amountDue when no student in section has monthlyFee set
+    const feeOnlyStudents = [
+      { ...bucket.students[0], id: 's10', classId: 'cls-8c', monthlyFee: undefined },
+    ];
+    const fees = [
+      {
+        id: 'inv-1',
+        instituteId: 'i1',
+        studentId: 's10',
+        title: 'Tuition',
+        term: 'Term 1',
+        amountDue: 1950,
+        amountPaid: 0,
+        dueDate: '2026-10-15',
+        status: 'unpaid' as const,
+      },
+    ];
+    assert.equal(
+      getPreviousStudentFee({ students: feeOnlyStudents, classId: 'cls-8c', fees }),
+      1950
+    );
+    assert.equal(
+      getPreviousStudentFee({ students: feeOnlyStudents, classId: 'cls-empty', fees }),
+      null
+    );
+  });
+
+  it('persists, preserves when omitted, and clears monthlyFee on both server and optimistic reducer', () => {
+    const { bucket, admin, store } = createFixtures();
+
+    // Server: create with monthlyFee
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-fee-1',
+        fullName: 'Amina Tariq',
+        classId: 'cls-10a',
+        section: 'A',
+        rollNo: '15',
+        monthlyFee: 3499.6,
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 'stu-fee-1')?.monthlyFee, 3500);
+
+    // Server: omit monthlyFee preserves existing value
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-fee-1',
+        fullName: 'Amina Tariq Updated',
+        classId: 'cls-10a',
+        section: 'A',
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 'stu-fee-1')?.monthlyFee, 3500);
+
+    // Server: setting monthlyFee to 0 clears it to undefined
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-fee-1',
+        fullName: 'Amina Tariq Updated',
+        classId: 'cls-10a',
+        monthlyFee: 0,
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 'stu-fee-1')?.monthlyFee, undefined);
+
+    // Client optimistic reducer mirrors identical behavior
+    const bundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    const created = applyOptimisticMutation(
+      bundle,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-fee-opt',
+        fullName: 'Bilal Ahmed',
+        classId: 'cls-10a',
+        monthlyFee: 2750,
+      }),
+      admin.id
+    );
+    assert.equal(created.students.find((s) => s.id === 'stu-fee-opt')?.monthlyFee, 2750);
+
+    const preserved = applyOptimisticMutation(
+      created,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-fee-opt',
+        fullName: 'Bilal Ahmed Jr.',
+        classId: 'cls-10a',
+      }),
+      admin.id
+    );
+    assert.equal(preserved.students.find((s) => s.id === 'stu-fee-opt')?.monthlyFee, 2750);
+
+    const cleared = applyOptimisticMutation(
+      preserved,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-fee-opt',
+        fullName: 'Bilal Ahmed Jr.',
+        classId: 'cls-10a',
+        monthlyFee: 0,
+      }),
+      admin.id
+    );
+    assert.equal(cleared.students.find((s) => s.id === 'stu-fee-opt')?.monthlyFee, undefined);
+  });
+});
+
+describe('Pro PDF multi-color design theme engine', () => {
+  it('normalizes hex colors, mixes RGB tuples, and applies multi-color palettes cleanly', async () => {
+    const {
+      DEFAULT_PDF_DESIGN,
+      PDF_COLOR_PALETTES,
+      applyPaletteToSettings,
+      hexToRgb,
+      mixRgb,
+      normalizeHex,
+      resolveEffectivePdfDesign,
+      sanitizePdfDesignSettings,
+    } = await import('../src/types/pdfTheme.ts');
+
+    assert.ok(PDF_COLOR_PALETTES.length >= 6);
+    assert.equal(normalizeHex('#abc', '#000000'), '#AABBCC');
+    assert.equal(normalizeHex('invalid', '#1B4332'), '#1B4332');
+    assert.deepEqual(hexToRgb('#1B4332'), [27, 67, 50]);
+    assert.deepEqual(mixRgb([0, 0, 0], [100, 200, 50], 0.5), [50, 100, 25]);
+
+    const indigo = PDF_COLOR_PALETTES.find((p) => p.id === 'royal-indigo')!;
+    const themed = applyPaletteToSettings(DEFAULT_PDF_DESIGN, indigo);
+    assert.equal(themed.mode, 'pro');
+    assert.equal(themed.primaryColor, indigo.primaryColor);
+    assert.equal(themed.secondaryColor, indigo.secondaryColor);
+    assert.equal(themed.accentColor, indigo.accentColor);
+
+    // Standard mode suppresses pro-only overlays
+    const std = resolveEffectivePdfDesign({
+      ...themed,
+      mode: 'standard',
+      showWatermark: true,
+      customFooterText: 'Custom',
+    });
+    assert.equal(std.mode, 'standard');
+    assert.equal(std.showWatermark, false);
+    assert.equal(std.multiColorRibbon, false);
+    assert.equal(std.customFooterText, '');
+
+    // Pro mode preserves all custom settings and sanitizes invalid enums
+    const sanitized = sanitizePdfDesignSettings({
+      mode: 'pro',
+      layout: 'not-a-layout' as never,
+      fontFamily: 'comic' as never,
+      borderStyle: 'double' as never,
+      primaryColor: '#0f4c5c',
+      watermarkText: 'x'.repeat(80),
+    });
+    assert.equal(sanitized.layout, DEFAULT_PDF_DESIGN.layout);
+    assert.equal(sanitized.fontFamily, DEFAULT_PDF_DESIGN.fontFamily);
+    assert.equal(sanitized.borderStyle, DEFAULT_PDF_DESIGN.borderStyle);
+    assert.equal(sanitized.primaryColor, '#0F4C5C');
+    assert.equal(sanitized.watermarkText.length, 40);
+  });
+});

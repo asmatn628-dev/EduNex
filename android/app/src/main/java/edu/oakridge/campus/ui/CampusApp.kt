@@ -1129,6 +1129,10 @@ fun CampusApp() {
     var stuPhoneDraft by remember { mutableStateOf("") }
     var stuGuardianNameDraft by remember { mutableStateOf("") }
     var stuGuardianPhoneDraft by remember { mutableStateOf("") }
+    var stuMonthlyFeeDraft by remember { mutableStateOf("") }
+    var stuFeeAutoFilled by remember { mutableStateOf(false) }
+    var feeFilterGrade by remember { mutableStateOf("all") }
+    var feeFilterSectionId by remember { mutableStateOf("all") }
     var stuPhotoUrlDraft by remember { mutableStateOf("") }
     var stuPhotoKeyDraft by remember { mutableStateOf("") }
 
@@ -1215,6 +1219,25 @@ fun CampusApp() {
     }
 
     // --- Helper openers ---
+    fun getPreviousStudentFee(classId: String, excludeStudentId: String? = null): Double? {
+        if (classId.isBlank()) return null
+        val sameSection = currentBundle.students.filter {
+            it.classId == classId && (excludeStudentId == null || it.id != excludeStudentId)
+        }
+        for (i in sameSection.indices.reversed()) {
+            val v = sameSection[i].monthlyFee
+            if (v > 0.0) return v
+        }
+        val sectionIds = sameSection.map { it.id }.toSet()
+        for (i in currentBundle.fees.indices.reversed()) {
+            val inv = currentBundle.fees[i]
+            if (inv.studentId in sectionIds && inv.amountDue > 0.0) {
+                return inv.amountDue
+            }
+        }
+        return null
+    }
+
     fun openStudentEditor(
         stu: StudentRecord? = null,
         presetClassId: String? = null,
@@ -1233,6 +1256,14 @@ fun CampusApp() {
             stuPhoneDraft = stu.phone
             stuGuardianNameDraft = stu.guardianName
             stuGuardianPhoneDraft = stu.guardianPhone
+            if (stu.monthlyFee > 0.0) {
+                stuMonthlyFeeDraft = stu.monthlyFee.toInt().toString()
+                stuFeeAutoFilled = false
+            } else {
+                val prefilled = getPreviousStudentFee(stu.classId, stu.id)
+                stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
+                stuFeeAutoFilled = prefilled != null
+            }
             stuPhotoUrlDraft = stu.photoUrl
             stuPhotoKeyDraft = stu.photoKey
         } else {
@@ -1252,6 +1283,9 @@ fun CampusApp() {
             stuPhoneDraft = ""
             stuGuardianNameDraft = ""
             stuGuardianPhoneDraft = ""
+            val prefilled = targetCls?.let { getPreviousStudentFee(it.id) }
+            stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
+            stuFeeAutoFilled = prefilled != null
             stuPhotoUrlDraft = ""
             stuPhotoKeyDraft = ""
         }
@@ -2366,7 +2400,13 @@ fun CampusApp() {
                                         val matching = currentBundle.classes.filter {
                                             it.gradeLevel.trim().equals(g.trim(), ignoreCase = true)
                                         }
-                                        stuClassIdDraft = if (matching.size == 1) matching.first().id else ""
+                                        val nextSecId = if (matching.size == 1) matching.first().id else ""
+                                        stuClassIdDraft = nextSecId
+                                        if (editingStudentId == null || stuFeeAutoFilled || stuMonthlyFeeDraft.isBlank()) {
+                                            val prefilled = getPreviousStudentFee(nextSecId, editingStudentId)
+                                            stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
+                                            stuFeeAutoFilled = prefilled != null
+                                        }
                                     }
                                 )
                             }
@@ -2432,6 +2472,11 @@ fun CampusApp() {
                                         sectionDropdownExpanded = false
                                         stuClassIdDraft = sec.id
                                         stuPresetSectionId = null
+                                        if (editingStudentId == null || stuFeeAutoFilled || stuMonthlyFeeDraft.isBlank()) {
+                                            val prefilled = getPreviousStudentFee(sec.id, editingStudentId)
+                                            stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
+                                            stuFeeAutoFilled = prefilled != null
+                                        }
                                     }
                                 )
                             }
@@ -2511,6 +2556,19 @@ fun CampusApp() {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = stuMonthlyFeeDraft,
+                        onValueChange = {
+                            stuMonthlyFeeDraft = it.filter { ch -> ch.isDigit() || ch == '.' }
+                            stuFeeAutoFilled = false
+                        },
+                        label = { Text("Monthly Fee (Rs)") },
+                        supportingText = if (stuFeeAutoFilled && stuMonthlyFeeDraft.isNotBlank()) {
+                            { Text("Pre-filled from previous student in this section", color = ForestGreen) }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
@@ -2519,6 +2577,7 @@ fun CampusApp() {
                     onClick = {
                         val pickedCls = currentBundle.classes.find { it.id == stuClassIdDraft }
                         val stuId = editingStudentId ?: "stu-${System.currentTimeMillis()}"
+                        val parsedFee = stuMonthlyFeeDraft.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
                         val payload = mutableMapOf<String, Any?>(
                             "id" to stuId,
                             "fullName" to stuNameDraft.trim(),
@@ -2529,6 +2588,7 @@ fun CampusApp() {
                             "phone" to stuPhoneDraft.trim(),
                             "guardianName" to stuGuardianNameDraft.trim().ifBlank { "Parent" },
                             "guardianPhone" to stuGuardianPhoneDraft.trim(),
+                            "monthlyFee" to parsedFee,
                             "photoUrl" to stuPhotoUrlDraft.trim(),
                             "photoKey" to stuPhotoKeyDraft.trim(),
                             "status" to "active"
@@ -3207,22 +3267,11 @@ fun CampusApp() {
                         queuedItems.take(12).forEach { item ->
                             val cleanType = item.type.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(cleanType, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    pendingCount = repo.removePendingMutation(
-                                        currentAuth.user.instituteId,
-                                        currentAuth.user.id,
-                                        item.mutationId
-                                    )
-                                    showPendingSyncDialog = false
-                                    showPendingSyncDialog = true
-                                }) {
-                                    Text("Remove", color = Color(0xFFB91C1C))
-                                }
                             }
                         }
                     }
@@ -3249,17 +3298,7 @@ fun CampusApp() {
                 ) { Text("Sync Now", color = WarmCream) }
             },
             dismissButton = {
-                Row {
-                    if (queuedItems.isNotEmpty()) {
-                        TextButton(onClick = {
-                            repo.clearPendingQueue(currentAuth.user.instituteId, currentAuth.user.id)
-                            pendingCount = 0
-                            showPendingSyncDialog = false
-                            Toast.makeText(context, "Pending queue cleared.", Toast.LENGTH_SHORT).show()
-                        }) { Text("Discard All", color = Color(0xFFB91C1C)) }
-                    }
-                    TextButton(onClick = { showPendingSyncDialog = false }) { Text("Close") }
-                }
+                TextButton(onClick = { showPendingSyncDialog = false }) { Text("Close") }
             }
         )
     }
@@ -4061,15 +4100,44 @@ fun CampusApp() {
                                     }
                                 }
                                 2 -> {
+                                    val feeGrades = mergeClassLabels(
+                                        currentBundle.institute.classCatalog,
+                                        currentBundle.classes
+                                    )
+                                    val feeSections = if (feeFilterGrade == "all") {
+                                        currentBundle.classes
+                                    } else {
+                                        currentBundle.classes.filter {
+                                            it.gradeLevel.trim().equals(feeFilterGrade.trim(), ignoreCase = true)
+                                        }
+                                    }
+                                    val filteredFees = currentBundle.fees.filter { inv ->
+                                        val stu = currentBundle.students.find { it.id == inv.studentId }
+                                        when {
+                                            feeFilterSectionId != "all" -> stu?.classId == feeFilterSectionId
+                                            feeFilterGrade != "all" -> {
+                                                val cls = currentBundle.classes.find { it.id == stu?.classId }
+                                                cls?.gradeLevel?.trim().equals(feeFilterGrade.trim(), ignoreCase = true)
+                                            }
+                                            else -> true
+                                        }
+                                    }
                                     item {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                             if (isAdmin) {
                                                 Button(
                                                     enabled = currentBundle.students.isNotEmpty() || isAdmin,
                                                     onClick = {
-                                                        feeStudentIdDraft = currentBundle.students.firstOrNull()?.id.orEmpty()
+                                                        val defaultStu = when {
+                                                            feeFilterSectionId != "all" -> currentBundle.students.firstOrNull { it.classId == feeFilterSectionId }
+                                                            feeFilterGrade != "all" -> currentBundle.students.firstOrNull { stu ->
+                                                                currentBundle.classes.find { it.id == stu.classId }?.gradeLevel?.trim().equals(feeFilterGrade.trim(), ignoreCase = true)
+                                                            }
+                                                            else -> null
+                                                        } ?: currentBundle.students.firstOrNull()
+                                                        feeStudentIdDraft = defaultStu?.id.orEmpty()
                                                         feeTitleDraft = "Term Tuition Fee"
-                                                        feeAmountDraft = "500"
+                                                        feeAmountDraft = if (defaultStu != null && defaultStu.monthlyFee > 0.0) defaultStu.monthlyFee.toInt().toString() else "500"
                                                         showFeeDialog = true
                                                     },
                                                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
@@ -4083,7 +4151,7 @@ fun CampusApp() {
                                                     val file = PdfAndWhatsAppUtils.exportFeeLedgerPdf(
                                                         context,
                                                         currentBundle.institute,
-                                                        currentBundle.fees,
+                                                        filteredFees,
                                                         currentBundle.students
                                                     )
                                                     PdfAndWhatsAppUtils.sharePdf(context, file, "Fee Ledger Report")
@@ -4096,7 +4164,58 @@ fun CampusApp() {
                                             }
                                         }
                                     }
-                                    items(currentBundle.fees) { inv ->
+                                    if (feeGrades.isNotEmpty()) {
+                                        item {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                item {
+                                                    FilterChip(
+                                                        selected = feeFilterGrade == "all",
+                                                        onClick = {
+                                                            feeFilterGrade = "all"
+                                                            feeFilterSectionId = "all"
+                                                        },
+                                                        label = { Text("All Classes") }
+                                                    )
+                                                }
+                                                items(feeGrades) { grade ->
+                                                    FilterChip(
+                                                        selected = feeFilterGrade.equals(grade, ignoreCase = true),
+                                                        onClick = {
+                                                            feeFilterGrade = grade
+                                                            feeFilterSectionId = "all"
+                                                        },
+                                                        label = { Text(grade) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (feeSections.isNotEmpty()) {
+                                        item {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                item {
+                                                    FilterChip(
+                                                        selected = feeFilterSectionId == "all",
+                                                        onClick = { feeFilterSectionId = "all" },
+                                                        label = { Text("All Sections") }
+                                                    )
+                                                }
+                                                items(feeSections) { sec ->
+                                                    FilterChip(
+                                                        selected = feeFilterSectionId == sec.id,
+                                                        onClick = { feeFilterSectionId = sec.id },
+                                                        label = {
+                                                            Text(
+                                                                if (feeFilterGrade == "all") "${sec.gradeLevel} ${sec.section}"
+                                                                else "Sec ${sec.section}"
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    items(filteredFees) { inv ->
                                         val stu = currentBundle.students.find { it.id == inv.studentId }
                                         val feeStatus = inv.status.replaceFirstChar { it.uppercase() }
                                         Card(

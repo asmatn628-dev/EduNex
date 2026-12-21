@@ -36,6 +36,7 @@ import {
   exportStudentReportCardPdf,
   resolveStudentPhotoDataUrl,
 } from '../services/pdfGenerator';
+import { PdfExportButton } from './PdfExportButton';
 import { downloadCsv } from '../utils/csv';
 import { getOrderedClassLabels } from '../utils/classLevels';
 import {
@@ -826,10 +827,12 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
         <div className="flex flex-wrap items-center gap-2.5">
           {subTab === 'gradebook' && (
-            <button
-              type="button"
+            <PdfExportButton
+              compact
               disabled={filteredGrades.length === 0}
-              onClick={() => {
+              designerTitle="Gradebook Export"
+              instituteName={bundle.institute.name}
+              onExport={(designOverride) => {
                 const clsLabel =
                   selectedClassId === 'all'
                     ? 'All Sections'
@@ -854,13 +857,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       remarks: g.remarks || '',
                     };
                   }),
+                  designOverride,
                 });
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[40px]"
-            >
-              <FileDown className="w-4 h-4 text-[#1B4332]" />
-              <span>Export PDF</span>
-            </button>
+            />
           )}
           {subTab === 'gradebook' && canEdit && (
             <button

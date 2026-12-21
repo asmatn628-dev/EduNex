@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarX2, CheckCircle2, Clock, Edit3, FileDown, Plus, XCircle } from 'lucide-react';
+import { CalendarX2, CheckCircle2, Clock, Edit3, Plus, XCircle } from 'lucide-react';
 import type {
   InstituteBundle,
   LeaveRequest,
@@ -11,6 +11,7 @@ import { formatCurrency } from '../utils/grading';
 import { exportPayrollReportPdf } from '../services/pdfGenerator';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
+import { PdfExportButton } from './PdfExportButton';
 
 interface PayrollModuleProps {
   bundle: InstituteBundle;
@@ -143,22 +144,21 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
             onChange={(e) => setSelectedMonth(e.target.value)}
             className="rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[40px]"
           />
-          <button
-            type="button"
-            onClick={() =>
+          <PdfExportButton
+            compact
+            designerTitle="Monthly Payroll Report"
+            instituteName={bundle.institute.name}
+            onExport={(designOverride) =>
               exportPayrollReportPdf({
                 institute: bundle.institute,
                 month: selectedMonth,
                 teachers: visibleTeachers,
                 payroll: bundle.payroll,
                 teacherAttendance: bundle.teacherAttendance,
+                designOverride,
               })
             }
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[40px]"
-          >
-            <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
-            <span>Export PDF</span>
-          </button>
+          />
           {effectiveRole === 'teacher' && activeTeacherId && (
             <>
               <button

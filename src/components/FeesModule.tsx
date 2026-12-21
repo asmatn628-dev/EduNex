@@ -13,8 +13,11 @@ import {
 import type { FeeInvoice, InstituteBundle, UserRole } from '../types/school';
 import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
+import { getOrderedClassLabels } from '../utils/classLevels';
 import { exportFeeLedgerPdf, exportFeeReceiptPdf } from '../services/pdfGenerator';
+import type { PdfDesignSettings } from '../types/pdfTheme';
 import { FormModal } from './FormModal';
+import { PdfExportButton } from './PdfExportButton';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface FeesModuleProps {
@@ -43,6 +46,8 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const [filterStatus, setFilterStatus] = useState<'all' | FeeInvoice['status']>('all');
+  const [filterGradeLevel, setFilterGradeLevel] = useState<string>('all');
+  const [filterSectionId, setFilterSectionId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddInvoice, setShowAddInvoice] = useState(false);
   const [editingFeeId, setEditingFeeId] = useState<string | null>(null);
@@ -61,42 +66,94 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('Bank Transfer');
 
+  const orderedClasses = useMemo(
+    () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
+    [bundle.institute.classCatalog, bundle.classes]
+  );
+
+  const sectionOptions = useMemo(() => {
+    if (filterGradeLevel === 'all') return bundle.classes;
+    const g = filterGradeLevel.trim().toLowerCase();
+    return bundle.classes.filter((c) => (c.gradeLevel || '').trim().toLowerCase() === g);
+  }, [bundle.classes, filterGradeLevel]);
+
+  const studentById = useMemo(
+    () => new Map(bundle.students.map((s) => [s.id, s])),
+    [bundle.students]
+  );
+
+  const classById = useMemo(
+    () => new Map(bundle.classes.map((c) => [c.id, c])),
+    [bundle.classes]
+  );
+
+  const scopedInvoices = useMemo(() => {
+    if (filterGradeLevel === 'all' && filterSectionId === 'all') {
+      return bundle.fees;
+    }
+    const gradeNeedle = filterGradeLevel.trim().toLowerCase();
+    return bundle.fees.filter((f) => {
+      const stu = studentById.get(f.studentId);
+      if (!stu) return false;
+      if (filterSectionId !== 'all') {
+        return stu.classId === filterSectionId;
+      }
+      const cls = classById.get(stu.classId);
+      return (cls?.gradeLevel || '').trim().toLowerCase() === gradeNeedle;
+    });
+  }, [bundle.fees, filterGradeLevel, filterSectionId, studentById, classById]);
+
   const statusCounts = useMemo(() => {
     const counts = {
-      all: bundle.fees.length,
+      all: scopedInvoices.length,
       paid: 0,
       partial: 0,
       unpaid: 0,
       overdue: 0,
     };
-    for (const f of bundle.fees) {
+    for (const f of scopedInvoices) {
       counts[f.status] = (counts[f.status] || 0) + 1;
     }
     return counts;
-  }, [bundle.fees]);
+  }, [scopedInvoices]);
 
   const filteredInvoices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return bundle.fees.filter((f) => {
+    return scopedInvoices.filter((f) => {
       if (filterStatus !== 'all' && f.status !== filterStatus) return false;
       if (q) {
-        const stu = bundle.students.find((s) => s.id === f.studentId);
+        const stu = studentById.get(f.studentId);
+        const cls = stu ? classById.get(stu.classId) : undefined;
         const match =
           f.title.toLowerCase().includes(q) ||
           f.term.toLowerCase().includes(q) ||
           (stu?.fullName || '').toLowerCase().includes(q) ||
-          (stu?.admissionNo || '').toLowerCase().includes(q);
+          (stu?.admissionNo || '').toLowerCase().includes(q) ||
+          (cls?.name || '').toLowerCase().includes(q) ||
+          (cls?.gradeLevel || '').toLowerCase().includes(q) ||
+          (cls?.section || '').toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [bundle.fees, bundle.students, filterStatus, searchQuery]);
+  }, [scopedInvoices, studentById, classById, filterStatus, searchQuery]);
 
-  const totalDue = bundle.fees.reduce((a, f) => a + f.amountDue, 0);
-  const totalPaid = bundle.fees.reduce((a, f) => a + f.amountPaid, 0);
+  const totalDue = scopedInvoices.reduce((a, f) => a + f.amountDue, 0);
+  const totalPaid = scopedInvoices.reduce((a, f) => a + f.amountPaid, 0);
   const totalOutstanding = Math.max(0, totalDue - totalPaid);
   const collectionPct = totalDue > 0 ? Math.min(100, Math.round((totalPaid / totalDue) * 100)) : 0;
   const overdueCount = statusCounts.overdue;
+  const hasScopeFilter = filterGradeLevel !== 'all' || filterSectionId !== 'all';
+  const activeScopeLabel = useMemo(() => {
+    if (filterSectionId !== 'all') {
+      const cls = classById.get(filterSectionId);
+      return cls ? `${cls.gradeLevel} — Sec ${cls.section}` : 'Selected Section';
+    }
+    if (filterGradeLevel !== 'all') {
+      return filterGradeLevel;
+    }
+    return 'All Classes & Sections';
+  }, [filterGradeLevel, filterSectionId, classById]);
   const payingInvoice = payingInvoiceId
     ? bundle.fees.find((f) => f.id === payingInvoiceId) || null
     : null;
@@ -107,10 +164,24 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const openCreateInvoice = () => {
     setEditingFeeId(null);
     setEditingAmountPaid(0);
-    setStudentId(bundle.students[0]?.id || '');
+    const defaultStu =
+      (filterSectionId !== 'all'
+        ? bundle.students.find((s) => s.classId === filterSectionId)
+        : filterGradeLevel !== 'all'
+          ? bundle.students.find(
+              (s) =>
+                (classById.get(s.classId)?.gradeLevel || '').trim().toLowerCase() ===
+                filterGradeLevel.trim().toLowerCase()
+            )
+          : undefined) || bundle.students[0];
+    setStudentId(defaultStu?.id || '');
     setTitle('Term 3 Tuition & Lab Fee');
     setTerm('Term 3');
-    setAmountDue('1450');
+    setAmountDue(
+      defaultStu?.monthlyFee && defaultStu.monthlyFee > 0
+        ? String(defaultStu.monthlyFee)
+        : '1450'
+    );
     setDueDate(getDefaultDueDate());
     setShowAddInvoice(true);
   };
@@ -180,12 +251,12 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
     );
   };
 
-  const handleExportPdf = () => {
+  const handleExportPdf = (designOverride?: PdfDesignSettings) => {
     const billed = filteredInvoices.reduce((a, f) => a + f.amountDue, 0);
     const collected = filteredInvoices.reduce((a, f) => a + f.amountPaid, 0);
     exportFeeLedgerPdf({
       institute: bundle.institute,
-      filterLabel: filterStatus === 'all' ? 'All Invoices' : `Status: ${filterStatus.toUpperCase()}`,
+      filterLabel: `${activeScopeLabel} · ${filterStatus === 'all' ? 'All Statuses' : `Status: ${filterStatus.toUpperCase()}`}`,
       totals: { billed, collected, outstanding: Math.max(0, billed - collected) },
       rows: filteredInvoices.map((inv) => {
         const stu = bundle.students.find((s) => s.id === inv.studentId);
@@ -200,6 +271,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           status: inv.status,
         };
       }),
+      designOverride,
     });
   };
 
@@ -224,14 +296,11 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             <Download className="w-3.5 h-3.5 text-[#1B4332]" />
             <span>CSV</span>
           </button>
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[42px]"
-          >
-            <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
-            <span>Export PDF</span>
-          </button>
+          <PdfExportButton
+            designerTitle="Fee Ledger Report"
+            instituteName={bundle.institute.name}
+            onExport={(active) => handleExportPdf(active)}
+          />
 
           {isAdmin && (
             <button
@@ -311,11 +380,19 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                   const nextId = e.target.value;
                   if (nextId === '__add_student__' && onQuickAdd) {
                     onQuickAdd('student', {
+                      presetGradeLevel: filterGradeLevel !== 'all' ? filterGradeLevel : undefined,
+                      presetClassId: filterSectionId !== 'all' ? filterSectionId : undefined,
                       onCreated: (res) => setStudentId(res.id),
                     });
                     return;
                   }
                   setStudentId(nextId);
+                  if (!editingFeeId) {
+                    const picked = studentById.get(nextId);
+                    if (picked?.monthlyFee && picked.monthlyFee > 0) {
+                      setAmountDue(String(picked.monthlyFee));
+                    }
+                  }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
@@ -500,42 +577,97 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
         </form>
       </FormModal>
 
-      {/* Search & Status Filter Strip */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
-          {(['all', 'paid', 'partial', 'unpaid', 'overdue'] as const).map((status) => (
-            <button
-              key={status}
-              type="button"
-              onClick={() => setFilterStatus(status)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
-                filterStatus === status ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
-              }`}
+      {/* Class, Section, Status & Search Filter Strip */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-[#526071] whitespace-nowrap">Class</label>
+            <select
+              value={filterGradeLevel}
+              onChange={(e) => {
+                setFilterGradeLevel(e.target.value);
+                setFilterSectionId('all');
+              }}
+              aria-label="Filter fee ledger by class"
+              className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
             >
-              {status} ({statusCounts[status]})
-            </button>
-          ))}
-        </div>
-
-        <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search student, ID, or invoice..."
-            className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-9 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
-          />
-          {searchQuery && (
+              <option value="all">All Classes</option>
+              {orderedClasses.map((grade) => (
+                <option key={grade} value={grade}>
+                  {grade}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-[#526071] whitespace-nowrap">Section</label>
+            <select
+              value={filterSectionId}
+              onChange={(e) => setFilterSectionId(e.target.value)}
+              aria-label="Filter fee ledger by section"
+              className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
+            >
+              <option value="all">All Sections</option>
+              {sectionOptions.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {filterGradeLevel === 'all'
+                    ? `${cls.gradeLevel} — Sec ${cls.section}`
+                    : `Sec ${cls.section}`}
+                </option>
+              ))}
+            </select>
+          </div>
+          {hasScopeFilter && (
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear invoice search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
+              onClick={() => {
+                setFilterGradeLevel('all');
+                setFilterSectionId('all');
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-2 text-xs font-medium text-[#526071]"
             >
-              <X className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3 h-3" />
+              <span>Clear Filter</span>
             </button>
           )}
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
+            {(['all', 'paid', 'partial', 'unpaid', 'overdue'] as const).map((status) => (
+              <button
+                key={status}
+                type="button"
+                onClick={() => setFilterStatus(status)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
+                  filterStatus === status ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                }`}
+              >
+                {status} ({statusCounts[status]})
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search student, ID, or invoice..."
+              className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-9 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear invoice search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#526071] hover:text-[#1E293B]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

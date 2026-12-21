@@ -669,6 +669,14 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     <dt className="text-slate-500">Date of Birth</dt>
                     <dd className="mt-0.5 font-semibold text-[#1E293B]">{stu.dob || '—'}</dd>
                   </div>
+                  <div>
+                    <dt className="text-slate-500">Monthly Fee</dt>
+                    <dd className="mt-0.5 font-semibold text-[#1B4332]">
+                      {stu.monthlyFee && stu.monthlyFee > 0
+                        ? formatCurrency(stu.monthlyFee)
+                        : '—'}
+                    </dd>
+                  </div>
                   <div className="sm:col-span-2">
                     <dt className="text-slate-500">Address</dt>
                     <dd className="mt-0.5 font-semibold text-[#1E293B]">{stu.address || '—'}</dd>

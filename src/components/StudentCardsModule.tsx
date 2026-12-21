@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, CreditCard, Edit3, FileDown, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { Camera, CreditCard, Edit3, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import type { InstituteBundle, StudentRecord, UserRole } from '../types/school';
 import { exportStudentIdCardPdf, resolveStudentPhotoDataUrl } from '../services/pdfGenerator';
 import {
@@ -8,8 +8,10 @@ import {
   normalizeBloodGroup,
 } from '../utils/bloodGroups';
 import { getOrderedClassLabels } from '../utils/classLevels';
+import { getPreviousStudentFee } from '../utils/studentFee';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
+import { PdfExportButton } from './PdfExportButton';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
@@ -59,6 +61,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
   const [bloodGroup, setBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
+  const [monthlyFee, setMonthlyFee] = useState('');
+  const [feeAutoFilled, setFeeAutoFilled] = useState(false);
   const [photoUrl, setPhotoUrl] = useState('');
   const [photoKey, setPhotoKey] = useState('');
 
@@ -168,6 +172,16 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianPhone('');
     setGuardianEmail('');
     setBloodGroup(DEFAULT_BLOOD_GROUP);
+    const defaultClassId = bundle.classes[0]?.id || '';
+    const prefilled = defaultClassId
+      ? getPreviousStudentFee({
+          students: bundle.students,
+          classId: defaultClassId,
+          fees: bundle.fees,
+        })
+      : null;
+    setMonthlyFee(prefilled !== null ? String(prefilled) : '');
+    setFeeAutoFilled(prefilled !== null);
     setPhotoUrl('');
     setPhotoKey('');
     setShowAddForm(true);
@@ -185,6 +199,20 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianPhone(stu.guardianPhone || '');
     setGuardianEmail(stu.guardianEmail || '');
     setBloodGroup(normalizeBloodGroup(stu.bloodGroup));
+    const existingFee = Number(stu.monthlyFee);
+    if (Number.isFinite(existingFee) && existingFee > 0) {
+      setMonthlyFee(String(existingFee));
+      setFeeAutoFilled(false);
+    } else {
+      const prefilled = getPreviousStudentFee({
+        students: bundle.students,
+        classId: stu.classId,
+        excludeStudentId: stu.id,
+        fees: bundle.fees,
+      });
+      setMonthlyFee(prefilled !== null ? String(prefilled) : '');
+      setFeeAutoFilled(prefilled !== null);
+    }
     setPhotoUrl(stu.photoUrl || '');
     setPhotoKey(stu.photoKey || '');
     setShowAddForm(true);
@@ -205,6 +233,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       guardianPhone: guardianPhone.trim(),
       guardianEmail: guardianEmail.trim(),
       bloodGroup: normalizeBloodGroup(bloodGroup),
+      monthlyFee: monthlyFee.trim() ? Math.max(0, Number(monthlyFee)) : 0,
       photoUrl,
       photoKey,
       status: 'active',
@@ -215,6 +244,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
+    setMonthlyFee('');
+    setFeeAutoFilled(false);
     setPhotoUrl('');
     setPhotoKey('');
     setEditingStudentId(null);
@@ -245,9 +276,12 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </button>
           )}
           {activeStudent && (
-            <button
-              type="button"
-              onClick={async () => {
+            <PdfExportButton
+              compact
+              label="Export ID Card PDF"
+              designerTitle="Student Identity Card"
+              instituteName={bundle.institute.name}
+              onExport={async (designOverride) => {
                 const photoDataUrl = await resolveStudentPhotoDataUrl(activeStudent, token);
                 exportStudentIdCardPdf({
                   institute: bundle.institute,
@@ -255,13 +289,10 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                   classSection: activeClass,
                   template,
                   photoDataUrl,
+                  designOverride,
                 });
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
-            >
-              <FileDown className="w-4 h-4" />
-              <span>Export ID Card PDF</span>
-            </button>
+            />
           )}
         </div>
       </div>
@@ -307,7 +338,20 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                   const matches = bundle.classes.filter(
                     (c) => (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
                   );
-                  setClassId(matches.length === 1 ? matches[0].id : matches[0]?.id || '');
+                  const nextClassId = matches.length === 1 ? matches[0].id : matches[0]?.id || '';
+                  setClassId(nextClassId);
+                  if (!editingStudentId || feeAutoFilled || !monthlyFee.trim()) {
+                    const prefilled = nextClassId
+                      ? getPreviousStudentFee({
+                          students: bundle.students,
+                          classId: nextClassId,
+                          excludeStudentId: editingStudentId,
+                          fees: bundle.fees,
+                        })
+                      : null;
+                    setMonthlyFee(prefilled !== null ? String(prefilled) : '');
+                    setFeeAutoFilled(prefilled !== null);
+                  }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
@@ -337,6 +381,18 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                     return;
                   }
                   setClassId(val);
+                  if (!editingStudentId || feeAutoFilled || !monthlyFee.trim()) {
+                    const prefilled = val
+                      ? getPreviousStudentFee({
+                          students: bundle.students,
+                          classId: val,
+                          excludeStudentId: editingStudentId,
+                          fees: bundle.fees,
+                        })
+                      : null;
+                    setMonthlyFee(prefilled !== null ? String(prefilled) : '');
+                    setFeeAutoFilled(prefilled !== null);
+                  }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
@@ -426,6 +482,27 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Monthly Fee (Rs)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={monthlyFee}
+                onChange={(e) => {
+                  setMonthlyFee(e.target.value);
+                  setFeeAutoFilled(false);
+                }}
+                placeholder="e.g. 2500"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+              />
+              {feeAutoFilled && monthlyFee && (
+                <p className="mt-1 text-[11px] text-[#1B4332]">
+                  Pre-filled from previous student in this section
+                </p>
+              )}
             </div>
           </div>
           <StudentPhotoPicker

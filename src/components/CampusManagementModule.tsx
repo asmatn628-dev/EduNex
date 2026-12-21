@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Copy,
   Edit3,
-  FileDown,
   GraduationCap,
   KeyRound,
   Plus,
@@ -43,6 +42,7 @@ import {
   normalizeBloodGroup,
   DEFAULT_BLOOD_GROUP,
 } from '../utils/bloodGroups';
+import { getPreviousStudentFee } from '../utils/studentFee';
 import {
   EARLY_YEARS_CLASS_OPTIONS,
   NUMBERED_CLASS_OPTIONS,
@@ -58,6 +58,7 @@ import {
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
 import { exportStudentsDirectoryPdf } from '../services/pdfGenerator';
+import { PdfExportButton } from './PdfExportButton';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 export type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
@@ -174,6 +175,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
   const [stuDob, setStuDob] = useState('2010-01-15');
   const [stuAddress, setStuAddress] = useState('');
+  const [stuMonthlyFee, setStuMonthlyFee] = useState('');
+  const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
 
@@ -560,6 +563,15 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuBloodGroup(DEFAULT_BLOOD_GROUP);
     setStuDob('2010-01-15');
     setStuAddress('');
+    const prefilledFee = targetCls
+      ? getPreviousStudentFee({
+          students: bundle.students,
+          classId: targetCls.id,
+          fees: bundle.fees,
+        })
+      : null;
+    setStuMonthlyFee(prefilledFee !== null ? String(prefilledFee) : '');
+    setStuFeeAutoFilled(prefilledFee !== null);
     setStuPhotoUrl('');
     setStuPhotoKey('');
     setShowStudentForm(true);
@@ -581,6 +593,20 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuBloodGroup(normalizeBloodGroup(stu.bloodGroup));
     setStuDob(stu.dob);
     setStuAddress(stu.address);
+    const existingFee = Number(stu.monthlyFee);
+    if (Number.isFinite(existingFee) && existingFee > 0) {
+      setStuMonthlyFee(String(existingFee));
+      setStuFeeAutoFilled(false);
+    } else {
+      const prefilledFee = getPreviousStudentFee({
+        students: bundle.students,
+        classId: stu.classId,
+        excludeStudentId: stu.id,
+        fees: bundle.fees,
+      });
+      setStuMonthlyFee(prefilledFee !== null ? String(prefilledFee) : '');
+      setStuFeeAutoFilled(prefilledFee !== null);
+    }
     setStuPhotoUrl(stu.photoUrl || '');
     setStuPhotoKey(stu.photoKey || '');
     setShowStudentForm(true);
@@ -624,6 +650,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       bloodGroup: normalizeBloodGroup(stuBloodGroup),
       dob: stuDob,
       address: stuAddress.trim(),
+      monthlyFee: stuMonthlyFee.trim() ? Math.max(0, Number(stuMonthlyFee)) : 0,
       photoUrl: stuPhotoUrl,
       photoKey: stuPhotoKey,
       status: 'active',
@@ -1912,10 +1939,12 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
+              <PdfExportButton
+                compact
                 disabled={filteredStudents.length === 0}
-                onClick={() => {
+                designerTitle="Student Directory"
+                instituteName={bundle.institute.name}
+                onExport={(designOverride) => {
                   const clsLabel =
                     stuFilterClassId === 'all'
                       ? 'All Classes & Sections'
@@ -1925,13 +1954,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     filterLabel: clsLabel,
                     students: filteredStudents,
                     classes: bundle.classes,
+                    designOverride,
                   });
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px]"
-              >
-                <FileDown className="w-4 h-4 text-[#1B4332]" />
-                <span>Export PDF</span>
-              </button>
+              />
               <button
                 type="button"
                 disabled={bundle.classes.length === 0}
@@ -2858,7 +2884,20 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                           (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
                       )
                     : [];
-                  setStuClassId(matchingSecs.length === 1 ? matchingSecs[0].id : '');
+                  const nextClassId = matchingSecs.length === 1 ? matchingSecs[0].id : '';
+                  setStuClassId(nextClassId);
+                  if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
+                    const prefilled = nextClassId
+                      ? getPreviousStudentFee({
+                          students: bundle.students,
+                          classId: nextClassId,
+                          excludeStudentId: editingStudentId,
+                          fees: bundle.fees,
+                        })
+                      : null;
+                    setStuMonthlyFee(prefilled !== null ? String(prefilled) : '');
+                    setStuFeeAutoFilled(prefilled !== null);
+                  }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
@@ -2892,6 +2931,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   }
                   setStuClassId(val);
                   setStuPresetSectionId(null);
+                  if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
+                    const prefilled = val
+                      ? getPreviousStudentFee({
+                          students: bundle.students,
+                          classId: val,
+                          excludeStudentId: editingStudentId,
+                          fees: bundle.fees,
+                        })
+                      : null;
+                    setStuMonthlyFee(prefilled !== null ? String(prefilled) : '');
+                    setStuFeeAutoFilled(prefilled !== null);
+                  }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white disabled:bg-[#F3EFE6]/60 px-3 py-2 text-sm"
               >
@@ -3029,6 +3080,27 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 onChange={(e) => setStuDob(e.target.value)}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Monthly Fee (Rs)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={stuMonthlyFee}
+                onChange={(e) => {
+                  setStuMonthlyFee(e.target.value);
+                  setStuFeeAutoFilled(false);
+                }}
+                placeholder="e.g. 2500"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+              {stuFeeAutoFilled && stuMonthlyFee && (
+                <p className="mt-1 text-[11px] text-[#1B4332]">
+                  Pre-filled from previous student in this section
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Address</label>

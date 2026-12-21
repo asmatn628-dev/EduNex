@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Trash2,
   Users,
   Wallet,
   WifiOff,
@@ -38,6 +37,7 @@ import { GradesAndHomeworkModule } from './components/GradesAndHomeworkModule';
 import { InstituteSettingsModule } from './components/InstituteSettingsModule';
 import { PayrollModule } from './components/PayrollModule';
 import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
+import { PdfDesignProvider } from './context/PdfDesignContext';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   QuickAddEntityModal,
@@ -1149,6 +1149,7 @@ export default function App() {
   const roleLabel = `${effectiveRole.charAt(0).toUpperCase()}${effectiveRole.slice(1)}`;
 
   return (
+    <PdfDesignProvider instituteName={bundle.institute.name}>
     <div
       key={`workspace-${user.id}`}
       className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col lg:flex-row animate-fade-in"
@@ -1318,18 +1319,6 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSearchModalOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 sm:px-3 py-1.5 text-xs text-[#526071] min-h-[38px]"
-              title="Quick Search (Ctrl/Cmd + K)"
-              aria-label="Quick Search"
-            >
-              <Search className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span className="hidden sm:inline">Search</span>
-              <kbd className="hidden md:inline font-mono text-[10px] text-[#526071]">⌘K</kbd>
-            </button>
-
             <div className="relative" ref={pendingPopoverRef}>
               <div className="inline-flex items-center rounded-xl border border-[#E5DFD3] overflow-hidden bg-white">
                 <button
@@ -1437,40 +1426,11 @@ export default function App() {
                                   {new Date(item.queuedAt).toLocaleTimeString()}
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const remaining = pendingQueue.filter(
-                                    (m) => m.mutationId !== item.mutationId
-                                  );
-                                  savePendingQueue(user.instituteId, user.id, remaining);
-                                  setPendingQueue(remaining);
-                                  showToast('Removed from pending queue.');
-                                }}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                                title="Remove pending item"
-                                aria-label="Remove pending item"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
                             </div>
                           );
                         })}
                       </div>
-                      <div className="px-4 py-2.5 border-t border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            savePendingQueue(user.instituteId, user.id, []);
-                            setPendingQueue([]);
-                            setPendingPopoverOpen(false);
-                            void flushSyncQueue(token, user, [], undefined, true);
-                            showToast('Pending changes cleared & refreshed from server.');
-                          }}
-                          className="text-xs font-medium text-red-700 hover:underline"
-                        >
-                          Discard all
-                        </button>
+                      <div className="px-4 py-2.5 border-t border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-end gap-2">
                         <button
                           type="button"
                           disabled={!isOnline || syncing}
@@ -1490,6 +1450,18 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setSearchModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 sm:px-3 py-1.5 text-xs text-[#526071] min-h-[38px]"
+              title="Quick Search (Ctrl/Cmd + K)"
+              aria-label="Quick Search"
+            >
+              <Search className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span className="hidden sm:inline">Search</span>
+              <kbd className="hidden md:inline font-mono text-[10px] text-[#526071]">⌘K</kbd>
+            </button>
 
             <div className="hidden lg:block">
               <PWAInstallButton compact />
@@ -2089,5 +2061,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </PdfDesignProvider>
   );
 }

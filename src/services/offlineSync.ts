@@ -712,6 +712,12 @@ export function applyOptimisticMutation(
         rec.photoUrl !== undefined ? String(rec.photoUrl).trim() || undefined : undefined;
       const nextPhotoKey =
         rec.photoKey !== undefined ? String(rec.photoKey).trim() || undefined : undefined;
+      const nextMonthlyFee =
+        rec.monthlyFee !== undefined
+          ? Number.isFinite(Number(rec.monthlyFee)) && Number(rec.monthlyFee) > 0
+            ? Math.round(Number(rec.monthlyFee))
+            : undefined
+          : undefined;
       if (idx >= 0) {
         const prev = next.students[idx];
         next.students[idx] = {
@@ -719,6 +725,7 @@ export function applyOptimisticMutation(
           ...rec,
           photoUrl: rec.photoUrl !== undefined ? nextPhotoUrl : prev.photoUrl,
           photoKey: rec.photoKey !== undefined ? nextPhotoKey : prev.photoKey,
+          monthlyFee: rec.monthlyFee !== undefined ? nextMonthlyFee : prev.monthlyFee,
           bloodGroup: rec.bloodGroup || prev.bloodGroup || 'Not Set',
           id,
         };
@@ -727,6 +734,7 @@ export function applyOptimisticMutation(
           ...rec,
           photoUrl: nextPhotoUrl,
           photoKey: nextPhotoKey,
+          monthlyFee: nextMonthlyFee,
           instituteId: bundle.institute.id,
           bloodGroup: rec.bloodGroup || 'Not Set',
           id,
