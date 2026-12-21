@@ -949,7 +949,11 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                         {bundle.institute.name}
                       </div>
                       <div className="text-[11px] font-medium text-[#D4A373]">
-                        Student Identity Card · {bundle.institute.academicYear}
+                        Student Identity Card
+                        {activeStudent &&
+                        bundle.classes.find((c) => c.id === activeStudent.classId)?.academicYear
+                          ? ` · ${bundle.classes.find((c) => c.id === activeStudent.classId)?.academicYear}`
+                          : ''}
                       </div>
                     </div>
                     <img

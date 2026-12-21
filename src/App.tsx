@@ -1846,6 +1846,7 @@ export default function App() {
                   onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                   onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
                   onQuickAdd={openQuickAdd}
+                  onPromoteBatch={(items, notice) => commitBatchMutations(items, notice)}
                   pendingEditRequest={pendingEditRequest}
                   onPendingEditHandled={() => setPendingEditRequest(null)}
                 />
@@ -1902,6 +1903,11 @@ export default function App() {
                   onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                   onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
                   onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
+                  onPromoteBatch={
+                    effectiveRole === 'admin'
+                      ? (items, notice) => commitBatchMutations(items, notice)
+                      : undefined
+                  }
                   pendingEditRequest={pendingEditRequest}
                   onPendingEditHandled={() => setPendingEditRequest(null)}
                 />

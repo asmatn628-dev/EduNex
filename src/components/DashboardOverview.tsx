@@ -281,7 +281,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs font-medium text-[#526071] tabular-nums">
-            {bundle.institute.name} · {bundle.institute.academicYear} · {todayFormatted}
+            {bundle.institute.name} · {todayFormatted}
           </p>
           <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold text-[#1E293B]">
             {effectiveRole === 'admin' && `${greeting}, ${user.displayName}`}
@@ -321,7 +321,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   classSection: focusClass || undefined,
                   grades: focusStudentGrades,
                   attendanceRate: focusAttSummary?.rate ?? 100,
-                  termLabel: `Cumulative ${bundle.institute.academicYear}`,
+                  termLabel: focusClass?.academicYear
+                    ? `Cumulative ${focusClass.academicYear}`
+                    : 'Cumulative Progress Report',
                 })
               }
               className="inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"

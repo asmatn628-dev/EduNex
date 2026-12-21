@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowUpCircle,
   BookOpen,
   Building2,
   Check,
@@ -70,6 +71,12 @@ import {
 import { exportStudentsDirectoryPdf } from '../services/pdfGenerator';
 import { PdfExportButton } from './PdfExportButton';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
+import { PromoteModal, type PromoteTab } from './PromoteModal';
+import {
+  getClassYearLabel,
+  getDefaultClassYear,
+  type PromotionBatchItem,
+} from '../utils/promote';
 
 export type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
 
@@ -101,6 +108,7 @@ interface CampusManagementModuleProps {
       onCreated: (res: QuickAddCreatedResult) => void;
     }
   ) => void;
+  onPromoteBatch?: (items: PromotionBatchItem[], notice: string) => void;
   pendingEditRequest?: { kind: 'student' | 'teacher'; id: string; nonce: number } | null;
   onPendingEditHandled?: () => void;
 }
@@ -124,6 +132,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   onOpenStudent,
   onOpenTeacher,
   onQuickAdd,
+  onPromoteBatch,
   pendingEditRequest,
   onPendingEditHandled,
 }) => {
@@ -163,6 +172,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [clsName, setClsName] = useState('');
   const [clsNameManual, setClsNameManual] = useState(false);
   const [clsRoom, setClsRoom] = useState('');
+  const [clsAcademicYear, setClsAcademicYear] = useState(() => getDefaultClassYear());
   const [clsTeacherId, setClsTeacherId] = useState('');
   const [clsSubjects, setClsSubjects] = useState<string[]>([...DEFAULT_SECTION_SUBJECTS]);
   const [clsSubjectInput, setClsSubjectInput] = useState('');
@@ -171,9 +181,55 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [settingsSection, setSettingsSection] = useState<ClassSection | null>(null);
   const [secSetName, setSecSetName] = useState('');
   const [secSetRoom, setSecSetRoom] = useState('');
+  const [secSetAcademicYear, setSecSetAcademicYear] = useState(() => getDefaultClassYear());
   const [secSetTeacherId, setSecSetTeacherId] = useState('');
   const [secSetSubjects, setSecSetSubjects] = useState<string[]>([...DEFAULT_SECTION_SUBJECTS]);
   const [secSetSubjectInput, setSecSetSubjectInput] = useState('');
+
+  // Promotion & Bulk Selection state
+  const [selectedBulkStudentIds, setSelectedBulkStudentIds] = useState<string[]>([]);
+  const [promoteState, setPromoteState] = useState<{
+    open: boolean;
+    tab: PromoteTab;
+    studentIds: string[];
+    sectionIds: string[];
+    gradeLevels: string[];
+  }>({
+    open: false,
+    tab: 'students',
+    studentIds: [],
+    sectionIds: [],
+    gradeLevels: [],
+  });
+
+  const canPromote = !teacherMode && Boolean(onPromoteBatch);
+  const openPromoteModal = (params: {
+    tab: PromoteTab;
+    studentIds?: string[];
+    sectionIds?: string[];
+    gradeLevels?: string[];
+  }) => {
+    setPromoteState({
+      open: true,
+      tab: params.tab,
+      studentIds: params.studentIds || [],
+      sectionIds: params.sectionIds || [],
+      gradeLevels: params.gradeLevels || [],
+    });
+  };
+  const toggleBulkStudent = (studentId: string) => {
+    setSelectedBulkStudentIds((prev) =>
+      prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId]
+    );
+  };
+  const toggleAllVisibleStudents = (ids: string[]) => {
+    setSelectedBulkStudentIds((prev) => {
+      const idSet = new Set(ids);
+      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
+      if (allSelected) return prev.filter((id) => !idSet.has(id));
+      return Array.from(new Set([...prev, ...ids]));
+    });
+  };
 
   // Student form state
   const [showStudentForm, setShowStudentForm] = useState(false);
@@ -344,6 +400,12 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setClsName('');
     setClsNameManual(false);
     setClsRoom('');
+    const existingGroupYear = defaultGradeLevel
+      ? bundle.classes.find(
+          (c) => (c.gradeLevel || '').trim().toLowerCase() === defaultGradeLevel.trim().toLowerCase() && c.academicYear
+        )?.academicYear
+      : undefined;
+    setClsAcademicYear(existingGroupYear || getDefaultClassYear());
     setClsTeacherId('');
     setClsSubjects([...DEFAULT_SECTION_SUBJECTS]);
     setClsSubjectInput('');
@@ -362,6 +424,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setClsName(cls.name || autoLabel);
     setClsNameManual(Boolean(cls.name.trim()) && cls.name.trim() !== autoLabel);
     setClsRoom(cls.room);
+    setClsAcademicYear(cls.academicYear || getDefaultClassYear());
     setClsTeacherId(cls.classTeacherId);
     setClsSubjects(getEffectiveSectionSubjects(cls));
     setClsSubjectInput('');
@@ -372,6 +435,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setSettingsSection(cls);
     setSecSetName(cls.name);
     setSecSetRoom(cls.room);
+    setSecSetAcademicYear(cls.academicYear || getDefaultClassYear());
     setSecSetTeacherId(cls.classTeacherId);
     setSecSetSubjects(getEffectiveSectionSubjects(cls));
     setSecSetSubjectInput('');
@@ -393,7 +457,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       room: secSetRoom.trim(),
       classTeacherId: secSetTeacherId,
       subjects,
-      academicYear: settingsSection.academicYear || bundle.institute.academicYear,
+      academicYear: secSetAcademicYear.trim() || settingsSection.academicYear || getDefaultClassYear(),
     });
     setSettingsSection(null);
   };
@@ -419,7 +483,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       room: clsRoom.trim(),
       classTeacherId: clsTeacherId,
       subjects,
-      academicYear: bundle.institute.academicYear,
+      academicYear: clsAcademicYear.trim() || getDefaultClassYear(),
     });
     setShowClassForm(false);
   };
@@ -1099,16 +1163,28 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             <div key="classes-list" className="space-y-5 animate-subview-enter">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-[#526071]">
-                  Add Classes first (PG, Class 1–12, or custom), then open a Class to add its Sections and configure subjects.
+                  Add Classes first (PG, Class 1–12, or custom), then open a Class to add its Sections, Year, and subjects.
                 </p>
-                <button
-                  type="button"
-                  onClick={openAddClassOnlyModal}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Class</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canPromote && (bundle.classes.length > 0 || bundle.students.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => openPromoteModal({ tab: 'classes' })}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/30 bg-white hover:bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] min-h-[40px]"
+                    >
+                      <ArrowUpCircle className="w-4 h-4" />
+                      <span>Promote</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openAddClassOnlyModal}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Class</span>
+                  </button>
+                </div>
               </div>
 
               {classGroups.length === 0 ? (
@@ -1140,6 +1216,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                       sections.flatMap((sec) => getEffectiveSectionSubjects(sec))
                     );
 
+                    const yearLabel = getClassYearLabel(sections);
+
                     return (
                       <div
                         key={gradeLevel}
@@ -1151,12 +1229,29 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               <span className="font-mono text-[11px] font-semibold text-[#1B4332]">
                                 {sections.length}{' '}
                                 {sections.length === 1 ? 'Section' : 'Sections'}
+                                {yearLabel ? ` · ${yearLabel}` : ''}
                               </span>
                               <h3 className="font-display text-xl font-semibold text-[#1E293B] mt-0.5">
                                 {gradeLevel}
                               </h3>
                             </div>
                             <div className="flex items-center gap-1.5">
+                              {canPromote && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openPromoteModal({
+                                      tab: 'classes',
+                                      gradeLevels: [gradeLevel],
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                  title={`Promote ${gradeLevel}`}
+                                  aria-label={`Promote ${gradeLevel}`}
+                                >
+                                  <ArrowUpCircle className="w-4 h-4" />
+                                </button>
+                              )}
                               {sections.length === 0 && (
                                 <button
                                   type="button"
@@ -1245,6 +1340,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {canPromote && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openPromoteModal({
+                          tab: activeClassGroupObj.sections.length > 0 ? 'sections' : 'classes',
+                          sectionIds: activeClassGroupObj.sections.map((s) => s.id),
+                          gradeLevels: [activeClassGroupObj.gradeLevel],
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/30 bg-white hover:bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] min-h-[38px]"
+                    >
+                      <ArrowUpCircle className="w-4 h-4" />
+                      <span>Promote Class</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openCreateClass(activeClassGroupObj.gradeLevel)}
@@ -1293,12 +1404,25 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             <div>
                               <span className="font-mono text-[11px] text-[#1B4332] font-semibold">
                                 {cls.gradeLevel} · Sec {cls.section}
+                                {cls.academicYear ? ` · ${cls.academicYear}` : ''}
                               </span>
                               <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-0.5">
                                 {cls.name}
                               </h3>
                             </div>
                             <div className="flex items-center gap-1">
+                              {canPromote && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openPromoteModal({ tab: 'sections', sectionIds: [cls.id] })
+                                  }
+                                  className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                  title="Promote / Move section"
+                                >
+                                  <ArrowUpCircle className="w-4 h-4" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openEditClass(cls)}
@@ -1325,6 +1449,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             <div>
                               Room: <strong className="text-[#1E293B]">{cls.room || '—'}</strong> ·{' '}
                               <strong className="text-[#1E293B]">{studentCount}</strong> students
+                              {cls.academicYear ? (
+                                <>
+                                  {' · '}Year:{' '}
+                                  <strong className="font-mono text-[#1E293B]">
+                                    {cls.academicYear}
+                                  </strong>
+                                </>
+                              ) : null}
                             </div>
                             <div>
                               Class Teacher:{' '}
@@ -1418,6 +1550,25 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {canPromote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sectionStuIds = bundle.students
+                          .filter((s) => s.classId === managingSection.id)
+                          .map((s) => s.id);
+                        openPromoteModal({
+                          tab: sectionStuIds.length > 0 ? 'students' : 'sections',
+                          studentIds: sectionStuIds,
+                          sectionIds: [managingSection.id],
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/30 bg-white hover:bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] min-h-[38px]"
+                    >
+                      <ArrowUpCircle className="w-3.5 h-3.5" />
+                      <span>Promote Section</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openSectionSettings(managingSection)}
@@ -1853,6 +2004,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               />
             </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Year</label>
+              <input
+                type="text"
+                value={clsAcademicYear}
+                onChange={(e) => setClsAcademicYear(e.target.value)}
+                placeholder="e.g. 2026–2027"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
           </div>
 
           <div>
@@ -1922,7 +2083,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         size="lg"
       >
         <form onSubmit={handleSectionSettingsSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Section Title</label>
               <input
@@ -1940,6 +2101,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 value={secSetRoom}
                 onChange={(e) => setSecSetRoom(e.target.value)}
                 placeholder="Hall B-204"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Year</label>
+              <input
+                type="text"
+                value={secSetAcademicYear}
+                onChange={(e) => setSecSetAcademicYear(e.target.value)}
+                placeholder="e.g. 2026–2027"
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               />
             </div>
@@ -2047,6 +2218,30 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {canPromote && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPromoteModal({
+                      tab: 'students',
+                      studentIds:
+                        selectedBulkStudentIds.length > 0
+                          ? selectedBulkStudentIds
+                          : stuFilterClassId !== 'all'
+                          ? filteredStudents.map((s) => s.id)
+                          : [],
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/30 bg-white hover:bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] min-h-[40px]"
+                >
+                  <ArrowUpCircle className="w-4 h-4" />
+                  <span>
+                    {selectedBulkStudentIds.length > 0
+                      ? `Promote (${selectedBulkStudentIds.length})`
+                      : 'Promote'}
+                  </span>
+                </button>
+              )}
               <PdfExportButton
                 compact
                 disabled={filteredStudents.length === 0}
@@ -2080,11 +2275,58 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </div>
           </div>
 
+          {canPromote && selectedBulkStudentIds.length > 0 && (
+            <div className="rounded-xl border border-[#1B4332]/25 bg-[#1B4332]/[0.06] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-[#1B4332]">
+                {selectedBulkStudentIds.length}{' '}
+                {selectedBulkStudentIds.length === 1 ? 'student' : 'students'} selected
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPromoteModal({
+                      tab: 'students',
+                      studentIds: selectedBulkStudentIds,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  <span>Promote Selected</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBulkStudentIds([])}
+                  className="rounded-lg border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#526071] hover:text-[#1E293B]"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-[11px] font-semibold text-[#526071]">
+                    {canPromote && (
+                      <th className="py-3 pl-4 pr-1 w-10">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all visible students"
+                          checked={
+                            filteredStudents.length > 0 &&
+                            filteredStudents.every((s) => selectedBulkStudentIds.includes(s.id))
+                          }
+                          onChange={() =>
+                            toggleAllVisibleStudents(filteredStudents.map((s) => s.id))
+                          }
+                          className="h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332]"
+                        />
+                      </th>
+                    )}
                     <th className="py-3 px-4">Student</th>
                     <th className="py-3 px-4">Class · Roll</th>
                     <th className="py-3 px-4">Student Login & Temp Password</th>
@@ -2098,7 +2340,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 >
                   {filteredStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-10 px-4 text-center space-y-2">
+                      <td colSpan={canPromote ? 6 : 5} className="py-10 px-4 text-center space-y-2">
                         <div className="text-xs font-semibold text-[#1E293B]">
                           {bundle.students.length === 0
                             ? 'No students enrolled yet'
@@ -2132,7 +2374,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     groupedFilteredStudents.map((group) => (
                       <React.Fragment key={`grp-${group.classId || group.label}`}>
                         <tr className="bg-[#F3EFE6]/70 border-y border-[#E5DFD3]">
-                          <td colSpan={5} className="py-2 px-4">
+                          <td colSpan={canPromote ? 6 : 5} className="py-2 px-4">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <div className="font-semibold text-[#1B4332]">
                                 {group.label}
@@ -2177,6 +2419,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
                           return (
                             <tr key={stu.id} className="hover:bg-[#FAF8F4]/70 align-top">
+                              {canPromote && (
+                                <td className="py-3.5 pl-4 pr-1 w-10">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Select ${stu.fullName}`}
+                                    checked={selectedBulkStudentIds.includes(stu.id)}
+                                    onChange={() => toggleBulkStudent(stu.id)}
+                                    className="mt-2 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332]"
+                                  />
+                                </td>
+                              )}
                               <td className="py-3.5 px-4">
                                 <button
                                   type="button"
@@ -2295,6 +2548,21 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                 </div>
                               </td>
                               <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                {canPromote && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openPromoteModal({
+                                        tab: 'students',
+                                        studentIds: [stu.id],
+                                      })
+                                    }
+                                    className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                    title={`Promote ${stu.fullName}`}
+                                  >
+                                    <ArrowUpCircle className="w-4 h-4" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openEditStudent(stu)}
@@ -3393,6 +3661,24 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           setConfirmDialog(null);
         }}
       />
+
+      {canPromote && onPromoteBatch && (
+        <PromoteModal
+          open={promoteState.open}
+          initialTab={promoteState.tab}
+          initialStudentIds={promoteState.studentIds}
+          initialSectionIds={promoteState.sectionIds}
+          initialGradeLevels={promoteState.gradeLevels}
+          bundle={bundle}
+          onClose={() => setPromoteState((prev) => ({ ...prev, open: false }))}
+          onCommitBatch={(items, notice) => {
+            onPromoteBatch(items, notice);
+            setSelectedBulkStudentIds([]);
+            setStatusNotice(notice);
+          }}
+          onQuickAdd={onQuickAdd}
+        />
+      )}
     </div>
   );
 };

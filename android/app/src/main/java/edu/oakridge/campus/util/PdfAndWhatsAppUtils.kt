@@ -106,7 +106,7 @@ object PdfAndWhatsAppUtils {
         canvas.drawText(institute.name, 36f, 38f, titlePaint)
         titlePaint.textSize = 11f
         titlePaint.isFakeBoldText = false
-        canvas.drawText("OFFICIAL REPORT CARD · ${institute.academicYear}", 36f, 62f, titlePaint)
+        canvas.drawText("OFFICIAL REPORT CARD", 36f, 62f, titlePaint)
 
         val photoBitmap = decodeDataUrlBitmap(student.photoUrl)
         if (photoBitmap != null) {
@@ -229,7 +229,7 @@ object PdfAndWhatsAppUtils {
         canvas.drawText(institute.name, 36f, 36f, titlePaint)
         titlePaint.textSize = 11f
         titlePaint.isFakeBoldText = false
-        canvas.drawText("FEE LEDGER REPORT · ${institute.academicYear}", 36f, 58f, titlePaint)
+        canvas.drawText("FEE LEDGER REPORT", 36f, 58f, titlePaint)
 
         val stuMap = students.associateBy { it.id }
         var y = 112f
@@ -279,7 +279,7 @@ object PdfAndWhatsAppUtils {
         canvas.drawText(institute.name, 36f, 36f, titlePaint)
         titlePaint.textSize = 11f
         titlePaint.isFakeBoldText = false
-        canvas.drawText("STUDENT DIRECTORY (${students.size}) · ${institute.academicYear}", 36f, 58f, titlePaint)
+        canvas.drawText("STUDENT DIRECTORY (${students.size})", 36f, 58f, titlePaint)
 
         val classMap = classes.associateBy { it.id }
         var y = 112f

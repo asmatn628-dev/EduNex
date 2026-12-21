@@ -545,7 +545,7 @@ export function applyOptimisticMutation(
         classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
         room: String(rec.room ?? existing?.room ?? ''),
         subjects: dedupedSubjects,
-        academicYear: String(rec.academicYear || bundle.institute.academicYear),
+        academicYear: String(rec.academicYear || existing?.academicYear || bundle.institute.academicYear || `${new Date().getFullYear()}–${new Date().getFullYear() + 1}`),
       };
       const idx = next.classes.findIndex((c) => c.id === id);
       if (idx >= 0) next.classes[idx] = item;

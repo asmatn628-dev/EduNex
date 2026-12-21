@@ -804,8 +804,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                               <span>{inst.instituteType}</span>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono">{inst.code}</span>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">{inst.academicYear}</span>
                             </p>
                             <p className="text-xs text-[#526071] mt-1">
                               Signed in as <span className="font-medium text-[#1E293B]">{inst.displayName}</span>

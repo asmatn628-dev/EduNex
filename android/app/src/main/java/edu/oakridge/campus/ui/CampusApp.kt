@@ -460,6 +460,47 @@ fun CampusApp() {
         commitMutation(conf.type, conf.payload, conf.notice, conf.onConfirmed)
     }
 
+    fun commitBatchMutations(
+        items: List<Pair<String, Map<String, Any?>>>,
+        notice: String?
+    ) {
+        val currentAuth = auth ?: return
+        var workingBundle = bundle ?: return
+        if (items.isEmpty()) return
+        var nextPending = pendingCount
+        val stamp = System.currentTimeMillis()
+        items.forEachIndexed { idx, (type, payload) ->
+            val mut = PendingSyncMutation(
+                mutationId = "and-$stamp-$idx-${(100..999).random()}",
+                type = type,
+                payload = payload,
+                queuedAt = java.time.Instant.now().toString()
+            )
+            val (optimistic, pendingSize) = repo.queueOnly(
+                instituteId = currentAuth.user.instituteId,
+                userId = currentAuth.user.id,
+                mutation = mut,
+                currentBundle = workingBundle,
+                actorName = currentAuth.user.displayName
+            )
+            workingBundle = optimistic
+            nextPending = pendingSize
+        }
+        bundle = workingBundle
+        pendingCount = nextPending
+        val showPendingNotice = !pendingToastShown
+        if (showPendingNotice) pendingToastShown = true
+        val msg = when {
+            !notice.isNullOrBlank() && showPendingNotice -> "$notice (Pending sync)"
+            !notice.isNullOrBlank() -> notice
+            showPendingNotice -> "Saved to pending sync."
+            else -> null
+        }
+        if (msg != null) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     // Validate restored session + flush offline queue in background + auto-sync every 5 minutes
     LaunchedEffect(auth?.token) {
         val restored = auth ?: return@LaunchedEffect
@@ -1350,6 +1391,7 @@ fun CampusApp() {
     var clsDisplayNameDraft by remember { mutableStateOf("") }
     var clsDisplayNameManual by remember { mutableStateOf(false) }
     var clsRoomDraft by remember { mutableStateOf("") }
+    var clsYearDraft by remember { mutableStateOf("2026–2027") }
     var clsTeacherIdDraft by remember { mutableStateOf("") }
     var clsSubjectsDraft by remember { mutableStateOf<List<String>>(DEFAULT_SECTION_SUBJECTS) }
     var clsCustomSubjectDraft by remember { mutableStateOf("") }
@@ -1358,9 +1400,108 @@ fun CampusApp() {
     var settingsSection by remember { mutableStateOf<ClassSection?>(null) }
     var secNameDraft by remember { mutableStateOf("") }
     var secRoomDraft by remember { mutableStateOf("") }
+    var secYearDraft by remember { mutableStateOf("2026–2027") }
     var secTeacherIdDraft by remember { mutableStateOf("") }
     var secSubjectsDraft by remember { mutableStateOf<List<String>>(DEFAULT_SECTION_SUBJECTS) }
     var secCustomSubjectDraft by remember { mutableStateOf("") }
+
+    // 3b. Promote modal (Students / Sections / Classes + Bulk Actions)
+    var selectedBulkStudentIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showPromoteDialog by remember { mutableStateOf(false) }
+    var promoteTab by remember { mutableStateOf("students") }
+    var promoteSelectedStudentIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var promoteSelectedSectionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var promoteSelectedGrades by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var promoteTargetGrade by remember { mutableStateOf("") }
+    var promoteTargetSectionId by remember { mutableStateOf("") }
+    var promoteTargetYear by remember { mutableStateOf("2026–2027") }
+    var promoteSecMode by remember { mutableStateOf("move") }
+    var promoteSecRename by remember { mutableStateOf("") }
+    var promoteMergeTargetId by remember { mutableStateOf("") }
+    var promoteClassTargets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    fun defaultClassYearNow(): String {
+        val y = java.time.LocalDate.now().year
+        return "$y–${y + 1}"
+    }
+
+    fun advanceYearRange(raw: String): String {
+        val match = Regex("""(\d{4})\s*([–\-/])\s*(\d{2,4})""").find(raw.trim())
+        if (match != null) {
+            val start = match.groupValues[1].toIntOrNull() ?: return defaultClassYearNow()
+            val sep = match.groupValues[2]
+            val endStr = match.groupValues[3]
+            val nextStart = start + 1
+            val nextEnd = if (endStr.length == 2) {
+                ((endStr.toIntOrNull() ?: (start + 1) % 100) + 1) % 100
+            } else {
+                (endStr.toIntOrNull() ?: (start + 1)) + 1
+            }
+            val endOut = if (endStr.length == 2) nextEnd.toString().padStart(2, '0') else nextEnd.toString()
+            return "$nextStart$sep$endOut"
+        }
+        val single = Regex("""(\d{4})""").find(raw.trim())
+        if (single != null) {
+            val y = single.groupValues[1].toIntOrNull() ?: return defaultClassYearNow()
+            return "${y + 1}"
+        }
+        return defaultClassYearNow()
+    }
+
+    fun suggestNextGrade(current: String, catalog: List<String>): String {
+        val idx = catalog.indexOfFirst { it.equals(current, ignoreCase = true) }
+        if (idx >= 0 && idx + 1 < catalog.size) return catalog[idx + 1]
+        val m = Regex("""^(.*?)(\d+)(.*)$""").find(current.trim())
+        if (m != null) {
+            val num = m.groupValues[2].toIntOrNull()
+            if (num != null && num < 16) {
+                return "${m.groupValues[1]}${num + 1}${m.groupValues[3]}".trim()
+            }
+        }
+        return catalog.firstOrNull { !it.equals(current, ignoreCase = true) } ?: current
+    }
+
+    fun openPromoteModal(
+        initialTab: String,
+        studentIds: Set<String> = emptySet(),
+        sectionIds: Set<String> = emptySet(),
+        gradeLevels: Set<String> = emptySet()
+    ) {
+        val catalog = mergeClassLabels(currentBundle.institute.classCatalog, currentBundle.classes)
+        promoteTab = initialTab
+        promoteSelectedStudentIds = studentIds
+        promoteSelectedSectionIds = sectionIds
+        promoteSelectedGrades = gradeLevels
+        promoteSecMode = "move"
+        promoteSecRename = ""
+
+        val sampleSec = sectionIds.firstOrNull()?.let { id -> currentBundle.classes.find { it.id == id } }
+            ?: studentIds.firstOrNull()?.let { sid ->
+                currentBundle.students.find { it.id == sid }?.let { stu ->
+                    currentBundle.classes.find { it.id == stu.classId }
+                }
+            }
+            ?: currentBundle.classes.firstOrNull()
+
+        val suggestedGrade = if (sampleSec != null) {
+            suggestNextGrade(sampleSec.gradeLevel.ifBlank { sampleSec.name }, catalog)
+        } else {
+            catalog.firstOrNull().orEmpty()
+        }
+        promoteTargetGrade = catalog.find { it.equals(suggestedGrade, ignoreCase = true) } ?: catalog.firstOrNull().orEmpty()
+        val matchingSec = currentBundle.classes.firstOrNull {
+            it.gradeLevel.equals(promoteTargetGrade, ignoreCase = true) && it.id != sampleSec?.id
+        } ?: currentBundle.classes.firstOrNull { it.id != sampleSec?.id }
+        promoteTargetSectionId = matchingSec?.id.orEmpty()
+        promoteMergeTargetId = currentBundle.classes.firstOrNull { !sectionIds.contains(it.id) }?.id.orEmpty()
+        promoteTargetYear = if (!sampleSec?.academicYear.isNullOrBlank()) {
+            advanceYearRange(sampleSec!!.academicYear)
+        } else {
+            defaultClassYearNow()
+        }
+        promoteClassTargets = catalog.associateWith { g -> suggestNextGrade(g, catalog) }
+        showPromoteDialog = true
+    }
 
     // 4. Student Add/Edit modal (separate Class + Section + Blood Group)
     var showStudentDialog by remember { mutableStateOf(false) }
@@ -1633,6 +1774,10 @@ fun CampusApp() {
         clsDisplayNameDraft = ""
         clsDisplayNameManual = false
         clsRoomDraft = ""
+        clsYearDraft = currentBundle.classes
+            .firstOrNull { it.gradeLevel.equals(gradeLevel, ignoreCase = true) && it.academicYear.isNotBlank() }
+            ?.academicYear
+            ?: defaultClassYearNow()
         clsTeacherIdDraft = ""
         clsSubjectsDraft = DEFAULT_SECTION_SUBJECTS
         clsCustomSubjectDraft = ""
@@ -1663,6 +1808,13 @@ fun CampusApp() {
                         value = secRoomDraft,
                         onValueChange = { secRoomDraft = it },
                         label = { Text("Room / Hall") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = secYearDraft,
+                        onValueChange = { secYearDraft = it },
+                        label = { Text("Year (e.g. 2026–2027)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1779,6 +1931,7 @@ fun CampusApp() {
                             "section" to sec.section,
                             "name" to updatedName,
                             "room" to secRoomDraft.trim(),
+                            "academicYear" to secYearDraft.trim().ifBlank { defaultClassYearNow() },
                             "classTeacherId" to secTeacherIdDraft,
                             "subjects" to finalSubjects
                         )
@@ -3132,6 +3285,13 @@ fun CampusApp() {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = clsYearDraft,
+                        onValueChange = { clsYearDraft = it },
+                        label = { Text("Year (e.g. 2026–2027)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
@@ -3251,6 +3411,7 @@ fun CampusApp() {
                             "section" to sec,
                             "name" to displayName,
                             "room" to clsRoomDraft.trim(),
+                            "academicYear" to clsYearDraft.trim().ifBlank { defaultClassYearNow() },
                             "classTeacherId" to clsTeacherIdDraft,
                             "subjects" to finalSubjects
                         )
@@ -3660,12 +3821,525 @@ fun CampusApp() {
         )
     }
 
+    // ==================== PROMOTE DIALOG (STUDENTS / SECTIONS / CLASSES) ====================
+    if (showPromoteDialog && isAdmin) {
+        val catalogLabels = mergeClassLabels(currentBundle.institute.classCatalog, currentBundle.classes)
+        var stuTargetGradeExp by remember { mutableStateOf(false) }
+        var stuTargetSecExp by remember { mutableStateOf(false) }
+        var secTargetGradeExp by remember { mutableStateOf(false) }
+        var mergeTargetSecExp by remember { mutableStateOf(false) }
+
+        val stuTargetSections = currentBundle.classes.filter {
+            promoteTargetGrade.isBlank() || it.gradeLevel.equals(promoteTargetGrade, ignoreCase = true)
+        }
+        val activeStuTargetSec = currentBundle.classes.find { it.id == promoteTargetSectionId }
+        val activeMergeTargetSec = currentBundle.classes.find { it.id == promoteMergeTargetId }
+
+        val promoteCanSubmit = when (promoteTab) {
+            "students" -> promoteSelectedStudentIds.isNotEmpty() && activeStuTargetSec != null
+            "sections" -> promoteSelectedSectionIds.isNotEmpty() && (
+                (promoteSecMode == "move" && promoteTargetGrade.isNotBlank()) ||
+                    (promoteSecMode == "merge" && activeMergeTargetSec != null && !promoteSelectedSectionIds.contains(activeMergeTargetSec.id))
+                )
+            else -> promoteSelectedGrades.isNotEmpty() && (
+                promoteSelectedGrades.any { g ->
+                    val tgt = promoteClassTargets[g]?.trim().orEmpty()
+                    tgt.isNotBlank() && !tgt.equals(g, ignoreCase = true)
+                } || promoteTargetYear.isNotBlank()
+                )
+        }
+
+        EduNexPopupDialog(
+            onDismissRequest = { showPromoteDialog = false },
+            title = { Text("Promote Students, Sections & Classes") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "students" to "Students (${promoteSelectedStudentIds.size})",
+                            "sections" to "Sections (${promoteSelectedSectionIds.size})",
+                            "classes" to "Classes (${promoteSelectedGrades.size})"
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = promoteTab == key,
+                                onClick = { promoteTab = key },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    if (promoteTab == "students") {
+                        val allStuSorted = sortStudentsByClassAndRoll(currentBundle.students, currentBundle.classes)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Select Students", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = {
+                                promoteSelectedStudentIds = if (promoteSelectedStudentIds.size == allStuSorted.size) {
+                                    emptySet()
+                                } else {
+                                    allStuSorted.map { it.id }.toSet()
+                                }
+                            }) {
+                                Text(if (promoteSelectedStudentIds.size == allStuSorted.size && allStuSorted.isNotEmpty()) "Clear All" else "Select All")
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = promoteTargetGrade.ifBlank { "Select Target Class" },
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Target Class") },
+                                trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Box(Modifier.matchParentSize().clickable { stuTargetGradeExp = true })
+                            DropdownMenu(expanded = stuTargetGradeExp, onDismissRequest = { stuTargetGradeExp = false }) {
+                                catalogLabels.forEach { g ->
+                                    DropdownMenuItem(
+                                        text = { Text(g) },
+                                        onClick = {
+                                            stuTargetGradeExp = false
+                                            promoteTargetGrade = g
+                                            val firstSec = currentBundle.classes.firstOrNull { it.gradeLevel.equals(g, ignoreCase = true) }
+                                            promoteTargetSectionId = firstSec?.id.orEmpty()
+                                            if (!firstSec?.academicYear.isNullOrBlank()) promoteTargetYear = firstSec!!.academicYear
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("+ Add Class", color = ForestGreen, fontWeight = FontWeight.SemiBold) },
+                                    onClick = {
+                                        stuTargetGradeExp = false
+                                        onClassCreatedCallback = { created ->
+                                            promoteTargetGrade = created
+                                            promoteTargetSectionId = ""
+                                        }
+                                        selectedClassPresets = emptySet()
+                                        manualClassDraft = ""
+                                        showAddClassOnlyDialog = true
+                                    }
+                                )
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = activeStuTargetSec?.name ?: "Select Target Section",
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Target Section") },
+                                trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Box(Modifier.matchParentSize().clickable { stuTargetSecExp = true })
+                            DropdownMenu(expanded = stuTargetSecExp, onDismissRequest = { stuTargetSecExp = false }) {
+                                stuTargetSections.forEach { sec ->
+                                    DropdownMenuItem(
+                                        text = { Text("${sec.name}${if (sec.academicYear.isNotBlank()) " (${sec.academicYear})" else ""}") },
+                                        onClick = {
+                                            stuTargetSecExp = false
+                                            promoteTargetSectionId = sec.id
+                                            if (sec.academicYear.isNotBlank()) promoteTargetYear = sec.academicYear
+                                        }
+                                    )
+                                }
+                                if (promoteTargetGrade.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("+ Add Section to $promoteTargetGrade", color = ForestGreen, fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            stuTargetSecExp = false
+                                            openSectionCreator(promoteTargetGrade) { newId -> promoteTargetSectionId = newId }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = promoteTargetYear,
+                            onValueChange = { promoteTargetYear = it },
+                            label = { Text("Target Section Year (Optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        allStuSorted.take(40).forEach { stu ->
+                            val clsLabel = currentBundle.classes.find { it.id == stu.classId }?.name ?: stu.section
+                            val checked = promoteSelectedStudentIds.contains(stu.id)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        promoteSelectedStudentIds = if (checked) promoteSelectedStudentIds - stu.id else promoteSelectedStudentIds + stu.id
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        promoteSelectedStudentIds = if (checked) promoteSelectedStudentIds - stu.id else promoteSelectedStudentIds + stu.id
+                                    }
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(stu.fullName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text("$clsLabel · Roll ${stu.rollNo}", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                }
+                            }
+                        }
+                    } else if (promoteTab == "sections") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = promoteSecMode == "move",
+                                onClick = { promoteSecMode = "move" },
+                                label = { Text("Move to Class/Year") }
+                            )
+                            FilterChip(
+                                selected = promoteSecMode == "merge",
+                                onClick = { promoteSecMode = "merge" },
+                                label = { Text("Merge Students Into") }
+                            )
+                        }
+                        if (promoteSecMode == "move") {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = promoteTargetGrade.ifBlank { "Select Target Class" },
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Target Class") },
+                                    trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Box(Modifier.matchParentSize().clickable { secTargetGradeExp = true })
+                                DropdownMenu(expanded = secTargetGradeExp, onDismissRequest = { secTargetGradeExp = false }) {
+                                    catalogLabels.forEach { g ->
+                                        DropdownMenuItem(
+                                            text = { Text(g) },
+                                            onClick = {
+                                                secTargetGradeExp = false
+                                                promoteTargetGrade = g
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("+ Add Class", color = ForestGreen, fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            secTargetGradeExp = false
+                                            onClassCreatedCallback = { created -> promoteTargetGrade = created }
+                                            selectedClassPresets = emptySet()
+                                            manualClassDraft = ""
+                                            showAddClassOnlyDialog = true
+                                        }
+                                    )
+                                }
+                            }
+                            if (promoteSelectedSectionIds.size == 1) {
+                                OutlinedTextField(
+                                    value = promoteSecRename,
+                                    onValueChange = { promoteSecRename = it },
+                                    label = { Text("New Section Name (Optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            OutlinedTextField(
+                                value = promoteTargetYear,
+                                onValueChange = { promoteTargetYear = it },
+                                label = { Text("Target Year (Optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = activeMergeTargetSec?.name ?: "Select Destination Section",
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Merge Students Into") },
+                                    trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Box(Modifier.matchParentSize().clickable { mergeTargetSecExp = true })
+                                DropdownMenu(expanded = mergeTargetSecExp, onDismissRequest = { mergeTargetSecExp = false }) {
+                                    currentBundle.classes.filterNot { promoteSelectedSectionIds.contains(it.id) }.forEach { sec ->
+                                        DropdownMenuItem(
+                                            text = { Text("${sec.name}${if (sec.academicYear.isNotBlank()) " (${sec.academicYear})" else ""}") },
+                                            onClick = {
+                                                mergeTargetSecExp = false
+                                                promoteMergeTargetId = sec.id
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Select Sections", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = {
+                                promoteSelectedSectionIds = if (promoteSelectedSectionIds.size == currentBundle.classes.size) {
+                                    emptySet()
+                                } else {
+                                    currentBundle.classes.map { it.id }.toSet()
+                                }
+                            }) {
+                                Text(if (promoteSelectedSectionIds.size == currentBundle.classes.size && currentBundle.classes.isNotEmpty()) "Clear All" else "Select All")
+                            }
+                        }
+                        currentBundle.classes.forEach { sec ->
+                            val checked = promoteSelectedSectionIds.contains(sec.id)
+                            val stuCount = currentBundle.students.count { it.classId == sec.id }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        promoteSelectedSectionIds = if (checked) promoteSelectedSectionIds - sec.id else promoteSelectedSectionIds + sec.id
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        promoteSelectedSectionIds = if (checked) promoteSelectedSectionIds - sec.id else promoteSelectedSectionIds + sec.id
+                                    }
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(sec.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text("${sec.academicYear.ifBlank { "No year" }} · $stuCount students", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = promoteTargetYear,
+                            onValueChange = { promoteTargetYear = it },
+                            label = { Text("New Year for Selected Classes") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Select Classes", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = {
+                                promoteSelectedGrades = if (promoteSelectedGrades.size == catalogLabels.size) {
+                                    emptySet()
+                                } else {
+                                    catalogLabels.toSet()
+                                }
+                            }) {
+                                Text(if (promoteSelectedGrades.size == catalogLabels.size && catalogLabels.isNotEmpty()) "Clear All" else "Select All")
+                            }
+                        }
+                        catalogLabels.forEach { g ->
+                            val checked = promoteSelectedGrades.contains(g)
+                            var rowMenuExp by remember(g) { mutableStateOf(false) }
+                            val mappedTarget = promoteClassTargets[g] ?: suggestNextGrade(g, catalogLabels)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        promoteSelectedGrades = if (checked) promoteSelectedGrades - g else promoteSelectedGrades + g
+                                    }
+                                )
+                                Text(g, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Box {
+                                    OutlinedButton(onClick = { rowMenuExp = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                        Text("→ $mappedTarget", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    DropdownMenu(expanded = rowMenuExp, onDismissRequest = { rowMenuExp = false }) {
+                                        val suggested = suggestNextGrade(g, catalogLabels)
+                                        val opts = (listOf(g, suggested) + catalogLabels).distinctBy { it.lowercase() }
+                                        opts.forEach { opt ->
+                                            DropdownMenuItem(
+                                                text = { Text(opt) },
+                                                onClick = {
+                                                    rowMenuExp = false
+                                                    promoteClassTargets = promoteClassTargets + (g to opt)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = promoteCanSubmit,
+                    onClick = {
+                        val batch = mutableListOf<Pair<String, Map<String, Any?>>>()
+                        var notice = "Promotion applied."
+                        when (promoteTab) {
+                            "students" -> {
+                                val targetSec = activeStuTargetSec ?: return@Button
+                                val staying = currentBundle.students.filter { it.classId == targetSec.id }
+                                var nextNum = (staying.mapNotNull { it.rollNo.trim().toIntOrNull() }.maxOrNull() ?: 0) + 1
+                                val moving = sortStudentsByRollNo(currentBundle.students.filter { promoteSelectedStudentIds.contains(it.id) && it.classId != targetSec.id })
+                                moving.forEach { stu ->
+                                    val roll = nextNum.toString().padStart(2, '0')
+                                    nextNum++
+                                    batch.add(
+                                        "UPSERT_STUDENT" to mapOf(
+                                            "id" to stu.id,
+                                            "fullName" to stu.fullName,
+                                            "admissionNo" to stu.admissionNo,
+                                            "classId" to targetSec.id,
+                                            "section" to targetSec.section,
+                                            "rollNo" to roll,
+                                            "phone" to stu.phone,
+                                            "guardianName" to stu.guardianName,
+                                            "guardianPhone" to stu.guardianPhone,
+                                            "bloodGroup" to stu.bloodGroup,
+                                            "monthlyFee" to stu.monthlyFee,
+                                            "status" to stu.status
+                                        )
+                                    )
+                                }
+                                if (promoteTargetYear.isNotBlank() && promoteTargetYear.trim() != targetSec.academicYear) {
+                                    batch.add(
+                                        "UPSERT_CLASS" to mapOf(
+                                            "id" to targetSec.id,
+                                            "gradeLevel" to targetSec.gradeLevel,
+                                            "section" to targetSec.section,
+                                            "name" to targetSec.name,
+                                            "room" to targetSec.room,
+                                            "classTeacherId" to targetSec.classTeacherId,
+                                            "subjects" to getEffectiveSectionSubjects(targetSec),
+                                            "academicYear" to promoteTargetYear.trim()
+                                        )
+                                    )
+                                }
+                                notice = "Promoted ${moving.size} student${if (moving.size == 1) "" else "s"} to ${targetSec.name}."
+                            }
+                            "sections" -> {
+                                if (promoteSecMode == "move") {
+                                    val tgtGrade = promoteTargetGrade.trim()
+                                    val chosen = currentBundle.classes.filter { promoteSelectedSectionIds.contains(it.id) }
+                                    chosen.forEach { sec ->
+                                        val nextSecLabel = if (chosen.size == 1 && promoteSecRename.isNotBlank()) promoteSecRename.trim() else sec.section
+                                        val nextYear = promoteTargetYear.trim().ifBlank { sec.academicYear.ifBlank { defaultClassYearNow() } }
+                                        batch.add(
+                                            "UPSERT_CLASS" to mapOf(
+                                                "id" to sec.id,
+                                                "gradeLevel" to tgtGrade,
+                                                "section" to nextSecLabel,
+                                                "name" to "$tgtGrade - $nextSecLabel",
+                                                "room" to sec.room,
+                                                "classTeacherId" to sec.classTeacherId,
+                                                "subjects" to getEffectiveSectionSubjects(sec),
+                                                "academicYear" to nextYear
+                                            )
+                                        )
+                                    }
+                                    val mergedCat = mergeClassLabels(currentBundle.institute.classCatalog + tgtGrade, currentBundle.classes)
+                                    batch.add("UPDATE_INSTITUTE" to mapOf("classCatalog" to mergedCat))
+                                    notice = "Promoted ${chosen.size} section${if (chosen.size == 1) "" else "s"} to $tgtGrade."
+                                } else {
+                                    val dest = activeMergeTargetSec ?: return@Button
+                                    val moving = sortStudentsByClassAndRoll(
+                                        currentBundle.students.filter { promoteSelectedSectionIds.contains(it.classId) },
+                                        currentBundle.classes
+                                    )
+                                    var nextNum = (currentBundle.students.filter { it.classId == dest.id }.mapNotNull { it.rollNo.trim().toIntOrNull() }.maxOrNull() ?: 0) + 1
+                                    moving.forEach { stu ->
+                                        val roll = nextNum.toString().padStart(2, '0')
+                                        nextNum++
+                                        batch.add(
+                                            "UPSERT_STUDENT" to mapOf(
+                                                "id" to stu.id,
+                                                "fullName" to stu.fullName,
+                                                "admissionNo" to stu.admissionNo,
+                                                "classId" to dest.id,
+                                                "section" to dest.section,
+                                                "rollNo" to roll,
+                                                "phone" to stu.phone,
+                                                "guardianName" to stu.guardianName,
+                                                "guardianPhone" to stu.guardianPhone,
+                                                "bloodGroup" to stu.bloodGroup,
+                                                "monthlyFee" to stu.monthlyFee,
+                                                "status" to stu.status
+                                            )
+                                        )
+                                    }
+                                    notice = "Moved ${moving.size} student${if (moving.size == 1) "" else "s"} into ${dest.name}."
+                                }
+                            }
+                            else -> {
+                                val nextYearClean = promoteTargetYear.trim()
+                                val targetMap = promoteSelectedGrades.associate { g ->
+                                    g.lowercase() to (promoteClassTargets[g]?.trim().takeUnless { it.isNullOrBlank() } ?: g)
+                                }
+                                var updatedSections = 0
+                                currentBundle.classes.forEach { sec ->
+                                    val tgtGrade = targetMap[sec.gradeLevel.trim().lowercase()] ?: return@forEach
+                                    val nextYr = nextYearClean.ifBlank { sec.academicYear.ifBlank { defaultClassYearNow() } }
+                                    if (!tgtGrade.equals(sec.gradeLevel, ignoreCase = true) || nextYr != sec.academicYear) {
+                                        batch.add(
+                                            "UPSERT_CLASS" to mapOf(
+                                                "id" to sec.id,
+                                                "gradeLevel" to tgtGrade,
+                                                "section" to sec.section,
+                                                "name" to "$tgtGrade - ${sec.section}",
+                                                "room" to sec.room,
+                                                "classTeacherId" to sec.classTeacherId,
+                                                "subjects" to getEffectiveSectionSubjects(sec),
+                                                "academicYear" to nextYr
+                                            )
+                                        )
+                                        updatedSections++
+                                    }
+                                }
+                                val nextCat = mergeClassLabels(
+                                    catalogLabels.map { g -> targetMap[g.lowercase()] ?: g } + targetMap.values,
+                                    emptyList()
+                                )
+                                batch.add("UPDATE_INSTITUTE" to mapOf("classCatalog" to nextCat))
+                                notice = "Promoted ${promoteSelectedGrades.size} class${if (promoteSelectedGrades.size == 1) "" else "es"} ($updatedSections section${if (updatedSections == 1) "" else "s"} updated)."
+                            }
+                        }
+                        showPromoteDialog = false
+                        selectedBulkStudentIds = emptySet()
+                        commitBatchMutations(batch, notice)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                ) { Text("Promote Now", color = WarmCream) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPromoteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     val noMainOverlayOpen = !showEndpointDialog &&
         pendingConfirm == null &&
         !showPasswordDialog &&
         !currentAuth.user.mustChangePassword &&
         !showAddClassOnlyDialog &&
         !showSectionDialog &&
+        !showPromoteDialog &&
         settingsSection == null &&
         !showStudentDialog &&
         !showTeacherDialog &&
@@ -4451,6 +5125,59 @@ fun CampusApp() {
                             Text("No students match \"${stuDirSearch.trim()}\".", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
                         }
                     } else {
+                        if (isAdmin) {
+                            item {
+                                val visibleIds = filteredDirStudents.map { it.id }.toSet()
+                                val allChecked = visibleIds.isNotEmpty() && visibleIds.all { selectedBulkStudentIds.contains(it) }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.clickable {
+                                            selectedBulkStudentIds = if (allChecked) selectedBulkStudentIds - visibleIds else selectedBulkStudentIds + visibleIds
+                                        }
+                                    ) {
+                                        Checkbox(
+                                            checked = allChecked,
+                                            onCheckedChange = {
+                                                selectedBulkStudentIds = if (allChecked) selectedBulkStudentIds - visibleIds else selectedBulkStudentIds + visibleIds
+                                            }
+                                        )
+                                        Text(
+                                            if (selectedBulkStudentIds.isNotEmpty()) "${selectedBulkStudentIds.size} selected" else "Select all",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SlateInk
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (selectedBulkStudentIds.isNotEmpty()) {
+                                            TextButton(onClick = { selectedBulkStudentIds = emptySet() }) {
+                                                Text("Clear")
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                openPromoteModal(
+                                                    initialTab = "students",
+                                                    studentIds = if (selectedBulkStudentIds.isNotEmpty()) selectedBulkStudentIds else visibleIds
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                if (selectedBulkStudentIds.isNotEmpty()) "Promote (${selectedBulkStudentIds.size})" else "Promote",
+                                                color = WarmCream,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         items(filteredDirStudents) { stu ->
                             val cls = currentBundle.classes.find { it.id == stu.classId }
                             val stuPwSet = isPasswordAlreadySet(currentBundle, "student:${stu.id}")
@@ -4458,11 +5185,12 @@ fun CampusApp() {
                             val classOrGrade = cls?.gradeLevel?.ifBlank { cls.name } ?: stu.section
                             val stuTempPw = buildStudentTempPassword(classOrGrade, stu.rollNo, stu.fullName)
                             val parTempPw = buildParentTempPassword(classOrGrade, stu.rollNo, stu.guardianName.ifBlank { "Parent" })
+                            val isSelectedBulk = selectedBulkStudentIds.contains(stu.id)
 
                             Card(
                                 modifier = Modifier.fillMaxWidth().clickable { overviewStudentId = stu.id },
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, HairlineBorder),
+                                border = BorderStroke(1.dp, if (isSelectedBulk) ForestGreen else HairlineBorder),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4471,6 +5199,14 @@ fun CampusApp() {
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (isAdmin) {
+                                            Checkbox(
+                                                checked = isSelectedBulk,
+                                                onCheckedChange = {
+                                                    selectedBulkStudentIds = if (isSelectedBulk) selectedBulkStudentIds - stu.id else selectedBulkStudentIds + stu.id
+                                                }
+                                            )
+                                        }
                                         Column(Modifier.weight(1f)) {
                                             Text(stu.fullName, fontWeight = FontWeight.SemiBold, color = SlateInk)
                                             Text(
@@ -4498,6 +5234,11 @@ fun CampusApp() {
                                                 Icon(Icons.Default.Description, contentDescription = "Report Card PDF", tint = ForestGreen)
                                             }
                                             if (isAdmin) {
+                                                IconButton(onClick = {
+                                                    openPromoteModal(initialTab = "students", studentIds = setOf(stu.id))
+                                                }) {
+                                                    Icon(Icons.Default.TrendingUp, contentDescription = "Promote student", tint = ForestGreen)
+                                                }
                                                 IconButton(onClick = { openStudentEditor(stu) }) {
                                                     Icon(Icons.Default.Edit, contentDescription = "Edit student", tint = ForestGreen)
                                                 }
@@ -4986,16 +5727,29 @@ fun CampusApp() {
                                     // LEVEL 1: CLASSES LIST (Add Class only)
                                     if (isAdmin) {
                                         item {
-                                            Button(
-                                                onClick = {
-                                                    selectedClassPresets = emptySet()
-                                                    manualClassDraft = ""
-                                                    showAddClassOnlyDialog = true
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Text("+ Add Class", color = WarmCream)
+                                                Button(
+                                                    onClick = {
+                                                        selectedClassPresets = emptySet()
+                                                        manualClassDraft = ""
+                                                        showAddClassOnlyDialog = true
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("+ Add Class", color = WarmCream)
+                                                }
+                                                if (allClassLabels.isNotEmpty()) {
+                                                    OutlinedButton(
+                                                        onClick = { openPromoteModal(initialTab = "classes") },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text("Promote", color = ForestGreen)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -5012,6 +5766,8 @@ fun CampusApp() {
                                             val stuCount = currentBundle.students.count { secIds.contains(it.classId) }
                                             val subCount = sections.flatMap { getEffectiveSectionSubjects(it) }
                                                 .map { it.lowercase() }.toSet().size
+                                            val years = sections.mapNotNull { it.academicYear.trim().takeIf(String::isNotEmpty) }.distinct()
+                                            val yearText = if (years.isNotEmpty()) " · ${years.joinToString(", ")}" else ""
                                             Card(
                                                 onClick = {
                                                     openedClassGrade = grade
@@ -5033,13 +5789,20 @@ fun CampusApp() {
                                                             if (sections.isEmpty()) {
                                                                 "No sections yet · tap to add sections"
                                                             } else {
-                                                                "${sections.size} sections · $stuCount students · $subCount subjects"
+                                                                "${sections.size} sections · $stuCount students · $subCount subjects$yearText"
                                                             },
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = SlateMuted
                                                         )
                                                     }
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        if (isAdmin) {
+                                                            IconButton(onClick = {
+                                                                openPromoteModal(initialTab = "classes", gradeLevels = setOf(grade))
+                                                            }) {
+                                                                Icon(Icons.Default.TrendingUp, contentDescription = "Promote class", tint = ForestGreen)
+                                                            }
+                                                        }
                                                         if (isAdmin && sections.isEmpty()) {
                                                             IconButton(onClick = {
                                                                 val nextCatalog = allClassLabels.filterNot { it.equals(grade, ignoreCase = true) }
@@ -5079,6 +5842,15 @@ fun CampusApp() {
                                                     Text("${sectionStudents.size} enrolled", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
                                                 }
                                                 if (isAdmin) {
+                                                    IconButton(onClick = {
+                                                        openPromoteModal(
+                                                            initialTab = if (sectionStudents.isNotEmpty()) "students" else "sections",
+                                                            studentIds = sectionStudents.map { it.id }.toSet(),
+                                                            sectionIds = setOf(targetSec.id)
+                                                        )
+                                                    }) {
+                                                        Icon(Icons.Default.TrendingUp, contentDescription = "Promote section", tint = ForestGreen)
+                                                    }
                                                     Button(
                                                         onClick = { openStudentEditor(null, targetSec.id) },
                                                         colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
@@ -5157,12 +5929,29 @@ fun CampusApp() {
                                     }
                                     if (isAdmin) {
                                         item {
-                                            Button(
-                                                onClick = { openSectionCreator(openGrade) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Text("+ Add Section to $openGrade", color = WarmCream)
+                                                Button(
+                                                    onClick = { openSectionCreator(openGrade) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("+ Add Section", color = WarmCream)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        openPromoteModal(
+                                                            initialTab = if (classSections.isNotEmpty()) "sections" else "classes",
+                                                            sectionIds = classSections.map { it.id }.toSet(),
+                                                            gradeLevels = setOf(openGrade)
+                                                        )
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("Promote Class", color = ForestGreen)
+                                                }
                                             }
                                         }
                                     }
@@ -5193,6 +5982,7 @@ fun CampusApp() {
                                                                 clsDisplayNameDraft = "$openGrade - A"
                                                                 clsDisplayNameManual = false
                                                                 clsRoomDraft = ""
+                                                                clsYearDraft = defaultClassYearNow()
                                                                 clsTeacherIdDraft = ""
                                                                 clsSubjectsDraft = DEFAULT_SECTION_SUBJECTS
                                                                 clsCustomSubjectDraft = ""
@@ -5221,7 +6011,7 @@ fun CampusApp() {
                                                         Column(Modifier.weight(1f)) {
                                                             Text(sec.name, fontWeight = FontWeight.SemiBold, color = SlateInk)
                                                             Text(
-                                                                "Room ${sec.room.ifBlank { "—" }} · ${secTeacher?.fullName ?: "No class teacher"} · $stuCount students",
+                                                                "Room ${sec.room.ifBlank { "—" }}${if (sec.academicYear.isNotBlank()) " · Year ${sec.academicYear}" else ""} · ${secTeacher?.fullName ?: "No class teacher"} · $stuCount students",
                                                                 style = MaterialTheme.typography.bodySmall,
                                                                 color = SlateMuted
                                                             )
@@ -5229,6 +6019,11 @@ fun CampusApp() {
                                                         }
                                                         if (isAdmin) {
                                                             Row {
+                                                                IconButton(onClick = {
+                                                                    openPromoteModal(initialTab = "sections", sectionIds = setOf(sec.id))
+                                                                }) {
+                                                                    Icon(Icons.Default.TrendingUp, contentDescription = "Promote section", tint = ForestGreen)
+                                                                }
                                                                 IconButton(onClick = {
                                                                     onSectionCreatedCallback = null
                                                                     editingSectionId = sec.id
@@ -5238,6 +6033,7 @@ fun CampusApp() {
                                                                     clsDisplayNameDraft = sec.name.ifBlank { autoLabel }
                                                                     clsDisplayNameManual = sec.name.isNotBlank() && sec.name.trim() != autoLabel
                                                                     clsRoomDraft = sec.room
+                                                                    clsYearDraft = sec.academicYear.ifBlank { defaultClassYearNow() }
                                                                     clsTeacherIdDraft = sec.classTeacherId
                                                                     clsSubjectsDraft = effectiveSubs
                                                                     clsCustomSubjectDraft = ""
@@ -5280,6 +6076,7 @@ fun CampusApp() {
                                                                     settingsSection = sec
                                                                     secNameDraft = sec.name
                                                                     secRoomDraft = sec.room
+                                                                    secYearDraft = sec.academicYear.ifBlank { defaultClassYearNow() }
                                                                     secTeacherIdDraft = sec.classTeacherId
                                                                     secSubjectsDraft = effectiveSubs
                                                                     secCustomSubjectDraft = ""

@@ -510,7 +510,9 @@ export function exportStudentReportCardPdf(params: {
     doc,
     theme,
     title: institute.name,
-    subtitle: `${institute.tagline}  |  Academic Year ${institute.academicYear}`,
+    subtitle: classSection?.academicYear
+      ? `${institute.tagline}  |  Year ${classSection.academicYear}`
+      : institute.tagline,
     metaLine: `OFFICIAL REPORT CARD — ${termLabel.toUpperCase()}`,
     marginX: 40,
   });
@@ -608,7 +610,7 @@ export function exportGradebookPdf(params: {
     theme,
     title: `${institute.name} — Gradebook Export`,
     subtitle: `${filterLabel}  ·  ${rows.length} record${rows.length === 1 ? '' : 's'}`,
-    metaLine: `Academic Year ${institute.academicYear}`,
+    metaLine: 'Official Gradebook Report',
     marginX: 36,
   });
 
@@ -673,7 +675,7 @@ export function exportSectionTestReportPdf(params: {
     theme,
     title: `${institute.name} — Testing & Section Report`,
     subtitle: `${classSection.name}  ·  ${term}  ·  Room ${classSection.room}`,
-    metaLine: `Academic Year ${institute.academicYear}`,
+    metaLine: classSection.academicYear ? `Year ${classSection.academicYear}` : 'Section Testing Report',
     marginX: 40,
   });
 
@@ -755,7 +757,7 @@ export function exportAttendanceReportPdf(params: {
     theme,
     title: `${institute.name} — Daily Attendance Sheet`,
     subtitle: `Date: ${date}   |   ${classLabel}   |   ${rows.length} Students`,
-    metaLine: `Academic Year ${institute.academicYear}`,
+    metaLine: 'Official Attendance Register',
     marginX: 40,
   });
 
@@ -883,7 +885,7 @@ export function exportPayrollReportPdf(params: {
     theme,
     title: `${institute.name} — Monthly Payroll Report`,
     subtitle: `Month: ${month}  ·  ${teachers.length} Faculty Members`,
-    metaLine: `Academic Year ${institute.academicYear}`,
+    metaLine: `Payroll Period: ${month}`,
     marginX: 36,
   });
 
@@ -955,7 +957,7 @@ export function exportStudentsDirectoryPdf(params: {
     theme,
     title: `${institute.name} — Student Directory`,
     subtitle: `${filterLabel}  ·  ${students.length} Students`,
-    metaLine: `Academic Year ${institute.academicYear}`,
+    metaLine: 'Official Student Directory',
     marginX: 36,
   });
 
@@ -1081,7 +1083,13 @@ export function exportStudentIdCardPdf(params: {
   doc.text(institute.name, x + 14, y + 20);
   doc.setFont(theme.font, 'normal');
   doc.setFontSize(8);
-  doc.text(`STUDENT IDENTITY CARD  ·  ${institute.academicYear}`, x + 14, y + 33);
+  doc.text(
+    classSection?.academicYear
+      ? `STUDENT IDENTITY CARD  ·  ${classSection.academicYear}`
+      : 'STUDENT IDENTITY CARD',
+    x + 14,
+    y + 33
+  );
 
   let textX = x + 14;
   if (photoDataUrl) {
@@ -1113,7 +1121,9 @@ export function exportStudentIdCardPdf(params: {
   }
   doc.setFontSize(7);
   doc.setTextColor(...(theme.isPro ? theme.accent : MUTED_RGB));
-  doc.text(`VALID ${institute.academicYear}`, x + w - 78, y + h - 14);
+  if (classSection?.academicYear) {
+    doc.text(`VALID ${classSection.academicYear}`, x + w - 78, y + h - 14);
+  }
 
   // Back side next to it
   const bx = x + w + 24;

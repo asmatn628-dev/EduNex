@@ -195,7 +195,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
         classSection: studentClass,
         grades: bundle.grades.filter((g) => g.studentId === stu.id),
         attendanceRate: studentAnalytics?.attendance.rate ?? 100,
-        termLabel: bundle.institute.academicYear,
+        termLabel: studentClass?.academicYear || 'Cumulative Report',
         photoDataUrl,
       });
       onShowToast?.(`Report card PDF downloaded for ${stu.fullName}.`);

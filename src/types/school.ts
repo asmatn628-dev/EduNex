@@ -47,7 +47,7 @@ export interface Institute {
   address: string;
   phone: string;
   email: string;
-  academicYear: string;
+  academicYear?: string;
   logoUrl?: string;
   logoKey?: string;
   classCatalog?: string[];

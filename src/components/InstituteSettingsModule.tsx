@@ -49,7 +49,6 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   const [name, setName] = useState(bundle.institute.name);
   const [instituteType, setInstituteType] = useState(bundle.institute.instituteType || 'School');
   const [tagline, setTagline] = useState(bundle.institute.tagline);
-  const [academicYear, setAcademicYear] = useState(bundle.institute.academicYear);
   const [phone, setPhone] = useState(bundle.institute.phone);
   const [address, setAddress] = useState(bundle.institute.address);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -89,7 +88,6 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     setName(bundle.institute.name);
     setInstituteType(bundle.institute.instituteType || 'School');
     setTagline(bundle.institute.tagline);
-    setAcademicYear(bundle.institute.academicYear);
     setPhone(bundle.institute.phone);
     setAddress(bundle.institute.address);
     setShowEditModal(true);
@@ -101,7 +99,6 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
       name: name.trim(),
       instituteType: instituteType.trim() || 'School',
       tagline: tagline.trim(),
-      academicYear: academicYear.trim(),
       phone: phone.trim(),
       address: address.trim(),
     });
@@ -217,7 +214,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
         size="lg"
       >
         <form onSubmit={handleSaveProfile} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
                 Institution Type
@@ -240,18 +237,6 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">
-                Academic Year
-              </label>
-              <input
-                type="text"
-                required
-                value={academicYear}
-                onChange={(e) => setAcademicYear(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
               />
             </div>
           </div>
@@ -347,16 +332,10 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            <div className="rounded-xl bg-[#FAF8F4] p-3.5">
+            <div className="rounded-xl bg-[#FAF8F4] p-3.5 sm:col-span-2">
               <div className="text-[11px] font-medium text-[#526071]">Institution Type &amp; Name</div>
               <div className="mt-1 font-semibold text-[#1E293B]">
                 {bundle.institute.instituteType || 'School'} · {bundle.institute.name}
-              </div>
-            </div>
-            <div className="rounded-xl bg-[#FAF8F4] p-3.5">
-              <div className="text-[11px] font-medium text-[#526071]">Academic Year</div>
-              <div className="mt-1 font-mono font-semibold text-[#1E293B] tabular-nums">
-                {bundle.institute.academicYear || '—'}
               </div>
             </div>
             <div className="rounded-xl bg-[#FAF8F4] p-3.5 sm:col-span-2">

@@ -30,6 +30,7 @@ import {
   getAllSectionSubjects,
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
+import { getDefaultClassYear } from '../utils/promote';
 
 export type QuickAddEntityMode = 'class' | 'section' | 'teacher' | 'student';
 
@@ -100,6 +101,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [secDisplayName, setSecDisplayName] = useState('');
   const [secNameManual, setSecNameManual] = useState(false);
   const [secRoom, setSecRoom] = useState('');
+  const [secAcademicYear, setSecAcademicYear] = useState(() => getDefaultClassYear());
   const [secTeacherId, setSecTeacherId] = useState('');
   const [secSubjects, setSecSubjects] = useState<string[]>([...DEFAULT_SECTION_SUBJECTS]);
   const [secSubjectInput, setSecSubjectInput] = useState('');
@@ -147,6 +149,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setSecDisplayName('');
       setSecNameManual(false);
       setSecRoom('');
+      setSecAcademicYear(getDefaultClassYear());
       setSecTeacherId('');
       setSecSubjects([...DEFAULT_SECTION_SUBJECTS]);
       setSecSubjectInput('');
@@ -300,6 +303,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           section: sec,
           name: displayName,
           room: secRoom.trim(),
+          academicYear: secAcademicYear.trim() || getDefaultClassYear(),
           classTeacherId: secTeacherId,
           subjects: finalSubjects,
         },
@@ -633,6 +637,18 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                     value={secRoom}
                     onChange={(e) => setSecRoom(e.target.value)}
                     placeholder="Room 204"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">
+                    Year
+                  </label>
+                  <input
+                    type="text"
+                    value={secAcademicYear}
+                    onChange={(e) => setSecAcademicYear(e.target.value)}
+                    placeholder="e.g. 2026–2027"
                     className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
