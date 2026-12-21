@@ -72,7 +72,13 @@ import {
   resolveSavedClassTests,
   type ResolvedClassTest,
 } from '../utils/classTests';
-import { getMarksInputDataKey, getNextMarksCell } from '../utils/marksNavigation';
+import {
+  getMarksInputDataKey,
+  getNextMarksCell,
+  isAdvanceMarksKey,
+  isShiftKeyEvent,
+  sanitizeMarksInputValue,
+} from '../utils/marksNavigation';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface GradesAndHomeworkModuleProps {
@@ -223,11 +229,102 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [gBulkApplyScore, setGBulkApplyScore] = useState('');
   const testMarksInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const bulkMarksInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const lastActiveTestCellRef = useRef<{ studentIndex: number; subjectIndex: number }>({
+    studentIndex: 0,
+    subjectIndex: 0,
+  });
+  const lastActiveBulkStudentIdxRef = useRef<number>(0);
   const shiftPendingRef = useRef(false);
   const shiftChordUsedRef = useRef(false);
 
-  const handleMarksKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Shift') {
+  const focusMarksInputEl = (el: HTMLInputElement | null | undefined) => {
+    if (!el || el.disabled) return;
+    el.focus();
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    try {
+      el.select();
+    } catch {
+      // Ignore selection errors on browsers that restrict select()
+    }
+  };
+
+  const advanceTestMarksCell = (studentIndex: number, subjectIndex: number) => {
+    const next = getNextMarksCell({
+      studentIndex,
+      subjectIndex,
+      studentCount: filteredModalStudents.length,
+      subjectCount: testSelectedSubjects.length,
+      wrap: true,
+    });
+    if (!next) return;
+    const nextStudent = filteredModalStudents[next.studentIndex];
+    const nextSubject = testSelectedSubjects[next.subjectIndex];
+    if (!nextStudent || !nextSubject) return;
+    lastActiveTestCellRef.current = next;
+    const nextKey = getMarksInputDataKey(nextStudent.id, nextSubject.subject);
+    focusMarksInputEl(testMarksInputRefs.current[nextKey]);
+  };
+
+  const advanceBulkMarksCell = (studentIndex: number) => {
+    const enabledIndices = gBulkSectionStudents
+      .map((stu, idx) => (gBulkSelectedIds[stu.id] ? idx : -1))
+      .filter((idx) => idx >= 0);
+    if (enabledIndices.length === 0) return;
+
+    const pos = enabledIndices.indexOf(studentIndex);
+    const nextCoords = getNextMarksCell({
+      studentIndex: pos >= 0 ? pos : 0,
+      subjectIndex: 0,
+      studentCount: enabledIndices.length,
+      subjectCount: 1,
+      wrap: true,
+    });
+    if (!nextCoords) return;
+    const nextStuIdx = enabledIndices[nextCoords.studentIndex];
+    const targetStu = gBulkSectionStudents[nextStuIdx];
+    if (!targetStu) return;
+    lastActiveBulkStudentIdxRef.current = nextStuIdx;
+    focusMarksInputEl(bulkMarksInputRefs.current[targetStu.id]);
+  };
+
+  const handleTestMarksKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    studentIndex: number,
+    subjectIndex: number
+  ) => {
+    if (isAdvanceMarksKey(e.key, e.code, e.keyCode)) {
+      e.preventDefault();
+      e.stopPropagation();
+      shiftPendingRef.current = false;
+      shiftChordUsedRef.current = false;
+      advanceTestMarksCell(studentIndex, subjectIndex);
+      return;
+    }
+    if (isShiftKeyEvent(e.key, e.code)) {
+      if (!e.repeat) {
+        shiftPendingRef.current = true;
+        shiftChordUsedRef.current = false;
+      }
+      return;
+    }
+    if (shiftPendingRef.current || e.shiftKey) {
+      shiftChordUsedRef.current = true;
+    }
+  };
+
+  const handleBulkMarksKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    studentIndex: number
+  ) => {
+    if (isAdvanceMarksKey(e.key, e.code, e.keyCode)) {
+      e.preventDefault();
+      e.stopPropagation();
+      shiftPendingRef.current = false;
+      shiftChordUsedRef.current = false;
+      advanceBulkMarksCell(studentIndex);
+      return;
+    }
+    if (isShiftKeyEvent(e.key, e.code)) {
       if (!e.repeat) {
         shiftPendingRef.current = true;
         shiftChordUsedRef.current = false;
@@ -244,74 +341,26 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     studentIndex: number,
     subjectIndex: number
   ) => {
-    if (e.key !== 'Shift') return;
+    if (!isShiftKeyEvent(e.key, e.code)) return;
     const shouldAdvance = shiftPendingRef.current && !shiftChordUsedRef.current;
     shiftPendingRef.current = false;
     shiftChordUsedRef.current = false;
     if (!shouldAdvance) return;
-
-    const next = getNextMarksCell({
-      studentIndex,
-      subjectIndex,
-      studentCount: filteredModalStudents.length,
-      subjectCount: testSelectedSubjects.length,
-      wrap: true,
-    });
-    if (!next) return;
-    const nextStudent = filteredModalStudents[next.studentIndex];
-    const nextSubject = testSelectedSubjects[next.subjectIndex];
-    if (!nextStudent || !nextSubject) return;
-    const nextKey = getMarksInputDataKey(nextStudent.id, nextSubject.subject);
-    const nextInput = testMarksInputRefs.current[nextKey];
-    if (nextInput) {
-      e.preventDefault();
-      nextInput.focus();
-      nextInput.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      try {
-        nextInput.select();
-      } catch {
-        // Ignore selection errors on numeric inputs in browsers that restrict select()
-      }
-    }
+    e.preventDefault();
+    advanceTestMarksCell(studentIndex, subjectIndex);
   };
 
   const handleBulkMarksKeyUp = (
     e: React.KeyboardEvent<HTMLInputElement>,
     studentIndex: number
   ) => {
-    if (e.key !== 'Shift') return;
+    if (!isShiftKeyEvent(e.key, e.code)) return;
     const shouldAdvance = shiftPendingRef.current && !shiftChordUsedRef.current;
     shiftPendingRef.current = false;
     shiftChordUsedRef.current = false;
     if (!shouldAdvance) return;
-
-    const enabledIndices = gBulkSectionStudents
-      .map((stu, idx) => (gBulkSelectedIds[stu.id] ? idx : -1))
-      .filter((idx) => idx >= 0);
-    if (enabledIndices.length === 0) return;
-
-    const pos = enabledIndices.indexOf(studentIndex);
-    const nextCoords = getNextMarksCell({
-      studentIndex: pos >= 0 ? pos : 0,
-      subjectIndex: 0,
-      studentCount: enabledIndices.length,
-      subjectCount: 1,
-      wrap: true,
-    });
-    if (!nextCoords) return;
-    const targetStu = gBulkSectionStudents[enabledIndices[nextCoords.studentIndex]];
-    if (!targetStu) return;
-    const nextInput = bulkMarksInputRefs.current[targetStu.id];
-    if (nextInput && !nextInput.disabled) {
-      e.preventDefault();
-      nextInput.focus();
-      nextInput.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      try {
-        nextInput.select();
-      } catch {
-        // Ignore selection errors on numeric inputs in browsers that restrict select()
-      }
-    }
+    e.preventDefault();
+    advanceBulkMarksCell(studentIndex);
   };
 
   // Class Test Batch Builder & Conduct state
@@ -1836,8 +1885,18 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       </button>
                     </div>
                   </div>
-                  <div className="bg-[#FAF8F4]/60 px-3 py-1.5 border-b border-[#E5DFD3] text-[11px] text-[#526071]">
-                    Tip: Press <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Shift</kbd> to jump to the next selected student score.
+                  <div className="bg-[#FAF8F4]/60 px-3 py-1.5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526071]">
+                    <span>
+                      Press <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Next</kbd> / <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Enter</kbd> on mobile or <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Shift</kbd> on desktop for next student.
+                    </span>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => advanceBulkMarksCell(lastActiveBulkStudentIdxRef.current)}
+                      className="rounded-md border border-[#1B4332]/30 bg-white hover:bg-[#1B4332] hover:text-[#FAF8F4] px-2.5 py-1 text-[11px] font-semibold text-[#1B4332] whitespace-nowrap transition-colors"
+                    >
+                      Next Student →
+                    </button>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-[#E5DFD3]">
                     {gBulkSectionStudents.length === 0 ? (
@@ -1884,21 +1943,26 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                               ref={(el) => {
                                 bulkMarksInputRefs.current[stu.id] = el;
                               }}
-                              type="number"
-                              min={0}
-                              max={maxNum}
+                              type="text"
+                              inputMode="decimal"
+                              enterKeyHint="next"
+                              autoComplete="off"
+                              autoCorrect="off"
                               disabled={!checked}
                               value={rawScore}
+                              onFocus={() => {
+                                lastActiveBulkStudentIdxRef.current = stuIdx;
+                              }}
                               onChange={(e) =>
                                 setGBulkScores((prev) => ({
                                   ...prev,
-                                  [stu.id]: e.target.value,
+                                  [stu.id]: sanitizeMarksInputValue(e.target.value),
                                 }))
                               }
-                              onKeyDown={handleMarksKeyDown}
+                              onKeyDown={(e) => handleBulkMarksKeyDown(e, stuIdx)}
                               onKeyUp={(e) => handleBulkMarksKeyUp(e, stuIdx)}
                               placeholder={`/ ${maxNum}`}
-                              className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono disabled:opacity-40"
+                              className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono disabled:opacity-40 focus:outline-none focus:border-[#1B4332] focus:ring-2 focus:ring-[#1B4332]/20"
                             />
                             <input
                               type="text"
@@ -2867,11 +2931,21 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-1.5 text-[11px] text-[#526071]">
                     <span>
-                      Press <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Shift</kbd> on any marks field to jump to the next student in the same subject, then move to the next subject.
+                      Press <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Next</kbd> / <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Enter</kbd> on mobile or <kbd className="px-1.5 py-0.5 rounded border border-[#E5DFD3] bg-white font-mono text-[10px] text-[#1E293B]">Shift</kbd> on desktop to move down each subject, then to the next subject.
                     </span>
-                    <span className="font-mono text-[10px] text-[#1B4332] whitespace-nowrap">
-                      Column-first entry
-                    </span>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() =>
+                        advanceTestMarksCell(
+                          lastActiveTestCellRef.current.studentIndex,
+                          lastActiveTestCellRef.current.subjectIndex
+                        )
+                      }
+                      className="rounded-md border border-[#1B4332]/30 bg-white hover:bg-[#1B4332] hover:text-[#FAF8F4] px-2.5 py-1 text-[11px] font-semibold text-[#1B4332] whitespace-nowrap transition-colors"
+                    >
+                      Next Student →
+                    </button>
                   </div>
 
                   <div className="overflow-x-auto border border-[#E5DFD3] rounded-xl">
@@ -2942,17 +3016,27 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                                       ref={(el) => {
                                         testMarksInputRefs.current[refKey] = el;
                                       }}
-                                      type="number"
-                                      min={0}
-                                      max={cfg.maxScore}
-                                      step={0.5}
+                                      type="text"
+                                      inputMode="decimal"
+                                      enterKeyHint="next"
+                                      autoComplete="off"
+                                      autoCorrect="off"
                                       data-marks-student-idx={stuIdx}
                                       data-marks-subject-idx={subIdx}
                                       value={testScores[key] ?? ''}
+                                      onFocus={() => {
+                                        lastActiveTestCellRef.current = {
+                                          studentIndex: stuIdx,
+                                          subjectIndex: subIdx,
+                                        };
+                                      }}
                                       onChange={(e) =>
-                                        setTestScores((prev) => ({ ...prev, [key]: e.target.value }))
+                                        setTestScores((prev) => ({
+                                          ...prev,
+                                          [key]: sanitizeMarksInputValue(e.target.value),
+                                        }))
                                       }
-                                      onKeyDown={handleMarksKeyDown}
+                                      onKeyDown={(e) => handleTestMarksKeyDown(e, stuIdx, subIdx)}
                                       onKeyUp={(e) => handleTestMarksKeyUp(e, stuIdx, subIdx)}
                                       placeholder="—"
                                       className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1.5 text-sm font-mono text-center focus:outline-none focus:border-[#1B4332] focus:ring-2 focus:ring-[#1B4332]/20"

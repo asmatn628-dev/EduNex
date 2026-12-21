@@ -37,3 +37,20 @@ export function getNextMarksCell(params: {
 export function getMarksInputDataKey(studentId: string, subject: string): string {
   return `${studentId}::${subject.trim().toLowerCase()}`;
 }
+
+export function isShiftKeyEvent(key?: string, code?: string): boolean {
+  return key === 'Shift' || code === 'ShiftLeft' || code === 'ShiftRight';
+}
+
+export function isAdvanceMarksKey(key?: string, code?: string, keyCode?: number): boolean {
+  if (keyCode === 13) return true;
+  if (code === 'Enter' || code === 'NumpadEnter') return true;
+  return key === 'Enter' || key === 'Next' || key === 'Go' || key === 'Done';
+}
+
+export function sanitizeMarksInputValue(raw: string): string {
+  const cleaned = String(raw ?? '').replace(/[^0-9.]/g, '');
+  const dotIdx = cleaned.indexOf('.');
+  if (dotIdx === -1) return cleaned;
+  return cleaned.slice(0, dotIdx + 1) + cleaned.slice(dotIdx + 1).replace(/\./g, '');
+}

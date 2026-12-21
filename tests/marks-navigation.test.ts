@@ -1,6 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { getMarksInputDataKey, getNextMarksCell } from '../src/utils/marksNavigation.ts';
+import {
+  getMarksInputDataKey,
+  getNextMarksCell,
+  isAdvanceMarksKey,
+  isShiftKeyEvent,
+  sanitizeMarksInputValue,
+} from '../src/utils/marksNavigation.ts';
 
 describe('getNextMarksCell', () => {
   it('advances to the next student in the same subject first', () => {
@@ -71,5 +77,26 @@ describe('getNextMarksCell', () => {
       getMarksInputDataKey('stu-1', ' Mathematics '),
       'stu-1::mathematics'
     );
+  });
+
+  it('recognizes desktop Shift keys and mobile keyboard advance keys', () => {
+    assert.equal(isShiftKeyEvent('Shift', ''), true);
+    assert.equal(isShiftKeyEvent('Unidentified', 'ShiftLeft'), true);
+    assert.equal(isShiftKeyEvent('Unidentified', 'ShiftRight'), true);
+    assert.equal(isShiftKeyEvent('a', 'KeyA'), false);
+
+    assert.equal(isAdvanceMarksKey('Enter', 'Enter', 13), true);
+    assert.equal(isAdvanceMarksKey('Unidentified', 'NumpadEnter', 0), true);
+    assert.equal(isAdvanceMarksKey('Next', '', 0), true);
+    assert.equal(isAdvanceMarksKey('Go', '', 0), true);
+    assert.equal(isAdvanceMarksKey('Unidentified', '', 13), true);
+    assert.equal(isAdvanceMarksKey('5', 'Digit5', 53), false);
+  });
+
+  it('sanitizes decimal marks input cleanly without extra dots or letters', () => {
+    assert.equal(sanitizeMarksInputValue('85.5'), '85.5');
+    assert.equal(sanitizeMarksInputValue('92.5.3'), '92.53');
+    assert.equal(sanitizeMarksInputValue('abc74e+1'), '741');
+    assert.equal(sanitizeMarksInputValue(''), '');
   });
 });
