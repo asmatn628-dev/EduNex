@@ -501,7 +501,7 @@ fun CampusApp() {
         }
     }
 
-    // Validate restored session + flush offline queue in background + auto-sync every 5 minutes
+    // Validate restored session + flush offline queue in background + auto-sync every 3 minutes
     LaunchedEffect(auth?.token) {
         val restored = auth ?: return@LaunchedEffect
         runCatching {
@@ -523,7 +523,7 @@ fun CampusApp() {
             }
         }
         while (true) {
-            delay(5 * 60 * 1000L)
+            delay(3 * 60 * 1000L)
             val activeAuth = auth ?: break
             runCatching {
                 val (synced, remaining) = repo.flushPending(
@@ -4623,7 +4623,7 @@ fun CampusApp() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Changes are saved locally and auto-synced every 5 minutes.",
+                        "Changes are saved locally and auto-synced every 3 minutes.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateMuted
                     )

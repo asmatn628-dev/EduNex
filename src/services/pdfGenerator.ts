@@ -23,6 +23,14 @@ import { getGuardianRelationLabel } from '../utils/studentIdentity';
 import { sortStudentsByRollNo } from '../utils/rollNo';
 import type { ResolvedClassTest } from '../utils/classTests';
 import { computeStudentPositions, isFailingResult } from '../utils/pdfRanking';
+import {
+  buildSectionBreakdownLines,
+  getShortSectionLabel,
+  isSubjectOfferedInSection,
+  type MarksheetClassLayout,
+  type MarksheetMaxMarksMode,
+  type ResolvedMarksheetScope,
+} from '../utils/emptyMarksheet';
 
 const WHITE_RGB: RgbTuple = [255, 255, 255];
 const INK_RGB: RgbTuple = [30, 41, 59];
@@ -1958,5 +1966,506 @@ export function exportClassTestMarksheetPdf(params: {
   const slug = test.title.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
   doc.save(`${institute.code.toLowerCase()}_${slug || 'Class_Test'}_Results.pdf`);
 }
+
+export interface EmptyMarkSheetPdfOptions {
+  title: string;
+  term: string;
+  assessmentType: string;
+  testDate: string;
+  maxMarksMode: MarksheetMaxMarksMode;
+  customMaxMarksBySubject: Record<string, number>;
+  classLayout: MarksheetClassLayout;
+  includeAdmissionNo: boolean;
+  includeTotalColumn: boolean;
+  includeRemarksColumn: boolean;
+  extraBlankRows: number;
+  designMode: 'standard' | 'pro';
+}
+
+function drawSheetCornerMarks(doc: jsPDF): void {
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const inset = 12;
+  const arm = 10;
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.6);
+  // Top-left
+  doc.line(inset, inset, inset + arm, inset);
+  doc.line(inset, inset, inset, inset + arm);
+  // Top-right
+  doc.line(pageW - inset - arm, inset, pageW - inset, inset);
+  doc.line(pageW - inset, inset, pageW - inset, inset + arm);
+  // Bottom-left
+  doc.line(inset, pageH - inset, inset + arm, pageH - inset);
+  doc.line(inset, pageH - inset - arm, inset, pageH - inset);
+  // Bottom-right
+  doc.line(pageW - inset - arm, pageH - inset, pageW - inset, pageH - inset);
+  doc.line(pageW - inset, pageH - inset - arm, pageW - inset, pageH - inset);
+}
+
+function drawEmptySheetSimpleHeader(params: {
+  doc: jsPDF;
+  title: string;
+  instituteName: string;
+  subtitle: string;
+  metaLine: string;
+  marginX: number;
+  font: PdfThemePalette['font'];
+}): number {
+  const { doc, title, instituteName, subtitle, metaLine, marginX, font } = params;
+  const pageW = doc.internal.pageSize.getWidth();
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(1.2);
+  doc.line(marginX, 26, pageW - marginX, 26);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont(font, 'bold');
+  doc.setFontSize(15);
+  doc.text(instituteName, marginX, 44, { maxWidth: pageW - marginX * 2 - 140 });
+
+  doc.setFont(font, 'bold');
+  doc.setFontSize(10.5);
+  doc.text(title || 'MARK SHEET', pageW - marginX, 44, { align: 'right' });
+
+  doc.setFont(font, 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  doc.text(subtitle, marginX, 58, { maxWidth: pageW - marginX * 2 });
+
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(metaLine, marginX, 71, { maxWidth: pageW - marginX * 2 });
+
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.6);
+  doc.line(marginX, 78, pageW - marginX, 78);
+  return 88;
+}
+
+function drawSectionBreakdownPanel(params: {
+  doc: jsPDF;
+  theme: PdfThemePalette;
+  isSimple: boolean;
+  y: number;
+  marginX: number;
+  lines: Array<{
+    sectionLabel: string;
+    className: string;
+    subjects: string[];
+    studentCount: number;
+  }>;
+}): number {
+  const { doc, theme, isSimple, y, marginX, lines } = params;
+  if (lines.length === 0) return y;
+  const pageW = doc.internal.pageSize.getWidth();
+  const availW = pageW - marginX * 2;
+  const lineH = 13;
+  const boxH = 22 + lines.length * lineH;
+
+  if (isSimple) {
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.6);
+    doc.rect(marginX, y, availW, boxH, 'FD');
+    doc.setTextColor(15, 23, 42);
+  } else {
+    doc.setFillColor(...theme.tint);
+    doc.setDrawColor(...theme.border);
+    doc.setLineWidth(0.6);
+    doc.roundedRect(marginX, y, availW, boxH, 4, 4, 'FD');
+    doc.setFillColor(...theme.secondary);
+    doc.rect(marginX, y, 4, boxH, 'F');
+    doc.setTextColor(...theme.primary);
+  }
+
+  doc.setFont(theme.font, 'bold');
+  doc.setFontSize(7.8);
+  doc.text('SUBJECT BREAKDOWN BY SECTION (Shaded N/A cells mean subject is not taken by that section)', marginX + 10, y + 13);
+
+  doc.setFont(theme.font, 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(...INK_RGB);
+  lines.forEach((line, idx) => {
+    const rowY = y + 25 + idx * lineH;
+    const prefix = `Sec ${line.sectionLabel} (${line.studentCount} students): `;
+    doc.setFont(theme.font, 'bold');
+    doc.text(prefix, marginX + 10, rowY);
+    const prefixW = doc.getTextWidth(prefix);
+    doc.setFont(theme.font, 'normal');
+    const subText = line.subjects.length > 0 ? line.subjects.join(', ') : 'No subjects selected';
+    doc.text(subText, marginX + 10 + prefixW, rowY, { maxWidth: availW - prefixW - 18 });
+  });
+
+  return y + boxH + 10;
+}
+
+export function exportEmptyMarkSheetPdf(params: {
+  institute: Institute;
+  scope: ResolvedMarksheetScope;
+  selectedSubjects: string[];
+  customSubjectKeys?: string[];
+  options: EmptyMarkSheetPdfOptions;
+  designOverride?: Partial<PdfDesignSettings> | null;
+}): void {
+  const {
+    institute,
+    scope,
+    selectedSubjects,
+    customSubjectKeys = [],
+    options,
+    designOverride,
+  } = params;
+
+  const isSimple = options.designMode === 'standard';
+  const effectiveOverride: Partial<PdfDesignSettings> = isSimple
+    ? { ...(designOverride || {}), mode: 'standard', borderStyle: 'grid', stripedRows: false }
+    : { ...(designOverride || {}), mode: 'pro', borderStyle: 'grid' };
+  const theme = getTheme(effectiveOverride);
+
+  const customKeySet = new Set(customSubjectKeys.map((k) => k.trim().toLowerCase()));
+  const subjectInfoByKey = new Map(scope.allSubjects.map((s) => [s.key, s]));
+  const sectionLabelById = new Map(
+    scope.sections.map((s) => [s.id, getShortSectionLabel(s)])
+  );
+
+  const renderSectionGroup = (params2: {
+    doc: jsPDF;
+    pageTitle: string;
+    pageSubtitle: string;
+    metaLine: string;
+    groupSubjects: string[];
+    groupStudents: StudentRecord[];
+    showSectionColumn: boolean;
+    showBreakdown: boolean;
+    isFirstPage: boolean;
+  }) => {
+    const {
+      doc,
+      pageTitle,
+      pageSubtitle,
+      metaLine,
+      groupSubjects,
+      groupStudents,
+      showSectionColumn,
+      showBreakdown,
+      isFirstPage,
+    } = params2;
+    const marginX = 30;
+    if (!isFirstPage) {
+      doc.addPage();
+    }
+    drawSheetCornerMarks(doc);
+
+    let y = isSimple
+      ? drawEmptySheetSimpleHeader({
+          doc,
+          instituteName: institute.name,
+          title: pageTitle,
+          subtitle: pageSubtitle,
+          metaLine,
+          marginX,
+          font: theme.font,
+        })
+      : drawHeader({
+          doc,
+          theme,
+          title: `${institute.name} — ${pageTitle}`,
+          subtitle: pageSubtitle,
+          metaLine,
+          marginX,
+        });
+
+    const isBlankMax = options.maxMarksMode === 'blank';
+    const sumCustomMax = groupSubjects.reduce((acc, sub) => {
+      const val = Number(options.customMaxMarksBySubject[sub.trim().toLowerCase()]);
+      return acc + (Number.isFinite(val) && val > 0 ? Math.round(val) : 100);
+    }, 0);
+
+    if (!isSimple) {
+      y = drawSummaryCards(doc, theme, y, marginX, [
+        { label: 'Class / Section', value: showSectionColumn ? scope.label : pageSubtitle.split('  ·  ')[0], tone: 'primary' },
+        { label: 'Subjects', value: String(groupSubjects.length), tone: 'secondary' },
+        { label: 'Students', value: String(groupStudents.length), tone: 'accent' },
+        {
+          label: 'Total Full Marks',
+          value: isBlankMax ? '______' : String(sumCustomMax),
+          tone: 'primary',
+        },
+      ]);
+    }
+
+    if (showBreakdown && scope.sectionBreakdowns.length > 1) {
+      const breakdownLines = buildSectionBreakdownLines(scope.sectionBreakdowns, groupSubjects);
+      y = drawSectionBreakdownPanel({
+        doc,
+        theme,
+        isSimple,
+        y,
+        marginX,
+        lines: breakdownLines,
+      });
+    }
+
+    // Build headers: Row 1 = Labels, Row 2 = Upline for Full / Max Marks
+    const fixedCols: string[] = ['Roll'];
+    if (showSectionColumn) fixedCols.push('Sec');
+    if (options.includeAdmissionNo) fixedCols.push('Adm No');
+    fixedCols.push('Student Name');
+
+    const trailingCols: string[] = [];
+    if (options.includeTotalColumn) trailingCols.push('Total');
+    if (options.includeRemarksColumn) trailingCols.push('Remarks');
+
+    const headRow1 = [...fixedCols, ...groupSubjects, ...trailingCols];
+    const headRow2: string[] = [
+      ...fixedCols.map((_, idx) => (idx === fixedCols.length - 1 ? 'Full / Max Marks →' : '')),
+      ...groupSubjects.map((sub) => {
+        if (isBlankMax) return '_____';
+        const val = Number(options.customMaxMarksBySubject[sub.trim().toLowerCase()]);
+        return Number.isFinite(val) && val > 0 ? `/ ${Math.round(val)}` : '/ ___';
+      }),
+      ...(options.includeTotalColumn ? [isBlankMax ? '_____' : `/ ${sumCustomMax}`] : []),
+      ...(options.includeRemarksColumn ? [''] : []),
+    ];
+
+    const bodyRows: string[][] = groupStudents.map((stu) => {
+      const fixedValues: string[] = [stu.rollNo || '—'];
+      if (showSectionColumn) fixedValues.push(sectionLabelById.get(stu.classId) || stu.section || '—');
+      if (options.includeAdmissionNo) fixedValues.push(stu.admissionNo || '—');
+      fixedValues.push(stu.fullName);
+
+      const subjectCells = groupSubjects.map((sub) => {
+        if (!showSectionColumn) return '';
+        const offered = isSubjectOfferedInSection({
+          subject: sub,
+          classId: stu.classId,
+          subjectInfoByKey,
+          isCustomSubject: customKeySet.has(sub.trim().toLowerCase()),
+        });
+        return offered ? '' : 'N/A';
+      });
+
+      return [...fixedValues, ...subjectCells, ...trailingCols.map(() => '')];
+    });
+
+    const extraCount = Math.max(0, Math.min(15, Math.round(options.extraBlankRows || 0)));
+    for (let i = 0; i < extraCount; i++) {
+      bodyRows.push([...fixedCols.map(() => ''), ...groupSubjects.map(() => ''), ...trailingCols.map(() => '')]);
+    }
+
+    const totalCols = headRow1.length;
+    const subColStart = fixedCols.length;
+    const subColEnd = subColStart + groupSubjects.length;
+    const pageW = doc.internal.pageSize.getWidth();
+    const availW = pageW - marginX * 2;
+    const rollW = 34;
+    const secW = showSectionColumn ? 32 : 0;
+    const admW = options.includeAdmissionNo ? 64 : 0;
+    const nameW = Math.min(170, Math.max(115, availW * 0.24));
+    const totalW = options.includeTotalColumn ? 48 : 0;
+    const remarksW = options.includeRemarksColumn ? 76 : 0;
+    const remainingForSubs = Math.max(60, availW - rollW - secW - admW - nameW - totalW - remarksW);
+    const eachSubW = groupSubjects.length > 0 ? remainingForSubs / groupSubjects.length : remainingForSubs;
+
+    const columnStyles: UserOptions['columnStyles'] = {
+      0: { cellWidth: rollW, halign: 'center', fontStyle: 'bold' },
+    };
+    let cIdx = 1;
+    if (showSectionColumn) {
+      columnStyles[cIdx] = { cellWidth: secW, halign: 'center', fontStyle: 'bold' };
+      cIdx++;
+    }
+    if (options.includeAdmissionNo) {
+      columnStyles[cIdx] = { cellWidth: admW, halign: 'center' };
+      cIdx++;
+    }
+    columnStyles[cIdx] = { cellWidth: nameW, halign: 'left' };
+    cIdx++;
+    for (let s = 0; s < groupSubjects.length; s++) {
+      columnStyles[cIdx] = { cellWidth: eachSubW, halign: 'center' };
+      cIdx++;
+    }
+    if (options.includeTotalColumn) {
+      columnStyles[cIdx] = { cellWidth: totalW, halign: 'center' };
+      cIdx++;
+    }
+    if (options.includeRemarksColumn) {
+      columnStyles[cIdx] = { cellWidth: remarksW, halign: 'left' };
+    }
+
+    autoTable(doc, {
+      startY: y,
+      head: [headRow1, headRow2],
+      body: bodyRows,
+      theme: 'grid',
+      columnStyles,
+      styles: {
+        font: theme.font,
+        fontSize: totalCols >= 9 ? 7.8 : 8.5,
+        cellPadding: { top: 5.5, bottom: 5.5, left: 4, right: 4 },
+        minCellHeight: 24,
+        valign: 'middle',
+        textColor: INK_RGB,
+        lineColor: isSimple ? [71, 85, 105] : theme.border,
+        lineWidth: isSimple ? 0.65 : 0.7,
+      },
+      headStyles: isSimple
+        ? {
+            font: theme.font,
+            fillColor: [241, 245, 249],
+            textColor: [15, 23, 42],
+            fontStyle: 'bold',
+            lineColor: [51, 65, 85],
+            lineWidth: 0.75,
+            halign: 'center',
+            minCellHeight: 20,
+          }
+        : {
+            font: theme.font,
+            fillColor: theme.primary,
+            textColor: theme.headerText,
+            fontStyle: 'bold',
+            lineColor: theme.accent,
+            lineWidth: 0.6,
+            halign: 'center',
+            minCellHeight: 22,
+          },
+      alternateRowStyles: isSimple
+        ? { fillColor: WHITE_RGB }
+        : { fillColor: mixRgb(theme.tint, WHITE_RGB, 0.72) },
+      didParseCell: (data) => {
+        if (data.section === 'head' && data.row.index === 1) {
+          // Dedicated Full/Max Marks upline row
+          data.cell.styles.fillColor = isSimple ? [255, 255, 255] : theme.tint;
+          data.cell.styles.textColor = isSimple ? [30, 41, 59] : theme.primary;
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fontSize = 8;
+          data.cell.styles.minCellHeight = 20;
+          if (data.column.index === fixedCols.length - 1) {
+            data.cell.styles.halign = 'right';
+          } else {
+            data.cell.styles.halign = 'center';
+          }
+        }
+        if (data.section === 'head' && data.row.index === 0 && data.column.index === fixedCols.length - 1) {
+          data.cell.styles.halign = 'left';
+        }
+        if (
+          data.section === 'body' &&
+          data.column.index >= subColStart &&
+          data.column.index < subColEnd &&
+          data.cell.raw === 'N/A'
+        ) {
+          data.cell.styles.fillColor = [226, 232, 240];
+          data.cell.styles.textColor = [100, 116, 139];
+          data.cell.styles.fontStyle = 'italic';
+          data.cell.styles.fontSize = 7.2;
+        }
+      },
+      didDrawPage: () => {
+        drawSheetCornerMarks(doc);
+      },
+      margin: { left: marginX, right: marginX, bottom: 58 },
+    });
+
+    const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 420;
+    const noteY = Math.min(doc.internal.pageSize.getHeight() - 80, finalY + 14);
+    doc.setFont(theme.font, 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...MUTED_RGB);
+    doc.text(
+      'Tip: Write obtained marks clearly in each box (or "A" for Absent). Keep all four corner marks visible when photographing to auto-fill marks.',
+      marginX,
+      noteY
+    );
+    drawSignatures(doc, theme, finalY + 52, marginX, 'Subject / Invigilating Teacher', 'Principal / Exam Controller');
+  };
+
+  const useSeparatePages =
+    scope.kind === 'class' &&
+    scope.sections.length > 1 &&
+    options.classLayout === 'separate_pages';
+
+  const maxSubjectCountForOrientation = useSeparatePages
+    ? Math.max(
+        ...scope.sections.map(
+          (sec) =>
+            selectedSubjects.filter((sub) =>
+              isSubjectOfferedInSection({
+                subject: sub,
+                classId: sec.id,
+                subjectInfoByKey,
+                isCustomSubject: customKeySet.has(sub.trim().toLowerCase()),
+              })
+            ).length
+        ),
+        1
+      )
+    : selectedSubjects.length;
+
+  const orientation =
+    maxSubjectCountForOrientation + (options.includeAdmissionNo ? 1 : 0) + (options.includeRemarksColumn ? 1 : 0) >= 5
+      ? 'landscape'
+      : 'portrait';
+
+  const doc = new jsPDF({
+    unit: 'pt',
+    format: 'a4',
+    orientation,
+  });
+
+  const cleanTitle = options.title.trim() || 'Empty Mark Sheet';
+  const typeLabel = options.assessmentType ? options.assessmentType.toUpperCase() : 'TEST';
+  const termLabel = options.term || 'Term 3';
+  const dateLabel = options.testDate || new Date().toISOString().slice(0, 10);
+
+  if (useSeparatePages) {
+    scope.sections.forEach((sec, idx) => {
+      const secSubjects = selectedSubjects.filter((sub) =>
+        isSubjectOfferedInSection({
+          subject: sub,
+          classId: sec.id,
+          subjectInfoByKey,
+          isCustomSubject: customKeySet.has(sub.trim().toLowerCase()),
+        })
+      );
+      const secStudents = scope.students.filter((s) => s.classId === sec.id);
+      renderSectionGroup({
+        doc,
+        pageTitle: cleanTitle,
+        pageSubtitle: `${sec.name}  ·  ${termLabel}  ·  ${typeLabel}  ·  Date: ${dateLabel}`,
+        metaLine: `Empty Mark Sheet · ${secSubjects.length} Subject(s) · ${secStudents.length} Student(s) · Full Marks: ${
+          options.maxMarksMode === 'blank' ? 'Write on upline' : 'Printed on upline'
+        }`,
+        groupSubjects: secSubjects.length > 0 ? secSubjects : selectedSubjects,
+        groupStudents: secStudents,
+        showSectionColumn: false,
+        showBreakdown: false,
+        isFirstPage: idx === 0,
+      });
+    });
+  } else {
+    renderSectionGroup({
+      doc,
+      pageTitle: cleanTitle,
+      pageSubtitle: `${scope.label}  ·  ${termLabel}  ·  ${typeLabel}  ·  Date: ${dateLabel}`,
+      metaLine: `Empty Mark Sheet · ${selectedSubjects.length} Subject(s) · ${scope.students.length} Student(s) · ${
+        options.maxMarksMode === 'blank' ? 'Full Marks: Write on upline' : 'Full Marks: Printed on upline'
+      }`,
+      groupSubjects: selectedSubjects,
+      groupStudents: scope.students,
+      showSectionColumn: scope.kind === 'class' && scope.sections.length > 1,
+      showBreakdown: scope.kind === 'class' && scope.sections.length > 1,
+      isFirstPage: true,
+    });
+  }
+
+  applyFootersToAllPages(doc, theme, institute, 30);
+  const safeScope = scope.label.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const safeTitle = cleanTitle.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const styleSuffix = isSimple ? 'Simple' : 'Pro';
+  doc.save(`${institute.code.toLowerCase()}_${safeScope}_${safeTitle}_${styleSuffix}_Marksheet.pdf`);
+}
+
 
 

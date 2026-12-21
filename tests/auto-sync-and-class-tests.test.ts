@@ -38,9 +38,10 @@ describe('autoSync wall-clock scheduling', () => {
     assert.equal(decision.reason, 'reconnect');
   });
 
-  it('triggers once oldest pending item reaches 5 minutes even if recent timer restarted', () => {
+  it('uses a 3-minute interval and triggers once oldest pending item reaches 3 minutes', () => {
+    assert.equal(AUTO_SYNC_INTERVAL_MS, 3 * 60 * 1000);
     const now = 1_000_000;
-    const sixMinutesAgo = now - (AUTO_SYNC_INTERVAL_MS + 60_000);
+    const fourMinutesAgo = now - (AUTO_SYNC_INTERVAL_MS + 60_000);
     const decision = evaluateAutoSyncDue({
       isOnline: true,
       hasSession: true,
@@ -48,7 +49,7 @@ describe('autoSync wall-clock scheduling', () => {
       pendingCount: 1,
       nowMs: now,
       lastSyncAtMs: now - 30_000,
-      oldestPendingQueuedAtMs: sixMinutesAgo,
+      oldestPendingQueuedAtMs: fourMinutesAgo,
       lastFailedAtMs: null,
     });
     assert.equal(decision.shouldSync, true);

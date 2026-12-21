@@ -789,7 +789,7 @@ export default function App() {
     });
   }, [token, user, authMode, activeTab]);
 
-  // Sync automatically every 5 minutes (wall-clock), immediately on reconnect, and on mobile tab resume
+  // Sync automatically every 3 minutes (wall-clock), immediately on reconnect, and on mobile tab resume
   const hasAuthToken = Boolean(token);
   useEffect(() => {
     const currentUser = userRef.current;
@@ -1936,7 +1936,7 @@ export default function App() {
                       ? 'bg-[#1B4332] text-[#FAF8F4] hover:bg-[#143326]'
                       : 'text-[#1E293B] hover:bg-[#FAF8F4]'
                   }`}
-                  title="Sync Now (Auto-syncs every 5 minutes)"
+                  title="Sync Now (Auto-syncs every 3 minutes)"
                   aria-label="Sync Now"
                 >
                   {!isOnline ? (
@@ -1979,7 +1979,7 @@ export default function App() {
                       <div className="text-[11px] text-[#526071] flex items-center gap-1 mt-0.5">
                         <Clock className="w-3 h-3 shrink-0" />
                         <span>
-                          Auto-syncs every 5 minutes
+                          Auto-syncs every 3 minutes
                           {bundle.lastSyncedAt
                             ? ` · Last ${new Date(bundle.lastSyncedAt).toLocaleTimeString([], {
                                 hour: '2-digit',

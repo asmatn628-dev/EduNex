@@ -80,6 +80,7 @@ import {
   sanitizeMarksInputValue,
 } from '../utils/marksNavigation';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
+import { MarkSheetsTab } from './MarkSheetsTab';
 
 interface GradesAndHomeworkModuleProps {
   bundle: InstituteBundle;
@@ -151,7 +152,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     () => bundle.classes.find((c) => c.id === studentOwnClassId) || null,
     [bundle.classes, studentOwnClassId]
   );
-  const [subTab, setSubTab] = useState<'tests' | 'grades' | 'homework'>(
+  const [subTab, setSubTab] = useState<'tests' | 'grades' | 'homework' | 'marksheets'>(
     effectiveRole === 'student' ? 'homework' : 'tests'
   );
   const [testViewSection, setTestViewSection] = useState<'list' | 'cards' | 'standings'>(
@@ -1320,10 +1321,22 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           >
             Homework ({isStudent ? bundle.homework.filter((h) => effectiveClassId === 'all' || h.classId === effectiveClassId).length : bundle.homework.length})
           </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setSubTab('marksheets')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                subTab === 'marksheets' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
+              }`}
+            >
+              Mark Sheets
+            </button>
+          )}
         </div>
       </div>
 
       {/* Filters */}
+      {subTab !== 'marksheets' && (
       <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           {isStudent ? (
@@ -1602,6 +1615,19 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           )}
         </div>
       </div>
+      )}
+
+      {subTab === 'marksheets' && canEdit && (
+        <MarkSheetsTab
+          bundle={bundle}
+          token={token}
+          resolvedTests={resolvedTests}
+          initialClassId={selectedClassId}
+          onSaveBatchGrades={onSaveBatchGrades}
+          onSaveClassTestAndGrades={onSaveClassTestAndGrades}
+          onNotify={(msg) => setTestNotice(msg)}
+        />
+      )}
 
       {testNotice && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3 animate-slide-down">

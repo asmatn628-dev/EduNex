@@ -35,6 +35,10 @@ import {
 } from './server/mutations.ts';
 import type { PersistedStore, StoredUser } from './server/seedData.ts';
 import { hashPassword, verifyPassword } from './server/store.ts';
+import {
+  MarksheetVisionError,
+  detectHandwrittenMarksheet,
+} from './server/marksheetVision.ts';
 import type {
   Institute,
   PendingSyncMutation,
@@ -429,7 +433,14 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
 
 export function createApiApp() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  const defaultJsonParser = express.json({ limit: '2mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/marks/detect-sheet') {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -1621,6 +1632,81 @@ export function createApiApp() {
       });
     }
   });
+
+  app.post(
+    '/api/marks/detect-sheet',
+    requireAuth,
+    express.json({ limit: '12mb' }),
+    async (req: AuthedRequest, res) => {
+      try {
+        const user = req.authUser!;
+        if (user.role !== 'admin' && user.role !== 'teacher') {
+          res.status(403).json({
+            error: 'Only administrators and teachers can scan filled mark sheets.',
+          });
+          return;
+        }
+        const body = (req.body || {}) as {
+          imageBase64?: unknown;
+          mimeType?: unknown;
+          classLabel?: unknown;
+          sheetTitle?: unknown;
+          students?: unknown;
+          subjects?: unknown;
+        };
+
+        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
+        const mimeType = typeof body.mimeType === 'string' ? body.mimeType : '';
+        const classLabel = typeof body.classLabel === 'string' ? body.classLabel.trim().slice(0, 100) : 'Class';
+        const sheetTitle = typeof body.sheetTitle === 'string' ? body.sheetTitle.trim().slice(0, 120) : undefined;
+
+        const studentsRaw = Array.isArray(body.students) ? body.students : [];
+        const students = studentsRaw
+          .slice(0, 250)
+          .map((item) => {
+            const obj = (item || {}) as Record<string, unknown>;
+            return {
+              id: String(obj.id || '').slice(0, 100),
+              rollNo: String(obj.rollNo || '').slice(0, 32),
+              fullName: String(obj.fullName || '').slice(0, 120),
+              section: obj.section ? String(obj.section).slice(0, 40) : undefined,
+            };
+          })
+          .filter((s) => s.fullName.trim().length > 0 || s.rollNo.trim().length > 0);
+
+        const subjectsRaw = Array.isArray(body.subjects) ? body.subjects : [];
+        const subjects = subjectsRaw
+          .slice(0, 40)
+          .map((item) => {
+            const obj = (item || {}) as Record<string, unknown>;
+            const maxVal = Number(obj.maxScore);
+            return {
+              name: String(obj.name || '').trim().slice(0, 80),
+              maxScore: Number.isFinite(maxVal) && maxVal > 0 ? Math.round(maxVal) : null,
+            };
+          })
+          .filter((s) => s.name.length > 0);
+
+        const detected = await detectHandwrittenMarksheet({
+          imageBase64,
+          mimeType,
+          classLabel,
+          sheetTitle,
+          students,
+          subjects,
+        });
+        res.json({ ok: true, detected });
+      } catch (err) {
+        if (err instanceof MarksheetVisionError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to detect marks from sheet.',
+        });
+      }
+    }
+  );
 
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('[api] Unhandled server error:', err);

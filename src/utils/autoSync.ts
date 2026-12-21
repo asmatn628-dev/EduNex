@@ -1,4 +1,4 @@
-export const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+export const AUTO_SYNC_INTERVAL_MS = 3 * 60 * 1000;
 export const AUTO_SYNC_HEARTBEAT_MS = 15 * 1000;
 export const AUTO_SYNC_ERROR_COOLDOWN_MS = 60 * 1000;
 
@@ -53,7 +53,7 @@ export function getOldestPendingTimestampMs(
 /**
  * Evaluates whether automatic background sync should fire right now using wall-clock
  * timestamps so Android/iOS background timer throttling or session refreshes never
- * delay sync beyond the 5-minute interval.
+ * delay sync beyond the 3-minute interval.
  */
 export function evaluateAutoSyncDue(input: AutoSyncEvaluationInput): AutoSyncEvaluationResult {
   const {
@@ -97,7 +97,7 @@ export function evaluateAutoSyncDue(input: AutoSyncEvaluationInput): AutoSyncEva
     return { shouldSync: true, reason: 'pending_age' };
   }
 
-  // Periodic wall-clock 5-minute sync interval (immune to timer suspension / restarts)
+  // Periodic wall-clock 3-minute sync interval (immune to timer suspension / restarts)
   if (lastSyncAtMs === null || nowMs - lastSyncAtMs >= intervalMs) {
     return { shouldSync: true, reason: 'interval' };
   }
