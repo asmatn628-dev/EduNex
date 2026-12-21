@@ -16,17 +16,18 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useSystemBack } from '../hooks/useSystemBack';
 import type { Institute, SessionUser, UserRole } from '../types/school';
 import { PWAInstallButton } from './PWAInstallButton';
 
-interface GoogleVerifiedProfile {
+export interface GoogleVerifiedProfile {
   idToken: string;
   email: string;
   displayName: string;
+  autoAdvancedFromLogin?: boolean;
   existingMatch?: {
     token: string;
     user: SessionUser;
@@ -50,6 +51,8 @@ interface PendingInstituteSelection {
 }
 
 interface AuthGateProps {
+  initialGoogleProfile?: GoogleVerifiedProfile | null;
+  onClearPendingGoogleSetup?: () => void;
   onAuthenticated: (payload: {
     token: string;
     user: SessionUser;
@@ -214,17 +217,26 @@ const GoogleMark: React.FC = () => (
   </svg>
 );
 
-export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
+export const AuthGate: React.FC<AuthGateProps> = ({
+  initialGoogleProfile = null,
+  onClearPendingGoogleSetup,
+  onAuthenticated,
+}) => {
   const isOnline = useOnlineStatus();
-  const [mode, setMode] = useState<'login' | 'create'>('login');
+  const [mode, setMode] = useState<'login' | 'create'>(
+    initialGoogleProfile ? 'create' : 'login'
+  );
   const [loginRole, setLoginRole] = useState<UserRole>('admin');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [googleProfile, setGoogleProfile] = useState<GoogleVerifiedProfile | null>(null);
+  const [googleProfile, setGoogleProfile] = useState<GoogleVerifiedProfile | null>(
+    initialGoogleProfile
+  );
   const [pendingSelection, setPendingSelection] = useState<PendingInstituteSelection | null>(null);
   const [selectingInstituteId, setSelectingInstituteId] = useState<string | null>(null);
   const [showMobileFormula, setShowMobileFormula] = useState(false);
+  const instNameInputRef = useRef<HTMLInputElement | null>(null);
 
   // Login form state
   const [identifier, setIdentifier] = useState('');
@@ -236,16 +248,35 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [customInstType, setCustomInstType] = useState('');
   const [newInstName, setNewInstName] = useState('');
   const [newInstCode, setNewInstCode] = useState('');
-  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminName, setNewAdminName] = useState(initialGoogleProfile?.displayName || '');
   const [newAdminTitle, setNewAdminTitle] = useState('Principal');
   const [newAdminPhone, setNewAdminPhone] = useState('');
-  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState(initialGoogleProfile?.email || '');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
 
   const activeGuide = ROLE_GUIDES[loginRole];
   const ActiveRoleIcon = activeGuide.icon;
+
+  // Hydrate verified Google profile restored from active Firebase session without re-authorizing
+  useEffect(() => {
+    if (!initialGoogleProfile) return;
+    setGoogleProfile((prev) => prev || initialGoogleProfile);
+    setNewAdminEmail((prev) => prev || initialGoogleProfile.email);
+    setNewAdminName((prev) => (prev.trim() ? prev : initialGoogleProfile.displayName || ''));
+    setMode('create');
+    setError(null);
+  }, [initialGoogleProfile]);
+
+  useEffect(() => {
+    if (mode === 'create' && googleProfile?.autoAdvancedFromLogin && !newInstName.trim()) {
+      const timer = window.setTimeout(() => {
+        instNameInputRef.current?.focus();
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+  }, [mode, googleProfile?.autoAdvancedFromLogin, newInstName]);
 
   const switchMode = (nextMode: 'login' | 'create') => {
     setMode(nextMode);
@@ -332,24 +363,74 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     }
   };
 
-  const handleFirebaseGoogleAdmin = async (intent: 'login' | 'create') => {
+  const handleClearGoogleProfile = async () => {
+    setGoogleProfile(null);
+    setNewAdminEmail('');
+    onClearPendingGoogleSetup?.();
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
+  };
+
+  const handleFirebaseGoogleAdmin = async (
+    intent: 'login' | 'create',
+    options?: { forcePopup?: boolean }
+  ) => {
     setError(null);
     setGoogleLoading(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      const idToken = await cred.user.getIdToken();
-      const res = await fetch('/api/auth/firebase-google', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      });
-      const data = await res.json();
+      const verifyWithServer = async (idToken: string) => {
+        const res = await fetch('/api/auth/firebase-google', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+
+      let fbUser = options?.forcePopup ? null : auth.currentUser;
+      let idToken = '';
+      let res: Response | null = null;
+      let data: Record<string, any> = {};
+
+      // Reuse existing verified Google session without forcing a second OAuth popup
+      if (fbUser && fbUser.email) {
+        try {
+          idToken = await fbUser.getIdToken(false);
+          const attempt = await verifyWithServer(idToken);
+          if (attempt.res.ok) {
+            res = attempt.res;
+            data = attempt.data;
+          } else if (attempt.res.status === 401) {
+            idToken = await fbUser.getIdToken(true);
+            const retryAttempt = await verifyWithServer(idToken);
+            if (retryAttempt.res.ok) {
+              res = retryAttempt.res;
+              data = retryAttempt.data;
+            }
+          }
+        } catch {
+          // Fall through to interactive Google sign-in popup if silent reuse fails
+        }
+      }
+
+      if (!res || !fbUser) {
+        const cred = await signInWithPopup(auth, googleProvider);
+        fbUser = cred.user;
+        idToken = await cred.user.getIdToken();
+        const freshAttempt = await verifyWithServer(idToken);
+        res = freshAttempt.res;
+        data = freshAttempt.data;
+      }
+
       if (!res.ok) {
         throw new Error(data.error || 'Unable to verify Google account.');
       }
 
       if (data.matched && intent === 'login') {
+        onClearPendingGoogleSetup?.();
         if (data.requiresInstituteSelection && data.selectionToken && Array.isArray(data.institutes)) {
           setPendingSelection({
             selectionToken: data.selectionToken,
@@ -369,16 +450,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       const verifiedEmail =
         data.matched && !data.requiresInstituteSelection
           ? data.user.email
-          : data.googleProfile?.email || cred.user.email || '';
+          : data.googleProfile?.email || fbUser.email || '';
       const verifiedName =
         data.matched && !data.requiresInstituteSelection
           ? data.user.displayName
-          : data.googleProfile?.displayName || cred.user.displayName || '';
+          : data.googleProfile?.displayName || fbUser.displayName || '';
 
       setGoogleProfile({
         idToken,
         email: verifiedEmail,
         displayName: verifiedName,
+        autoAdvancedFromLogin: intent === 'login' && !data.matched,
         existingMatch:
           data.matched && !data.requiresInstituteSelection
             ? { token: data.token, user: data.user, institute: data.institute }
@@ -388,17 +470,18 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       if (!newAdminName.trim() && verifiedName) {
         setNewAdminName(verifiedName);
       }
+      setError(null);
       setMode('create');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       const rawMessage = err instanceof Error ? err.message : '';
       if (code === 'auth/configuration-not-found' || rawMessage.includes('configuration-not-found')) {
         setError(
-          'Google sign-in is not configured for this domain yet. Sign in or register directly with Phone / Email & Password below.'
+          'Google sign-in is not configured for this domain yet. Sign in or register directly with Phone & Password below.'
         );
       } else if (code === 'auth/operation-not-allowed') {
         setError(
-          'Google sign-in is currently unavailable. Please sign in using Phone / Email & Password below.'
+          'Google sign-in is currently unavailable. Please sign in using Phone & Password below.'
         );
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setError('Google sign-in popup was closed before completing verification.');
@@ -407,7 +490,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       } else if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setError(
-          `Google sign-in is not enabled for "${host}". Use Phone / Email & Password below.`
+          `Google sign-in is not enabled for "${host}". Use Phone & Password below.`
         );
       } else {
         setError(rawMessage || 'Google sign-in failed.');
@@ -429,24 +512,53 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     setLoading(true);
     const resolvedType = instType === 'Other' ? customInstType.trim() || 'Institute' : instType;
     try {
-      const res = await fetch('/api/auth/register-institute', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          instituteName: newInstName.trim(),
-          instituteType: resolvedType,
-          instituteCode: newInstCode.trim(),
-          adminName: newAdminName.trim(),
-          adminTitle: newAdminTitle.trim(),
-          phone: newAdminPhone.trim(),
-          email: googleProfile ? googleProfile.email : newAdminEmail.trim(),
-          password: newAdminPassword,
-          firebaseIdToken: googleProfile?.idToken,
-        }),
-      });
-      const data = await res.json();
+      const submitRegistration = async (firebaseIdToken?: string) => {
+        const res = await fetch('/api/auth/register-institute', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            instituteName: newInstName.trim(),
+            instituteType: resolvedType,
+            instituteCode: newInstCode.trim(),
+            adminName: newAdminName.trim(),
+            adminTitle: newAdminTitle.trim(),
+            phone: newAdminPhone.trim(),
+            email: googleProfile ? googleProfile.email : newAdminEmail.trim(),
+            password: newAdminPassword,
+            firebaseIdToken,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+
+      // Refresh token silently from active Firebase session so users never have to re-authorize
+      let activeIdToken = googleProfile?.idToken;
+      if (googleProfile && auth.currentUser) {
+        try {
+          activeIdToken = await auth.currentUser.getIdToken(false);
+        } catch {
+          // Keep existing verified token if SDK refresh fails
+        }
+      }
+
+      let { res, data } = await submitRegistration(activeIdToken);
+
+      if (res.status === 401 && googleProfile && auth.currentUser) {
+        try {
+          const refreshedToken = await auth.currentUser.getIdToken(true);
+          if (refreshedToken) {
+            setGoogleProfile((prev) => (prev ? { ...prev, idToken: refreshedToken } : prev));
+            ({ res, data } = await submitRegistration(refreshedToken));
+          }
+        } catch {
+          // Fall through to normal error handling
+        }
+      }
+
       if (!res.ok) throw new Error(data.error || 'Could not create institute');
+      onClearPendingGoogleSetup?.();
       onAuthenticated({ ...data, authMode: 'server' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Admin setup failed');
@@ -946,7 +1058,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                 </div>
 
                 {googleProfile && (
-                  <div className="border-b border-emerald-200 bg-emerald-50/70 rounded-xl px-4 py-3 space-y-2 animate-slide-down">
+                  <div className="border border-emerald-200 bg-emerald-50/70 rounded-xl px-4 py-3 space-y-2 animate-popup-in">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
                         <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -954,12 +1066,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setGoogleProfile(null)}
+                        onClick={() => void handleClearGoogleProfile()}
                         className="text-xs font-semibold text-emerald-800 underline"
                       >
-                        Change email
+                        Use a different account
                       </button>
                     </div>
+                    {!googleProfile.existingMatch && googleProfile.autoAdvancedFromLogin && (
+                      <p className="text-xs text-emerald-900 leading-relaxed pt-1 border-t border-emerald-200">
+                        No admin account exists for this Google email yet. You&apos;re already verified — complete the details below to create your workspace without signing in with Google again.
+                      </p>
+                    )}
                     {googleProfile.existingMatch && (
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 pt-1.5 border-t border-emerald-200">
                         <span>
@@ -1019,6 +1136,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                         Institution Name
                       </label>
                       <input
+                        ref={instNameInputRef}
                         id="inst-name"
                         type="text"
                         required

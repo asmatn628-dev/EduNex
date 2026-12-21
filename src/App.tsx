@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { AnalyticsModule } from './components/AnalyticsModule';
 import { AttendanceModule } from './components/AttendanceModule';
-import { AuthGate } from './components/AuthGate';
+import { AuthGate, type GoogleVerifiedProfile } from './components/AuthGate';
 import { AvatarBox } from './components/AvatarBox';
 import { CalendarAndNoticesModule } from './components/CalendarAndNoticesModule';
 import { CampusManagementModule } from './components/CampusManagementModule';
@@ -139,6 +139,7 @@ export default function App() {
   const [overviewTarget, setOverviewTarget] = useState<OverviewTarget | null>(null);
   const [pendingPopoverOpen, setPendingPopoverOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [pendingGoogleSetup, setPendingGoogleSetup] = useState<GoogleVerifiedProfile | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     (ConfirmActionState & {
       type: PendingSyncMutation['type'];
@@ -234,10 +235,15 @@ export default function App() {
       if (!res.ok) return null;
       const data = (await res.json().catch(() => null)) as {
         matched?: boolean;
+        needsInstituteSetup?: boolean;
         requiresInstituteSelection?: boolean;
         token?: string;
         user?: SessionUser;
         institute?: Institute;
+        googleProfile?: {
+          email?: string;
+          displayName?: string;
+        };
       } | null;
       if (
         data?.matched &&
@@ -247,6 +253,14 @@ export default function App() {
         data.institute
       ) {
         return { token: data.token, user: data.user, institute: data.institute };
+      }
+      if (!data?.matched && data?.needsInstituteSetup) {
+        setPendingGoogleSetup({
+          idToken,
+          email: data.googleProfile?.email || fbUser.email || '',
+          displayName: data.googleProfile?.displayName || fbUser.displayName || '',
+          autoAdvancedFromLogin: true,
+        });
       }
       return null;
     } catch {
@@ -666,6 +680,7 @@ export default function App() {
     authMode?: 'firebase' | 'server';
   }) => {
     explicitLogoutRef.current = false;
+    setPendingGoogleSetup(null);
     const nextMode = payload.authMode || 'server';
     setAuthMode(nextMode);
     authModeRef.current = nextMode;
@@ -696,6 +711,7 @@ export default function App() {
 
   const handleLogout = () => {
     explicitLogoutRef.current = true;
+    setPendingGoogleSetup(null);
     void fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     if (authMode === 'firebase' || auth.currentUser) {
       void signOut(auth).catch(() => {});
@@ -1077,7 +1093,11 @@ export default function App() {
   if (!token || !user) {
     return (
       <div key="auth-gate" className="animate-fade-in">
-        <AuthGate onAuthenticated={handleAuthenticated} />
+        <AuthGate
+          initialGoogleProfile={pendingGoogleSetup}
+          onClearPendingGoogleSetup={() => setPendingGoogleSetup(null)}
+          onAuthenticated={handleAuthenticated}
+        />
       </div>
     );
   }
