@@ -53,7 +53,11 @@ import {
   sortStudentsByRollNo,
   validateSectionRollNo,
 } from '../utils/rollNo';
-import { getPreviousStudentFee } from '../utils/studentFee';
+import {
+  DEFAULT_TEACHER_BASE_SALARY,
+  getDefaultStudentFeeForClass,
+  resolveStudentFeePrefill,
+} from '../utils/studentFee';
 import {
   EARLY_YEARS_CLASS_OPTIONS,
   NUMBERED_CLASS_OPTIONS,
@@ -252,6 +256,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuAddress, setStuAddress] = useState('');
   const [stuMonthlyFee, setStuMonthlyFee] = useState('');
   const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
+  const [stuFeeSource, setStuFeeSource] = useState<'previous' | 'default' | null>(null);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
 
@@ -267,7 +272,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [tchSubjects, setTchSubjects] = useState<string[]>([]);
   const [tchSubjectInput, setTchSubjectInput] = useState('');
   const [tchClassTeacherSectionIds, setTchClassTeacherSectionIds] = useState<string[]>([]);
-  const [tchBaseSalary, setTchBaseSalary] = useState('4500');
+  const [tchBaseSalary, setTchBaseSalary] = useState(String(DEFAULT_TEACHER_BASE_SALARY));
   const [tchAllowances, setTchAllowances] = useState('0');
   const [tchDeductions, setTchDeductions] = useState('0');
 
@@ -384,11 +389,6 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       .filter((g) => g.gradeLevel.trim().toLowerCase() !== key)
       .map((g) => g.gradeLevel);
     onUpdateInstitute?.({ classCatalog: remaining });
-    if (selectedClassGroup?.trim().toLowerCase() === key) {
-      setSelectedClassGroup(null);
-      setManagingSectionId(null);
-    }
-    setStatusNotice(`Removed empty class "${gradeLevel}".`);
   };
 
   // --- Section Handlers ---
@@ -666,15 +666,21 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuBloodGroup(DEFAULT_BLOOD_GROUP);
     setStuDob('2010-01-15');
     setStuAddress('');
-    const prefilledFee = targetCls
-      ? getPreviousStudentFee({
-          students: bundle.students,
-          classId: targetCls.id,
-          fees: bundle.fees,
-        })
-      : null;
-    setStuMonthlyFee(prefilledFee !== null ? String(prefilledFee) : '');
-    setStuFeeAutoFilled(prefilledFee !== null);
+    if (targetCls) {
+      const prefilled = resolveStudentFeePrefill({
+        students: bundle.students,
+        classId: targetCls.id,
+        gradeLevel: targetCls.gradeLevel,
+        fees: bundle.fees,
+      });
+      setStuMonthlyFee(String(prefilled.amount));
+      setStuFeeAutoFilled(true);
+      setStuFeeSource(prefilled.source);
+    } else {
+      setStuMonthlyFee('');
+      setStuFeeAutoFilled(false);
+      setStuFeeSource(null);
+    }
     setStuPhotoUrl('');
     setStuPhotoKey('');
     setShowStudentForm(true);
@@ -701,15 +707,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     if (Number.isFinite(existingFee) && existingFee > 0) {
       setStuMonthlyFee(String(existingFee));
       setStuFeeAutoFilled(false);
+      setStuFeeSource(null);
     } else {
-      const prefilledFee = getPreviousStudentFee({
+      const prefilled = resolveStudentFeePrefill({
         students: bundle.students,
         classId: stu.classId,
+        gradeLevel: stuCls?.gradeLevel,
         excludeStudentId: stu.id,
         fees: bundle.fees,
       });
-      setStuMonthlyFee(prefilledFee !== null ? String(prefilledFee) : '');
-      setStuFeeAutoFilled(prefilledFee !== null);
+      setStuMonthlyFee(String(prefilled.amount));
+      setStuFeeAutoFilled(true);
+      setStuFeeSource(prefilled.source);
     }
     setStuPhotoUrl(stu.photoUrl || '');
     setStuPhotoKey(stu.photoKey || '');
@@ -794,7 +803,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       bloodGroup: normalizeBloodGroup(stuBloodGroup),
       dob: stuDob,
       address: stuAddress.trim(),
-      monthlyFee: stuMonthlyFee.trim() ? Math.max(0, Number(stuMonthlyFee)) : 0,
+      monthlyFee: stuMonthlyFee.trim()
+        ? Math.max(0, Number(stuMonthlyFee))
+        : getDefaultStudentFeeForClass(cls?.gradeLevel || stuGradeLevel),
       photoUrl: stuPhotoUrl,
       photoKey: stuPhotoKey,
       status: 'active',
@@ -814,7 +825,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setTchSubjects([]);
     setTchSubjectInput('');
     setTchClassTeacherSectionIds([]);
-    setTchBaseSalary('4500');
+    setTchBaseSalary(String(DEFAULT_TEACHER_BASE_SALARY));
     setTchAllowances('0');
     setTchDeductions('0');
     setShowTeacherForm(true);
@@ -893,7 +904,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       email: tchEmail.trim(),
       department: tchDepartment.trim() || 'Academic Faculty',
       subjects: normalizedSubjects,
-      baseSalary: Number(tchBaseSalary || 0),
+      baseSalary: Number(tchBaseSalary) || DEFAULT_TEACHER_BASE_SALARY,
       allowances: Number(tchAllowances || 0),
       deductions: Number(tchDeductions || 0),
       status: 'active',
@@ -1433,10 +1444,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  onDeleteClass(cls.id);
-                                  setStatusNotice(`Removed section "${cls.name}".`);
-                                }}
+                                onClick={() => onDeleteClass(cls.id)}
                                 className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
                                 title="Delete section"
                               >
@@ -1698,10 +1706,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      onDeleteStudent(stu.id);
-                                      setStatusNotice(`Removed student "${stu.fullName}".`);
-                                    }}
+                                    onClick={() => onDeleteStudent(stu.id)}
                                     className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
                                     title="Remove student"
                                   >
@@ -2573,10 +2578,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    onDeleteStudent(stu.id);
-                                    setStatusNotice(`Removed student "${stu.fullName}".`);
-                                  }}
+                                  onClick={() => onDeleteStudent(stu.id)}
                                   className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
                                   title="Remove student"
                                 >
@@ -3044,10 +3046,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                onDeleteTeacher(tch.id);
-                                setStatusNotice(`Removed teacher "${tch.fullName}".`);
-                              }}
+                              onClick={() => onDeleteTeacher(tch.id)}
                               className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
                               title="Remove teacher"
                             >
@@ -3321,16 +3320,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     setStuRollAutoFilled(false);
                   }
                   if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
-                    const prefilled = nextClassId
-                      ? getPreviousStudentFee({
-                          students: bundle.students,
-                          classId: nextClassId,
-                          excludeStudentId: editingStudentId,
-                          fees: bundle.fees,
-                        })
-                      : null;
-                    setStuMonthlyFee(prefilled !== null ? String(prefilled) : '');
-                    setStuFeeAutoFilled(prefilled !== null);
+                    if (nextClassId || nextGrade) {
+                      const prefilled = resolveStudentFeePrefill({
+                        students: bundle.students,
+                        classId: nextClassId,
+                        gradeLevel: nextGrade,
+                        excludeStudentId: editingStudentId,
+                        fees: bundle.fees,
+                      });
+                      setStuMonthlyFee(String(prefilled.amount));
+                      setStuFeeAutoFilled(true);
+                      setStuFeeSource(prefilled.source);
+                    } else {
+                      setStuMonthlyFee('');
+                      setStuFeeAutoFilled(false);
+                      setStuFeeSource(null);
+                    }
                   }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
@@ -3389,16 +3394,23 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     setStuRollAutoFilled(false);
                   }
                   if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
-                    const prefilled = val
-                      ? getPreviousStudentFee({
-                          students: bundle.students,
-                          classId: val,
-                          excludeStudentId: editingStudentId,
-                          fees: bundle.fees,
-                        })
-                      : null;
-                    setStuMonthlyFee(prefilled !== null ? String(prefilled) : '');
-                    setStuFeeAutoFilled(prefilled !== null);
+                    const pickedCls = bundle.classes.find((c) => c.id === val);
+                    if (val || stuGradeLevel) {
+                      const prefilled = resolveStudentFeePrefill({
+                        students: bundle.students,
+                        classId: val,
+                        gradeLevel: pickedCls?.gradeLevel || stuGradeLevel,
+                        excludeStudentId: editingStudentId,
+                        fees: bundle.fees,
+                      });
+                      setStuMonthlyFee(String(prefilled.amount));
+                      setStuFeeAutoFilled(true);
+                      setStuFeeSource(prefilled.source);
+                    } else {
+                      setStuMonthlyFee('');
+                      setStuFeeAutoFilled(false);
+                      setStuFeeSource(null);
+                    }
                   }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white disabled:bg-[#F3EFE6]/60 px-3 py-2 text-sm"
@@ -3590,13 +3602,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 onChange={(e) => {
                   setStuMonthlyFee(e.target.value);
                   setStuFeeAutoFilled(false);
+                  setStuFeeSource(null);
                 }}
-                placeholder="e.g. 2500"
+                placeholder={String(getDefaultStudentFeeForClass(stuGradeLevel))}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
               {stuFeeAutoFilled && stuMonthlyFee && (
                 <p className="mt-1 text-[11px] text-[#1B4332]">
-                  Pre-filled from previous student in this section
+                  {stuFeeSource === 'previous'
+                    ? 'Pre-filled from previous student in this section'
+                    : `Default fee for ${stuGradeLevel || 'this class'}`}
                 </p>
               )}
             </div>

@@ -670,7 +670,7 @@ export function applyOptimisticMutation(
           ? normalizeSubjectList(rec.subjects.map(String))
           : existing?.subjects || [],
         avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
-        baseSalary: Number(rec.baseSalary ?? existing?.baseSalary ?? 4000),
+        baseSalary: Number(rec.baseSalary ?? existing?.baseSalary ?? 50000),
         allowances: Number(rec.allowances ?? existing?.allowances ?? 0),
         deductions: Number(rec.deductions ?? existing?.deductions ?? 0),
         status: (rec.status === 'on_leave' ? 'on_leave' : 'active') as 'active' | 'on_leave',
@@ -681,15 +681,22 @@ export function applyOptimisticMutation(
 
       if (Array.isArray(rec.classTeacherSectionIds)) {
         const assignedIds = new Set(rec.classTeacherSectionIds.map((cid) => String(cid)));
-        next.classes = next.classes.map((cls) => {
+        let classesChanged = false;
+        const updatedClasses = next.classes.map((cls) => {
           if (assignedIds.has(cls.id)) {
-            return cls.classTeacherId === id ? cls : { ...cls, classTeacherId: id };
+            if (cls.classTeacherId === id) return cls;
+            classesChanged = true;
+            return { ...cls, classTeacherId: id };
           }
           if (cls.classTeacherId === id) {
+            classesChanged = true;
             return { ...cls, classTeacherId: '' };
           }
           return cls;
         });
+        if (classesChanged) {
+          next.classes = updatedClasses;
+        }
       }
       break;
     }

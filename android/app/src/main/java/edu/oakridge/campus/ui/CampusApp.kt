@@ -846,7 +846,7 @@ fun CampusApp() {
                             }
 
                             val roleHint = when (selectedRole) {
-                                "teacher" -> "First login temp password: NetPay + FirstName (e.g. 4500Elena)"
+                                "teacher" -> "First login temp password: NetPay + FirstName (e.g. 50000Elena)"
                                 "parent" -> "First login temp password: Class + RollNo + ParentFirstName"
                                 "student" -> "First login temp password: Class + RollNo + FirstName"
                                 else -> "Sign in with your administrator phone number (email is used for updates only)."
@@ -1529,7 +1529,7 @@ fun CampusApp() {
     var tchNameDraft by remember { mutableStateOf("") }
     var tchPhoneDraft by remember { mutableStateOf("") }
     var tchDeptDraft by remember { mutableStateOf("Academic Faculty") }
-    var tchSalaryDraft by remember { mutableStateOf("4500") }
+    var tchSalaryDraft by remember { mutableStateOf("50000") }
     var tchSubjectsDraft by remember { mutableStateOf<List<String>>(emptyList()) }
     var tchCustomSubjectDraft by remember { mutableStateOf("") }
     var tchClassTeacherSectionIdsDraft by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1608,6 +1608,36 @@ fun CampusApp() {
     }
 
     // --- Helper openers ---
+    fun getDefaultStudentFeeForClass(gradeLevel: String?): Double {
+        val clean = gradeLevel?.trim().orEmpty()
+        if (clean.isEmpty()) return 5000.0
+        val earlyYears = Regex(
+            """^(pg|play\s*group|pre[\s-]*nursery|nursery|prep|preparatory|kg(\s*[-]?\s*[0-9]+)?|kinder\s*garten|montessori|ece|eyfs|toddler|foundation)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        if (earlyYears.containsMatchIn(clean)) return 1000.0
+        val explicit = Regex(
+            """^(?:class|grade|std|standard|year|yr)?\s*[-:]?\s*(\d{1,2})(?:st|nd|rd|th)?(?:\s*[-/].*)?$""",
+            RegexOption.IGNORE_CASE
+        ).find(clean)
+        if (explicit != null) {
+            val level = explicit.groupValues[1].toIntOrNull() ?: return 5000.0
+            return when {
+                level in 1..4 -> 1000.0
+                level in 5..8 -> 1500.0
+                level == 9 || level == 10 -> 2000.0
+                level == 11 || level == 12 -> 3000.0
+                else -> 5000.0
+            }
+        }
+        if (Regex("""\b(fsc|ics|icom|fa)\b""", RegexOption.IGNORE_CASE).containsMatchIn(clean) &&
+            Regex("""\b(11|12|i|ii|1|2)\b""", RegexOption.IGNORE_CASE).containsMatchIn(clean)
+        ) {
+            return 3000.0
+        }
+        return 5000.0
+    }
+
     fun getPreviousStudentFee(classId: String, excludeStudentId: String? = null): Double? {
         if (classId.isBlank()) return null
         val sameSection = currentBundle.students.filter {
@@ -1625,6 +1655,10 @@ fun CampusApp() {
             }
         }
         return null
+    }
+
+    fun resolveStudentFeePrefill(classId: String, gradeLevel: String?, excludeStudentId: String? = null): Double {
+        return getPreviousStudentFee(classId, excludeStudentId) ?: getDefaultStudentFeeForClass(gradeLevel)
     }
 
     fun openStudentEditor(
@@ -1650,9 +1684,9 @@ fun CampusApp() {
                 stuMonthlyFeeDraft = stu.monthlyFee.toInt().toString()
                 stuFeeAutoFilled = false
             } else {
-                val prefilled = getPreviousStudentFee(stu.classId, stu.id)
-                stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
-                stuFeeAutoFilled = prefilled != null
+                val prefilled = resolveStudentFeePrefill(stu.classId, cls?.gradeLevel, stu.id)
+                stuMonthlyFeeDraft = prefilled.toInt().toString()
+                stuFeeAutoFilled = true
             }
             stuPhotoUrlDraft = stu.photoUrl
             stuPhotoKeyDraft = stu.photoKey
@@ -1669,7 +1703,7 @@ fun CampusApp() {
             stuPhoneDraft = ""
             stuGuardianNameDraft = ""
             stuGuardianPhoneDraft = ""
-            val prefilled = targetCls?.let { getPreviousStudentFee(it.id) }
+            val prefilled = targetCls?.let { resolveStudentFeePrefill(it.id, it.gradeLevel) }
             stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
             stuFeeAutoFilled = prefilled != null
             stuPhotoUrlDraft = ""
@@ -1758,7 +1792,7 @@ fun CampusApp() {
             tchNameDraft = ""
             tchPhoneDraft = ""
             tchDeptDraft = "Academic Faculty"
-            tchSalaryDraft = "4500"
+            tchSalaryDraft = "50000"
             tchSubjectsDraft = emptyList()
             tchCustomSubjectDraft = ""
             tchClassTeacherSectionIdsDraft = emptyList()
@@ -2917,9 +2951,9 @@ fun CampusApp() {
                                             stuRollAutoFilled = nextSecId.isNotBlank()
                                         }
                                         if (editingStudentId == null || stuFeeAutoFilled || stuMonthlyFeeDraft.isBlank()) {
-                                            val prefilled = getPreviousStudentFee(nextSecId, editingStudentId)
-                                            stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
-                                            stuFeeAutoFilled = prefilled != null
+                                            val prefilled = resolveStudentFeePrefill(nextSecId, stuGradeDraft, editingStudentId)
+                                            stuMonthlyFeeDraft = prefilled.toInt().toString()
+                                            stuFeeAutoFilled = true
                                         }
                                     }
                                 )
@@ -2991,9 +3025,9 @@ fun CampusApp() {
                                             stuRollAutoFilled = true
                                         }
                                         if (editingStudentId == null || stuFeeAutoFilled || stuMonthlyFeeDraft.isBlank()) {
-                                            val prefilled = getPreviousStudentFee(sec.id, editingStudentId)
-                                            stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
-                                            stuFeeAutoFilled = prefilled != null
+                                            val prefilled = resolveStudentFeePrefill(sec.id, sec.gradeLevel.ifBlank { stuGradeDraft }, editingStudentId)
+                                            stuMonthlyFeeDraft = prefilled.toInt().toString()
+                                            stuFeeAutoFilled = true
                                         }
                                     }
                                 )
@@ -3126,7 +3160,8 @@ fun CampusApp() {
                     onClick = {
                         val pickedCls = currentBundle.classes.find { it.id == stuClassIdDraft }
                         val stuId = editingStudentId ?: "stu-${System.currentTimeMillis()}"
-                        val parsedFee = stuMonthlyFeeDraft.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+                        val parsedFee = stuMonthlyFeeDraft.toDoubleOrNull()?.takeIf { it > 0.0 }
+                            ?: getDefaultStudentFeeForClass(pickedCls?.gradeLevel ?: stuGradeDraft)
                         val payload = mutableMapOf<String, Any?>(
                             "id" to stuId,
                             "fullName" to stuNameDraft.trim(),
@@ -3595,7 +3630,7 @@ fun CampusApp() {
     if (showTeacherDialog) {
         val editingTeacher = editingTeacherId?.let { id -> currentBundle.teachers.find { it.id == id } }
         val pwAlreadySet = editingTeacherId?.let { id -> isPasswordAlreadySet(currentBundle, "teacher:$id") } == true
-        val previewSalary = (tchSalaryDraft.toDoubleOrNull() ?: 4500.0) +
+        val previewSalary = (tchSalaryDraft.toDoubleOrNull() ?: 50000.0) +
             (editingTeacher?.allowances ?: 0.0) -
             (editingTeacher?.deductions ?: 0.0)
         val previewTempPw = buildTeacherTempPassword(previewSalary, tchNameDraft)
@@ -3767,7 +3802,7 @@ fun CampusApp() {
                             "fullName" to tchNameDraft.trim(),
                             "phone" to tchPhoneDraft.trim(),
                             "department" to tchDeptDraft.trim(),
-                            "baseSalary" to (tchSalaryDraft.toDoubleOrNull() ?: 4500.0),
+                            "baseSalary" to (tchSalaryDraft.toDoubleOrNull() ?: 50000.0),
                             "subjects" to normalizedSubs,
                             "classTeacherSectionIds" to tchClassTeacherSectionIdsDraft
                         )
@@ -5435,7 +5470,12 @@ fun CampusApp() {
                                                         } ?: currentBundle.students.firstOrNull()
                                                         feeStudentIdDraft = defaultStu?.id.orEmpty()
                                                         feeTitleDraft = "Term Tuition Fee"
-                                                        feeAmountDraft = if (defaultStu != null && defaultStu.monthlyFee > 0.0) defaultStu.monthlyFee.toInt().toString() else "500"
+                                                        val defaultCls = defaultStu?.let { s -> currentBundle.classes.find { it.id == s.classId } }
+                                                        feeAmountDraft = if (defaultStu != null && defaultStu.monthlyFee > 0.0) {
+                                                            defaultStu.monthlyFee.toInt().toString()
+                                                        } else {
+                                                            getDefaultStudentFeeForClass(defaultCls?.gradeLevel).toInt().toString()
+                                                        }
                                                         showFeeDialog = true
                                                     },
                                                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),

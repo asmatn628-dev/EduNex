@@ -119,7 +119,7 @@ data class TeacherProfile(
     val phone: String = "",
     val department: String = "Academic Faculty",
     val subjects: List<String> = emptyList(),
-    val baseSalary: Double = 4000.0,
+    val baseSalary: Double = 50000.0,
     val allowances: Double = 0.0,
     val deductions: Double = 0.0,
     val status: String = "active"

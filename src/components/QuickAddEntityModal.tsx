@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Plus, X } from 'lucide-react';
 import type {
@@ -16,7 +16,11 @@ import {
   getSectionRollBounds,
   validateSectionRollNo,
 } from '../utils/rollNo';
-import { getPreviousStudentFee } from '../utils/studentFee';
+import {
+  DEFAULT_TEACHER_BASE_SALARY,
+  getDefaultStudentFeeForClass,
+  resolveStudentFeePrefill,
+} from '../utils/studentFee';
 import {
   EARLY_YEARS_CLASS_OPTIONS,
   NUMBERED_CLASS_OPTIONS,
@@ -112,7 +116,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [tchDepartment, setTchDepartment] = useState('Academic Faculty');
   const [tchSubjects, setTchSubjects] = useState<string[]>([]);
   const [tchCustomSubject, setTchCustomSubject] = useState('');
-  const [tchBaseSalary, setTchBaseSalary] = useState('4500');
+  const [tchBaseSalary, setTchBaseSalary] = useState(String(DEFAULT_TEACHER_BASE_SALARY));
   const [tchClassTeacherSectionIds, setTchClassTeacherSectionIds] = useState<string[]>([]);
 
   // Student mode state
@@ -127,6 +131,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
   const [stuMonthlyFee, setStuMonthlyFee] = useState('');
   const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
+  const [stuFeeSource, setStuFeeSource] = useState<'previous' | 'default' | null>(null);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
   // Inline sub-creators inside QuickAddEntityModal selects
@@ -136,8 +141,20 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [stuAddingSection, setStuAddingSection] = useState(false);
   const [inlineStuSectionName, setInlineStuSectionName] = useState('');
 
+  const lastInitKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lastInitKeyRef.current = null;
+      return;
+    }
+    const initKey = `${mode}|${presetGradeLevel || ''}|${presetClassId || ''}`;
+    if (lastInitKeyRef.current === initKey) {
+      // Do not wipe in-progress form state (such as a newly quick-added teacher)
+      // when bundle arrays update while this modal stays open.
+      return;
+    }
+    lastInitKeyRef.current = initKey;
     setAddingClassReturnTo(null);
     if (mode === 'class') {
       setPendingClasses([]);
@@ -162,7 +179,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setTchDepartment('Academic Faculty');
       setTchSubjects([]);
       setTchCustomSubject('');
-      setTchBaseSalary('4500');
+      setTchBaseSalary(String(DEFAULT_TEACHER_BASE_SALARY));
       setTchClassTeacherSectionIds([]);
     } else if (mode === 'student') {
       const targetSec =
@@ -187,15 +204,21 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setStuGuardianName('');
       setStuGuardianPhone('');
       setStuBloodGroup(DEFAULT_BLOOD_GROUP);
-      const prefilled = nextClassId
-        ? getPreviousStudentFee({
-            students: bundle.students,
-            classId: nextClassId,
-            fees: bundle.fees,
-          })
-        : null;
-      setStuMonthlyFee(prefilled !== null ? String(prefilled) : '');
-      setStuFeeAutoFilled(prefilled !== null);
+      if (nextClassId || nextGrade) {
+        const prefilled = resolveStudentFeePrefill({
+          students: bundle.students,
+          classId: nextClassId,
+          gradeLevel: targetSec?.gradeLevel || nextGrade,
+          fees: bundle.fees,
+        });
+        setStuMonthlyFee(String(prefilled.amount));
+        setStuFeeAutoFilled(true);
+        setStuFeeSource(prefilled.source);
+      } else {
+        setStuMonthlyFee('');
+        setStuFeeAutoFilled(false);
+        setStuFeeSource(null);
+      }
       setStuPhotoUrl('');
       setStuPhotoKey('');
       setStuAddingSection(false);
@@ -338,7 +361,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           phone,
           department: tchDepartment.trim() || 'Academic Faculty',
           subjects,
-          baseSalary: Number(tchBaseSalary) || 4500,
+          baseSalary: Number(tchBaseSalary) || DEFAULT_TEACHER_BASE_SALARY,
           allowances: 0,
           deductions: 0,
           status: 'active',
@@ -371,7 +394,9 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           guardianName: stuGuardianName.trim() || 'Parent',
           guardianPhone: stuGuardianPhone.trim(),
           bloodGroup: stuBloodGroup || DEFAULT_BLOOD_GROUP,
-          monthlyFee: stuMonthlyFee.trim() ? Math.max(0, Number(stuMonthlyFee)) : 0,
+          monthlyFee: stuMonthlyFee.trim()
+            ? Math.max(0, Number(stuMonthlyFee))
+            : getDefaultStudentFeeForClass(pickedClass.gradeLevel || stuGradeLevel),
           photoUrl: stuPhotoUrl,
           photoKey: stuPhotoKey,
           status: 'active',
@@ -727,7 +752,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                               phone,
                               department: 'Academic Faculty',
                               subjects: [],
-                              baseSalary: 4500,
+                              baseSalary: DEFAULT_TEACHER_BASE_SALARY,
                               allowances: 0,
                               deductions: 0,
                               status: 'active',
@@ -1081,15 +1106,21 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                         );
                         setStuRollAutoFilled(Boolean(nextSecId));
                         if (stuFeeAutoFilled || !stuMonthlyFee.trim()) {
-                          const prefilled = nextSecId
-                            ? getPreviousStudentFee({
-                                students: bundle.students,
-                                classId: nextSecId,
-                                fees: bundle.fees,
-                              })
-                            : null;
-                          setStuMonthlyFee(prefilled !== null ? String(prefilled) : '');
-                          setStuFeeAutoFilled(prefilled !== null);
+                          if (nextSecId || g) {
+                            const prefilled = resolveStudentFeePrefill({
+                              students: bundle.students,
+                              classId: nextSecId,
+                              gradeLevel: g,
+                              fees: bundle.fees,
+                            });
+                            setStuMonthlyFee(String(prefilled.amount));
+                            setStuFeeAutoFilled(true);
+                            setStuFeeSource(prefilled.source);
+                          } else {
+                            setStuMonthlyFee('');
+                            setStuFeeAutoFilled(false);
+                            setStuFeeSource(null);
+                          }
                         }
                       }}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
@@ -1130,15 +1161,22 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                         );
                         setStuRollAutoFilled(Boolean(val));
                         if (stuFeeAutoFilled || !stuMonthlyFee.trim()) {
-                          const prefilled = val
-                            ? getPreviousStudentFee({
-                                students: bundle.students,
-                                classId: val,
-                                fees: bundle.fees,
-                              })
-                            : null;
-                          setStuMonthlyFee(prefilled !== null ? String(prefilled) : '');
-                          setStuFeeAutoFilled(prefilled !== null);
+                          const pickedSec = bundle.classes.find((c) => c.id === val);
+                          if (val || stuGradeLevel) {
+                            const prefilled = resolveStudentFeePrefill({
+                              students: bundle.students,
+                              classId: val,
+                              gradeLevel: pickedSec?.gradeLevel || stuGradeLevel,
+                              fees: bundle.fees,
+                            });
+                            setStuMonthlyFee(String(prefilled.amount));
+                            setStuFeeAutoFilled(true);
+                            setStuFeeSource(prefilled.source);
+                          } else {
+                            setStuMonthlyFee('');
+                            setStuFeeAutoFilled(false);
+                            setStuFeeSource(null);
+                          }
                         }
                       }}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
@@ -1272,13 +1310,16 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       onChange={(e) => {
                         setStuMonthlyFee(e.target.value);
                         setStuFeeAutoFilled(false);
+                        setStuFeeSource(null);
                       }}
-                      placeholder="e.g. 2500"
+                      placeholder={String(getDefaultStudentFeeForClass(stuGradeLevel))}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                     />
                     {stuFeeAutoFilled && stuMonthlyFee && (
                       <p className="mt-1 text-[11px] text-[#1B4332]">
-                        Pre-filled from previous student in this section
+                        {stuFeeSource === 'previous'
+                          ? 'Pre-filled from previous student in this section'
+                          : `Default fee for ${stuGradeLevel || 'this class'}`}
                       </p>
                     )}
                   </div>
