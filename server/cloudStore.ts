@@ -134,9 +134,73 @@ interface CachedInstituteState {
 }
 
 export interface AuditEventInput {
-  action: 'INSTITUTE_CREATED' | 'ADMIN_ADDED' | 'ADMIN_REMOVED' | 'PASSWORD_CHANGED' | 'PASSWORD_RESET';
+  action:
+    | 'INSTITUTE_CREATED'
+    | 'ADMIN_ADDED'
+    | 'ADMIN_REMOVED'
+    | 'PASSWORD_CHANGED'
+    | 'PASSWORD_RESET'
+    | 'DATA_UPDATED';
   actorId: string;
+  actorName?: string;
+  actorRole?: string;
+  category?: string;
   summary: string;
+}
+
+export interface StoredAuditLog extends AuditEventInput {
+  id: string;
+  createdAt: string;
+}
+
+const AUDIT_RING_LIMIT = 200;
+const auditMemoryCache = new Map<string, StoredAuditLog[]>();
+
+function getSafeAuditFilePath(instituteId: string): string {
+  const safeId = instituteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'default';
+  const baseDir = process.env.STORE_DIR
+    ? path.resolve(process.env.STORE_DIR)
+    : process.env.VERCEL
+    ? '/tmp/campus-data'
+    : path.resolve(process.cwd(), 'data');
+  return path.join(baseDir, `audit_${safeId}.json`);
+}
+
+function readLocalAuditLogs(instituteId: string): StoredAuditLog[] {
+  const mem = auditMemoryCache.get(instituteId);
+  if (mem) return mem;
+  try {
+    const filePath = getSafeAuditFilePath(instituteId);
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (Array.isArray(parsed)) {
+        const logs = parsed.slice(0, AUDIT_RING_LIMIT) as StoredAuditLog[];
+        auditMemoryCache.set(instituteId, logs);
+        return logs;
+      }
+    }
+  } catch {
+    // Ignore unreadable local audit cache
+  }
+  return [];
+}
+
+function appendLocalAuditLog(instituteId: string, event: AuditEventInput): StoredAuditLog {
+  const entry: StoredAuditLog = {
+    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    ...event,
+    createdAt: new Date().toISOString(),
+  };
+  const next = [entry, ...readLocalAuditLogs(instituteId)].slice(0, AUDIT_RING_LIMIT);
+  auditMemoryCache.set(instituteId, next);
+  try {
+    const filePath = getSafeAuditFilePath(instituteId);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // Non-fatal in read-only environments
+  }
+  return entry;
 }
 
 export interface CloudPersistenceStatus {
@@ -1578,12 +1642,13 @@ export async function saveInstituteSnapshot(params: {
       }
 
       if (auditEvent) {
+        const savedEntry = appendLocalAuditLog(instituteId, auditEvent);
         await metaRef
           .collection('auditLogs')
-          .doc(`log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+          .doc(savedEntry.id)
           .set({
             ...auditEvent,
-            createdAt: new Date().toISOString(),
+            createdAt: savedEntry.createdAt,
           });
       }
 
@@ -1702,6 +1767,9 @@ export async function saveInstituteSnapshot(params: {
         users: nextUsers,
         lastCheckedAt: Date.now(),
       });
+      if (auditEvent) {
+        appendLocalAuditLog(instituteId, auditEvent);
+      }
       mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
       return formatVersionsKey(nextVersions);
     } catch (err) {
@@ -1772,4 +1840,41 @@ export async function loadAttendanceOnDemand(
   params: Parameters<typeof queryAttendanceOnDemand>[0]
 ) {
   return queryAttendanceOnDemand(params);
+}
+
+export async function listAuditLogs(
+  instituteId: string,
+  maxItems: number = 80
+): Promise<StoredAuditLog[]> {
+  const limitCount = Math.max(1, Math.min(200, Math.floor(maxItems)));
+  if (canUseCloud()) {
+    try {
+      const db = getAdminFirestore();
+      if (db) {
+        const snap = await db
+          .collection('institutes')
+          .doc(instituteId)
+          .collection('auditLogs')
+          .orderBy('createdAt', 'desc')
+          .limit(limitCount)
+          .get();
+        if (!snap.empty) {
+          const cloudLogs = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<StoredAuditLog, 'id'>),
+          }));
+          auditMemoryCache.set(instituteId, cloudLogs);
+          return cloudLogs;
+        }
+      }
+    } catch (err) {
+      if (!isFirestoreAccessError(err)) {
+        console.warn(
+          '[cloudStore] listAuditLogs failed:',
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+  }
+  return readLocalAuditLogs(instituteId).slice(0, limitCount);
 }

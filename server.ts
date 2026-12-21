@@ -21,6 +21,7 @@ import {
   getCloudStorageStatus,
   getInstituteMetaOnly,
   isInstituteCodeTaken,
+  listAuditLogs,
   listPublicInstitutes,
   loadAttendanceOnDemand,
   loadInstituteSnapshot,
@@ -171,36 +172,42 @@ async function resolveVersionPayload() {
   };
 }
 
-function deriveDeterministicSessionSecret(): string {
-  const parts: string[] = [];
-  if (process.env.R2_SYNC_TOKEN) {
-    parts.push(process.env.R2_SYNC_TOKEN.trim());
-  }
+function readFirebaseConfigApiKey(): string {
   const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   try {
     if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, string>;
-      parts.push(
-        cfg.projectId || '',
-        cfg.appId || '',
-        cfg.apiKey || '',
-        cfg.firestoreDatabaseId || ''
-      );
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+      if (typeof cfg.apiKey === 'string' && cfg.apiKey.trim()) {
+        return cfg.apiKey.trim();
+      }
     }
   } catch {
     // Ignore config read issues
   }
-  return crypto
-    .createHmac('sha256', 'edunex-persistent-session-key-v1')
-    .update(parts.filter(Boolean).join('|') || 'edunex-default-session-seed')
-    .digest('hex');
+  return '';
+}
+
+function deriveFallbackSessionSecret(): string {
+  const r2Token = (process.env.R2_SYNC_TOKEN || '').trim();
+  if (r2Token.length >= 16) {
+    return crypto
+      .createHmac('sha256', r2Token)
+      .update('edunex-session-key-v2')
+      .digest('hex');
+  }
+  if (process.env.NODE_ENV === 'production') {
+    console.warn(
+      '[security] SESSION_SECRET is not set. Using an ephemeral runtime secret; sessions will reset on restart. Set SESSION_SECRET (32+ chars) in production.'
+    );
+  }
+  return crypto.randomBytes(32).toString('hex');
 }
 
 function resolveSessionSecrets(): { primary: string; verifyKeys: string[] } {
   const primary =
     process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
       ? process.env.SESSION_SECRET
-      : deriveDeterministicSessionSecret();
+      : deriveFallbackSessionSecret();
 
   const keys = new Set<string>([primary]);
   const legacyPaths = [
@@ -431,8 +438,96 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   }
 }
 
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function createRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  message: string;
+  keyFn?: (req: AuthedRequest) => string;
+}) {
+  const buckets = new Map<string, RateBucket>();
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    if (buckets.size > 2000) {
+      for (const [k, v] of buckets) {
+        if (v.resetAt <= now) buckets.delete(k);
+      }
+    }
+    const key = options.keyFn ? options.keyFn(req) : getClientIp(req);
+    const existing = buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      next();
+      return;
+    }
+    if (existing.count >= options.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: options.message });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
 export function createApiApp() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Baseline security headers (omit X-Frame-Options to preserve preview embedding)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    if (process.env.NODE_ENV === 'production' && isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  const loginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: 'Too many sign-in attempts. Please wait a few minutes and try again.',
+  });
+  const registerLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    message: 'Too many institute registration attempts. Please try again later.',
+  });
+  const googleAuthLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    message: 'Too many Google sign-in attempts. Please wait a moment and try again.',
+  });
+  const adminResetLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: 'Too many password reset requests. Please wait a few minutes.',
+    keyFn: (req) => `reset:${req.authUser?.id || getClientIp(req)}`,
+  });
+  const detectSheetLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 15,
+    message: 'Scan rate limit reached. Please wait a few minutes before scanning more sheets.',
+    keyFn: (req) => `scan:${req.authUser?.id || getClientIp(req)}`,
+  });
+
   const defaultJsonParser = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
     if (req.path === '/api/marks/detect-sheet') {
@@ -494,7 +589,11 @@ export function createApiApp() {
     displayName: string;
     photoUrl: string;
   } | null> {
-    const apiKey = process.env.FIREBASE_WEB_API_KEY || 'AIzaSyCUPmDnwXcSDDeMcYNmOC_KdSWAmp4Mpos';
+    const apiKey =
+      (process.env.FIREBASE_WEB_API_KEY || '').trim() ||
+      (process.env.VITE_FIREBASE_API_KEY || '').trim() ||
+      readFirebaseConfigApiKey();
+    if (!apiKey) return null;
     try {
       const verifyRes = await fetch(
         `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
@@ -529,7 +628,7 @@ export function createApiApp() {
   }
 
   // Register a brand-new school / academy / institute + founding Principal / Admin
-  app.post('/api/auth/register-institute', async (req, res) => {
+  app.post('/api/auth/register-institute', registerLimiter, async (req, res) => {
     const {
       instituteName,
       instituteType,
@@ -655,7 +754,7 @@ export function createApiApp() {
   });
 
   // O(1) Phone + password login (email is for sending updates only)
-  app.post('/api/auth/login', async (req, res) => {
+  app.post('/api/auth/login', loginLimiter, async (req, res) => {
     const { instituteId, identifier, email, password, role } = req.body || {};
     const rawIdentifier = String(identifier ?? email ?? '').trim();
     if (!rawIdentifier || typeof password !== 'string' || !password) {
@@ -860,7 +959,7 @@ export function createApiApp() {
   });
 
   // Firebase Google Sign-In for Principals & Administrators
-  app.post('/api/auth/firebase-google', async (req, res) => {
+  app.post('/api/auth/firebase-google', googleAuthLimiter, async (req, res) => {
     try {
       const { idToken, instituteId } = req.body || {};
       if (typeof idToken !== 'string' || !idToken.trim()) {
@@ -1298,6 +1397,40 @@ export function createApiApp() {
         syncInstituteAccounts(scopedStore, nextBucket, hashPassword);
       }
 
+      const appliedTypes = mutations
+        .filter((m) => m && ackedIds.includes(m.mutationId))
+        .map((m) => m.type);
+      const uniqueTypes = Array.from(new Set(appliedTypes));
+      const auditCategory =
+        uniqueTypes.some((t) => t.includes('FEE') || t.includes('PAYROLL'))
+          ? 'Finance'
+          : uniqueTypes.some((t) => t.includes('GRADE') || t.includes('TEST') || t.includes('HOMEWORK'))
+          ? 'Academics'
+          : uniqueTypes.some((t) => t.includes('ATTENDANCE') || t.includes('LEAVE'))
+          ? 'Attendance'
+          : uniqueTypes.some((t) => t === 'UPDATE_INSTITUTE')
+          ? 'Settings'
+          : 'Campus';
+      const labelFor = (t: string) =>
+        t
+          .replace(/^UPSERT_/, 'updated ')
+          .replace(/^DELETE_/, 'removed ')
+          .replace(/^RECORD_/, 'recorded ')
+          .replace(/^CREATE_/, 'created ')
+          .replace(/^UPDATE_/, 'updated ')
+          .replace(/^SUBMIT_/, 'submitted ')
+          .replace(/^REVIEW_/, 'reviewed ')
+          .replace(/^TOGGLE_/, 'updated ')
+          .toLowerCase()
+          .replace(/_/g, ' ');
+      const auditSummary =
+        appliedTypes.length === 1
+          ? `${user.displayName} ${labelFor(appliedTypes[0])}`
+          : `${user.displayName} saved ${appliedTypes.length} updates (${uniqueTypes
+              .slice(0, 3)
+              .map(labelFor)
+              .join(', ')}${uniqueTypes.length > 3 ? ', ...' : ''})`;
+
       const nextVersion = await saveInstituteSnapshot({
         instituteId: user.instituteId,
         prevBucket: snap.bucket,
@@ -1305,6 +1438,14 @@ export function createApiApp() {
         prevUsers,
         nextUsers: scopedStore.users,
         changedShards: Array.from(touchedShards),
+        auditEvent: {
+          action: 'DATA_UPDATED',
+          actorId: user.id,
+          actorName: user.displayName,
+          actorRole: user.role,
+          category: auditCategory,
+          summary: auditSummary.slice(0, 220),
+        },
       });
 
       res.json({
@@ -1502,7 +1643,7 @@ export function createApiApp() {
   });
 
   // Admin: Reset a student, parent, or teacher password back to their temporary formula password
-  app.post('/api/admin/reset-temp-password', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/admin/reset-temp-password', requireAuth, adminResetLimiter, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
@@ -1558,6 +1699,21 @@ export function createApiApp() {
       phone: result.user.phone || '',
       bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
     });
+  });
+
+  // Admin: Activity Audit Log (recent account, grade, fee, payroll, and campus edits)
+  app.get('/api/admin/audit-logs', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator privileges required.' });
+      return;
+    }
+    const rawLimit = Number(req.query.limit || 60);
+    const logs = await listAuditLogs(
+      actor.instituteId,
+      Number.isFinite(rawLimit) ? rawLimit : 60
+    );
+    res.json({ logs });
   });
 
   // Cloudflare R2 Storage Proxy Endpoints (configured in /R2)
@@ -1636,6 +1792,7 @@ export function createApiApp() {
   app.post(
     '/api/marks/detect-sheet',
     requireAuth,
+    detectSheetLimiter,
     express.json({ limit: '12mb' }),
     async (req: AuthedRequest, res) => {
       try {

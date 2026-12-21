@@ -178,11 +178,31 @@ service cloud.firestore {
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
     }
 
+    function isValidMember(data, instituteId, memberId) {
+      return data.keys().hasAll(['uid', 'instituteId', 'displayName', 'email', 'role'])
+        && data.keys().hasOnly([
+          'uid', 'instituteId', 'displayName', 'email', 'role',
+          'linkedStudentIds', 'teacherId', 'studentId'
+        ])
+        && data.uid == memberId
+        && data.instituteId == instituteId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['admin', 'teacher', 'parent', 'student']
+        && (!('linkedStudentIds' in data) || (data.linkedStudentIds is list && data.linkedStudentIds.size() <= 50))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 128))
+        && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 128));
+    }
+
     // User active workspace pointer (strictly self-owned)
     match /users/{userId} {
       allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
       allow create, update: if isSignedIn() && request.auth.uid == userId && isValidId(userId)
-        && incoming().uid == request.auth.uid;
+        && incoming().uid == request.auth.uid
+        && incoming().keys().hasOnly(['uid', 'activeInstituteId', 'email', 'displayName', 'updatedAt'])
+        && (!('activeInstituteId' in incoming()) || isValidId(incoming().activeInstituteId))
+        && (!('email' in incoming()) || (incoming().email is string && incoming().email.size() <= 160))
+        && (!('displayName' in incoming()) || (incoming().displayName is string && incoming().displayName.size() <= 100));
     }
 
     // Multi-institute registry & tenant subcollections
@@ -193,20 +213,33 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && incoming().name is string && incoming().name.size() <= 100
         && incoming().code is string && incoming().code.size() <= 32;
-      allow update: if isValidId(instituteId) && isInstituteAdmin(instituteId);
+      allow update: if isValidId(instituteId) && isInstituteAdmin(instituteId)
+        && incoming().ownerUid == existing().ownerUid;
 
       // Members & RBAC isolation
       match /members/{memberId} {
         allow get: if isValidId(instituteId) && isValidId(memberId)
           && (request.auth.uid == memberId || isInstituteAdmin(instituteId));
         allow list: if isInstituteAdmin(instituteId);
-        allow create: if isSignedIn() && request.auth.uid == memberId && isValidId(memberId)
-          && incoming().uid == request.auth.uid
+        allow create: if isSignedIn() && isValidId(instituteId) && isValidId(memberId)
+          && isValidMember(incoming(), instituteId, memberId)
           && (
-            (get(/databases/$(database)/documents/institutes/$(instituteId)).data.ownerUid == request.auth.uid && incoming().role == 'admin')
-            || incoming().role in ['teacher', 'parent', 'student']
+            (
+              request.auth.uid == memberId
+              && incoming().role == 'admin'
+              && (!('linkedStudentIds' in incoming()) || incoming().linkedStudentIds.size() == 0)
+              && !('teacherId' in incoming())
+              && !('studentId' in incoming())
+              && getAfter(/databases/$(database)/documents/institutes/$(instituteId)).data.ownerUid == request.auth.uid
+            )
+            || isInstituteAdmin(instituteId)
           );
-        allow update, delete: if isInstituteAdmin(instituteId);
+        allow update: if isValidId(instituteId) && isValidId(memberId)
+          && isInstituteAdmin(instituteId)
+          && isValidMember(incoming(), instituteId, memberId)
+          && incoming().uid == existing().uid
+          && incoming().instituteId == existing().instituteId;
+        allow delete: if isValidId(instituteId) && isValidId(memberId) && isInstituteAdmin(instituteId);
       }
 
       match /classes/{classId} {
@@ -327,7 +360,19 @@ service cloud.firestore {
       match /homework/{hwId} {
         allow read: if isInstituteMember(instituteId);
         allow create, delete: if isValidId(hwId) && isInstituteStaff(instituteId);
-        allow update: if isValidId(hwId) && isInstituteMember(instituteId);
+        allow update: if isValidId(hwId) && (
+          isInstituteStaff(instituteId)
+          || (
+            isInstituteMember(instituteId)
+            && incoming().id == existing().id
+            && incoming().instituteId == existing().instituteId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['submissions'])
+            && incoming().submissions is map
+            && ('submissions' in existing())
+            && ('linkedStudentIds' in memberData(instituteId))
+            && incoming().submissions.diff(existing().submissions).affectedKeys().hasOnly(memberData(instituteId).linkedStudentIds)
+          )
+        );
       }
 
       match /fees/{feeId} {

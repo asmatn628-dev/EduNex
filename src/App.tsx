@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -23,20 +23,13 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { AnalyticsModule } from './components/AnalyticsModule';
-import { AttendanceModule } from './components/AttendanceModule';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { AuthGate, type GoogleVerifiedProfile } from './components/AuthGate';
 import { AvatarBox } from './components/AvatarBox';
-import { CalendarAndNoticesModule } from './components/CalendarAndNoticesModule';
-import { CampusManagementModule } from './components/CampusManagementModule';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ConfirmActionModal, type ConfirmActionState } from './components/ConfirmActionModal';
 import { DashboardOverview } from './components/DashboardOverview';
-import { FeesModule } from './components/FeesModule';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
-import { GradesAndHomeworkModule } from './components/GradesAndHomeworkModule';
-import { InstituteSettingsModule } from './components/InstituteSettingsModule';
-import { PayrollModule } from './components/PayrollModule';
 import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
 import { PdfDesignProvider } from './context/PdfDesignContext';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -45,7 +38,7 @@ import {
   type QuickAddCreatedResult,
   type QuickAddEntityMode,
 } from './components/QuickAddEntityModal';
-import { StudentCardsModule } from './components/StudentCardsModule';
+
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth } from './firebase';
 import {
@@ -87,6 +80,55 @@ import {
   getOldestPendingTimestampMs,
   parseSyncTimestampMs,
 } from './utils/autoSync';
+
+const AnalyticsModule = React.lazy(() =>
+  import('./components/AnalyticsModule').then((m) => ({ default: m.AnalyticsModule }))
+);
+const AttendanceModule = React.lazy(() =>
+  import('./components/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
+);
+const CalendarAndNoticesModule = React.lazy(() =>
+  import('./components/CalendarAndNoticesModule').then((m) => ({
+    default: m.CalendarAndNoticesModule,
+  }))
+);
+const CampusManagementModule = React.lazy(() =>
+  import('./components/CampusManagementModule').then((m) => ({
+    default: m.CampusManagementModule,
+  }))
+);
+const FeesModule = React.lazy(() =>
+  import('./components/FeesModule').then((m) => ({ default: m.FeesModule }))
+);
+const GradesAndHomeworkModule = React.lazy(() =>
+  import('./components/GradesAndHomeworkModule').then((m) => ({
+    default: m.GradesAndHomeworkModule,
+  }))
+);
+const InstituteSettingsModule = React.lazy(() =>
+  import('./components/InstituteSettingsModule').then((m) => ({
+    default: m.InstituteSettingsModule,
+  }))
+);
+const PayrollModule = React.lazy(() =>
+  import('./components/PayrollModule').then((m) => ({ default: m.PayrollModule }))
+);
+const StudentCardsModule = React.lazy(() =>
+  import('./components/StudentCardsModule').then((m) => ({ default: m.StudentCardsModule }))
+);
+
+function ModuleLoadingFallback() {
+  return (
+    <div
+      className="bg-white rounded-2xl border border-[#E5DFD3] p-8 flex items-center justify-center gap-3 text-sm text-[#526071] min-h-[220px]"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="h-4 w-4 rounded-full border-2 border-[#1B4332]/25 border-t-[#1B4332] animate-spin" />
+      <span>Loading module...</span>
+    </div>
+  );
+}
 
 type NavTab =
   | 'overview'
@@ -2135,6 +2177,8 @@ export default function App() {
               />
             )}
 
+            <AppErrorBoundary scope="module" resetKey={activeTab}>
+            <Suspense fallback={<ModuleLoadingFallback />}>
             {(activeTab === 'manage' || activeTab === 'classes' || activeTab === 'teachers') &&
               effectiveRole === 'admin' && (
                 <CampusManagementModule
@@ -2532,6 +2576,8 @@ export default function App() {
                 onForceSync={() => flushSyncQueue(token, user, undefined, undefined, true)}
               />
             )}
+            </Suspense>
+            </AppErrorBoundary>
           </div>
         </main>
       </div>

@@ -27,12 +27,6 @@ import type {
   TeacherProfile,
   UserRole,
 } from '../types/school';
-import {
-  exportPayrollReportPdf,
-  exportStudentIdCardPdf,
-  exportStudentReportCardPdf,
-  resolveStudentPhotoDataUrl,
-} from '../services/pdfGenerator';
 import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
 import {
   computeStudentAnalytics,
@@ -194,6 +188,9 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
   const handleExportReportCard = async (stu: StudentRecord) => {
     setExportingPdf('report');
     try {
+      const { exportStudentReportCardPdf, resolveStudentPhotoDataUrl } = await import(
+        '../services/pdfGenerator'
+      );
       const photoDataUrl = await resolveStudentPhotoDataUrl(stu, token);
       exportStudentReportCardPdf({
         institute: bundle.institute,
@@ -213,6 +210,9 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
   const handleExportIdCard = async (stu: StudentRecord) => {
     setExportingPdf('id');
     try {
+      const { exportStudentIdCardPdf, resolveStudentPhotoDataUrl } = await import(
+        '../services/pdfGenerator'
+      );
       const photoDataUrl = await resolveStudentPhotoDataUrl(stu, token);
       exportStudentIdCardPdf({
         institute: bundle.institute,
@@ -227,8 +227,9 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
     }
   };
 
-  const handleExportTeacherPayroll = (tch: TeacherProfile) => {
+  const handleExportTeacherPayroll = async (tch: TeacherProfile) => {
     const currentMonth = new Date().toISOString().slice(0, 7);
+    const { exportPayrollReportPdf } = await import('../services/pdfGenerator');
     exportPayrollReportPdf({
       institute: bundle.institute,
       month: currentMonth,

@@ -826,8 +826,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <div key="auth-login-view" className="space-y-6 animate-view-enter">
                 {/* 4-Role Selector */}
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className="text-xs font-semibold text-[#526071]">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2">
+                    <span className="text-xs font-semibold text-[#526071] whitespace-nowrap">
                       Select Your Portal Role
                     </span>
                     {loginRole === 'admin' && (
@@ -878,8 +878,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   className="flex items-start justify-between gap-4 border-b border-[#E5DFD3] pb-4 animate-subview-enter"
                 >
                   <div className="space-y-1">
-                    <h2 className="font-display text-2xl font-semibold text-[#1E293B] flex items-center gap-2.5">
-                      <ActiveRoleIcon className="w-5 h-5 text-[#1B4332] shrink-0" />
+                    <h2 className="font-display text-2xl font-semibold text-[#1E293B] flex items-start gap-2.5 leading-snug">
+                      <ActiveRoleIcon className="w-5 h-5 text-[#1B4332] shrink-0 mt-1" />
                       <span>{activeGuide.portalTitle}</span>
                     </h2>
                     <p className="text-xs text-[#526071]">

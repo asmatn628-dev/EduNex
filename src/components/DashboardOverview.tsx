@@ -25,7 +25,6 @@ import {
   computeStudentGpaSummary,
   formatCurrency,
 } from '../utils/grading';
-import { exportFeeReceiptPdf, exportStudentReportCardPdf } from '../services/pdfGenerator';
 import { getAllSectionSubjects } from '../utils/sectionSubjects';
 import { AvatarBox } from './AvatarBox';
 
@@ -329,7 +328,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           {isPortalRole && focusStudent && (
             <button
               type="button"
-              onClick={() =>
+              onClick={async () => {
+                const { exportStudentReportCardPdf } = await import('../services/pdfGenerator');
                 exportStudentReportCardPdf({
                   institute: bundle.institute,
                   student: focusStudent,
@@ -339,8 +339,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   termLabel: focusClass?.academicYear
                     ? `Cumulative ${focusClass.academicYear}`
                     : 'Cumulative Progress Report',
-                })
-              }
+                });
+              }}
               className="inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"
             >
               <FileText className="w-3.5 h-3.5" />
@@ -1103,13 +1103,14 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 {latestPaidInvoice && (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={async () => {
+                      const { exportFeeReceiptPdf } = await import('../services/pdfGenerator');
                       exportFeeReceiptPdf({
                         institute: bundle.institute,
                         student: focusStudent,
                         invoice: latestPaidInvoice,
-                      })
-                    }
+                      });
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] transition-colors"
                   >
                     <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />

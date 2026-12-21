@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Check,
   Copy,
+  Download,
   Edit3,
   Eye,
   EyeOff,
+  FileJson,
   HardDrive,
+  History,
   KeyRound,
   RefreshCw,
   Upload,
@@ -22,7 +25,24 @@ import {
   checkForNewDeployment,
   performHardRefresh,
 } from '../services/versionCheck';
+import {
+  buildBackupFilename,
+  buildInstituteBackupPayload,
+  downloadJsonFile,
+} from '../utils/backupExport';
+import { downloadCsv } from '../utils/csv';
 import { FormModal } from './FormModal';
+
+interface AuditLogEntry {
+  id: string;
+  action: string;
+  actorId: string;
+  actorName?: string;
+  actorRole?: string;
+  category?: string;
+  summary: string;
+  createdAt: string;
+}
 
 interface InstituteSettingsModuleProps {
   bundle: InstituteBundle;
@@ -68,6 +88,156 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   } | null>(null);
   const [checkingVersion, setCheckingVersion] = useState(false);
   const [versionNotice, setVersionNotice] = useState<string | null>(null);
+  const isAdmin = user?.role === 'admin';
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<string>('all');
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+
+  const loadAuditLogs = useCallback(async () => {
+    if (!isAdmin || !token || !isOnline) return;
+    setLoadingAudit(true);
+    setAuditError(null);
+    try {
+      const res = await fetch('/api/admin/audit-logs?limit=60', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not load activity log.');
+      }
+      setAuditLogs(Array.isArray(data.logs) ? data.logs : []);
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'Unable to load activity log.');
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, [isAdmin, token, isOnline]);
+
+  useEffect(() => {
+    if (isAdmin && token && isOnline) {
+      void loadAuditLogs();
+    }
+  }, [isAdmin, token, isOnline, loadAuditLogs]);
+
+  const filteredAuditLogs = useMemo(() => {
+    if (auditCategoryFilter === 'all') return auditLogs;
+    return auditLogs.filter(
+      (entry) => (entry.category || entry.action).toLowerCase() === auditCategoryFilter.toLowerCase()
+    );
+  }, [auditLogs, auditCategoryFilter]);
+
+  const handleFullJsonBackup = () => {
+    const payload = buildInstituteBackupPayload(bundle);
+    const filename = buildBackupFilename(bundle.institute.name, 'full-backup', 'json', payload.exportedAt);
+    downloadJsonFile(filename, payload);
+    setBackupNotice(`Downloaded ${filename}`);
+    window.setTimeout(() => setBackupNotice(null), 3500);
+  };
+
+  const handleExportDatasetCsv = (dataset: 'students' | 'teachers' | 'fees' | 'attendance' | 'grades' | 'payroll') => {
+    const dateStamp = new Date().toISOString();
+    const classNameById = new Map(bundle.classes.map((c) => [c.id, c.name]));
+    const studentNameById = new Map(bundle.students.map((s) => [s.id, s.fullName]));
+    const teacherNameById = new Map(bundle.teachers.map((t) => [t.id, t.fullName]));
+    const filename = buildBackupFilename(bundle.institute.name, dataset, 'csv', dateStamp);
+
+    if (dataset === 'students') {
+      downloadCsv(
+        filename,
+        ['Admission No', 'Roll No', 'Full Name', 'Class', 'Section', 'Guardian', 'Guardian Phone', 'Phone', 'Monthly Fee', 'Status'],
+        bundle.students.map((s) => [
+          s.admissionNo,
+          s.rollNo,
+          s.fullName,
+          classNameById.get(s.classId) || '',
+          s.section,
+          s.guardianName,
+          s.guardianPhone,
+          s.phone || '',
+          s.monthlyFee ?? '',
+          s.status,
+        ])
+      );
+    } else if (dataset === 'teachers') {
+      downloadCsv(
+        filename,
+        ['Employee Code', 'Full Name', 'Department', 'Subjects', 'Phone', 'Email', 'Base Salary', 'Status'],
+        bundle.teachers.map((t) => [
+          t.employeeNo,
+          t.fullName,
+          t.department,
+          (t.subjects || []).join('; '),
+          t.phone,
+          t.email,
+          t.baseSalary,
+          t.status,
+        ])
+      );
+    } else if (dataset === 'fees') {
+      downloadCsv(
+        filename,
+        ['Invoice ID', 'Student', 'Title', 'Term', 'Amount Due', 'Amount Paid', 'Balance', 'Due Date', 'Status'],
+        bundle.fees.map((f) => [
+          f.id,
+          studentNameById.get(f.studentId) || f.studentId,
+          f.title,
+          f.term,
+          f.amountDue,
+          f.amountPaid,
+          Math.max(0, f.amountDue - f.amountPaid),
+          f.dueDate,
+          f.status,
+        ])
+      );
+    } else if (dataset === 'attendance') {
+      downloadCsv(
+        filename,
+        ['Date', 'Student', 'Class', 'Status', 'Note'],
+        bundle.attendance.map((a) => [
+          a.date,
+          studentNameById.get(a.studentId) || a.studentId,
+          classNameById.get(a.classId) || a.classId,
+          a.status,
+          a.note || '',
+        ])
+      );
+    } else if (dataset === 'grades') {
+      downloadCsv(
+        filename,
+        ['Date', 'Student', 'Class', 'Subject', 'Assessment', 'Type', 'Term', 'Score', 'Max Score'],
+        bundle.grades.map((g) => [
+          g.gradedAt || '',
+          studentNameById.get(g.studentId) || g.studentId,
+          classNameById.get(g.classId) || g.classId,
+          g.subject,
+          g.assessmentName,
+          g.assessmentType,
+          g.term,
+          g.score,
+          g.maxScore,
+        ])
+      );
+    } else {
+      downloadCsv(
+        filename,
+        ['Month', 'Faculty', 'Base Salary', 'Allowance', 'Deduction', 'Net Salary', 'Status', 'Paid Date'],
+        bundle.payroll.map((p) => [
+          p.month,
+          teacherNameById.get(p.teacherId) || p.teacherId,
+          p.baseSalary,
+          p.allowances,
+          p.deductions,
+          p.netPay,
+          p.paymentStatus,
+          p.paidAt || '',
+        ])
+      );
+    }
+    setBackupNotice(`Exported ${filename}`);
+    window.setTimeout(() => setBackupNotice(null), 3500);
+  };
 
   const handleCheckVersion = async () => {
     setCheckingVersion(true);
@@ -649,6 +819,137 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
           </div>
         </section>
       </div>
+
+      {isAdmin && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          {/* Backup & Export Center */}
+          <section className="scroll-mt-24 bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#1E293B] flex items-center gap-2">
+                  <FileJson className="w-4 h-4 text-[#1B4332]" />
+                  <span>Backup & Export Center</span>
+                </h2>
+                <p className="text-xs text-[#526071] mt-1">
+                  Download a complete JSON snapshot or individual CSV spreadsheets for offline archives.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleFullJsonBackup}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Full JSON Backup</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              {(
+                [
+                  { key: 'students', label: 'Students', count: bundle.students.length },
+                  { key: 'teachers', label: 'Faculty', count: bundle.teachers.length },
+                  { key: 'fees', label: 'Fee Ledger', count: bundle.fees.length },
+                  { key: 'attendance', label: 'Attendance', count: bundle.attendance.length },
+                  { key: 'grades', label: 'Grades', count: bundle.grades.length },
+                  { key: 'payroll', label: 'Payroll', count: bundle.payroll.length },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => handleExportDatasetCsv(item.key)}
+                  className="text-left rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] p-3 transition-colors"
+                >
+                  <div className="font-semibold text-[#1E293B] flex items-center justify-between gap-2">
+                    <span>{item.label}</span>
+                    <Download className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+                  </div>
+                  <div className="mt-1 font-mono text-[11px] text-[#526071] tabular-nums">
+                    {item.count} {item.count === 1 ? 'record' : 'records'} · CSV
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {backupNotice && (
+              <div className="text-xs font-medium text-[#1B4332]">{backupNotice}</div>
+            )}
+          </section>
+
+          {/* Activity Audit Log */}
+          <section className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#1E293B] flex items-center gap-2">
+                  <History className="w-4 h-4 text-[#1B4332]" />
+                  <span>Activity Audit Log</span>
+                </h2>
+                <p className="text-xs text-[#526071] mt-1">
+                  Recent account, grading, fee, payroll, and campus edits recorded on the server.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Filter activity category"
+                  value={auditCategoryFilter}
+                  onChange={(e) => setAuditCategoryFilter(e.target.value)}
+                  className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs text-[#1E293B]"
+                >
+                  <option value="all">All</option>
+                  <option value="Finance">Finance</option>
+                  <option value="Academics">Academics</option>
+                  <option value="Attendance">Attendance</option>
+                  <option value="Campus">Campus</option>
+                  <option value="Settings">Settings</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={!isOnline || loadingAudit}
+                  onClick={() => void loadAuditLogs()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingAudit ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            {auditError && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {auditError}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] divide-y divide-[#E5DFD3] max-h-64 overflow-y-auto">
+              {loadingAudit && auditLogs.length === 0 ? (
+                <div className="p-4 text-xs text-[#526071]">Loading recent activity...</div>
+              ) : filteredAuditLogs.length === 0 ? (
+                <div className="p-4 text-xs text-[#526071]">
+                  {isOnline
+                    ? 'No activity entries recorded for this filter yet.'
+                    : 'Connect to the internet to load the server activity log.'}
+                </div>
+              ) : (
+                filteredAuditLogs.map((entry) => (
+                  <div key={entry.id} className="px-3.5 py-2.5 text-xs flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#1E293B]">{entry.summary}</div>
+                      <div className="text-[11px] text-[#526071] mt-0.5">
+                        {entry.category || entry.action.replace(/_/g, ' ')}
+                        {entry.actorRole ? ` · ${entry.actorRole}` : ''}
+                      </div>
+                    </div>
+                    <span className="font-mono text-[11px] text-[#526071] tabular-nums shrink-0">
+                      {entry.createdAt.slice(0, 16).replace('T', ' ')}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

@@ -19,6 +19,8 @@ import { exportFeeLedgerPdf, exportFeeReceiptPdf } from '../services/pdfGenerato
 import type { PdfDesignSettings } from '../types/pdfTheme';
 import { FormModal } from './FormModal';
 import { PdfExportButton } from './PdfExportButton';
+import { ReminderQueueModal } from './ReminderQueueModal';
+import { buildFeeReminderQueue } from '../utils/reminders';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface FeesModuleProps {
@@ -69,6 +71,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('Bank Transfer');
+  const [showReminders, setShowReminders] = useState(false);
 
   const orderedClasses = useMemo(
     () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
@@ -106,6 +109,11 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       return (cls?.gradeLevel || '').trim().toLowerCase() === gradeNeedle;
     });
   }, [bundle.fees, filterGradeLevel, filterSectionId, studentById, classById]);
+
+  const feeReminderItems = useMemo(
+    () => (canManageFees ? buildFeeReminderQueue(bundle, { invoiceFilter: scopedInvoices }) : []),
+    [bundle, scopedInvoices, canManageFees]
+  );
 
   const statusCounts = useMemo(() => {
     const counts = {
@@ -294,6 +302,16 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {canManageFees && feeReminderItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowReminders(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/25 bg-white hover:bg-[#F3EFE6] px-3.5 py-2.5 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[42px]"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Reminders ({feeReminderItems.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCsv}
@@ -882,6 +900,18 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           </table>
         </div>
       </div>
+
+      <ReminderQueueModal
+        open={showReminders}
+        instituteId={bundle.institute.id}
+        instituteName={bundle.institute.name}
+        category="fees"
+        title="Fee Reminder Queue"
+        subtitle="Overdue balances appear first. Launching WhatsApp marks the reminder sent for today."
+        dateIso={new Date().toISOString().slice(0, 10)}
+        items={feeReminderItems}
+        onClose={() => setShowReminders(false)}
+      />
     </div>
   );
 };
