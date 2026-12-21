@@ -118,6 +118,14 @@ export interface SubjectRecord {
   createdAt: string;
 }
 
+export type GuardianRelation = 'parent' | 'guardian';
+
+export interface StudentSectionHistoryEntry {
+  classId: string;
+  from: string; // YYYY-MM (inclusive start, empty string if from enrollment)
+  to?: string; // YYYY-MM (inclusive end, omitted if current)
+}
+
 export interface StudentRecord {
   id: string;
   instituteId: string;
@@ -127,6 +135,7 @@ export interface StudentRecord {
   section: string;
   rollNo: string;
   phone?: string;
+  guardianRelation?: GuardianRelation;
   guardianName: string;
   guardianEmail: string;
   guardianPhone: string;
@@ -136,6 +145,7 @@ export interface StudentRecord {
   photoUrl?: string;
   photoKey?: string;
   monthlyFee?: number;
+  sectionHistory?: StudentSectionHistoryEntry[];
   status: 'active' | 'inactive';
 }
 
@@ -168,6 +178,30 @@ export interface GradeRecord {
   teacherId: string;
   remarks?: string;
   gradedAt: string;
+}
+
+export interface ClassTestSubject {
+  subject: string;
+  maxScore: number;
+}
+
+export type ClassTestStatus = 'scheduled' | 'conducted';
+
+export interface ClassTest {
+  id: string;
+  instituteId: string;
+  classId: string;
+  title: string;
+  assessmentType: AssessmentType;
+  term: string;
+  testDate: string; // YYYY-MM-DD
+  subjects: ClassTestSubject[];
+  passingScore?: number;
+  status?: ClassTestStatus;
+  notes?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface HomeworkAssignment {
@@ -280,6 +314,7 @@ export interface InstituteBundle {
   attendance: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
   grades: GradeRecord[];
+  classTests?: ClassTest[];
   homework: HomeworkAssignment[];
   fees: FeeInvoice[];
   teachers: TeacherProfile[];
@@ -306,6 +341,8 @@ export interface PendingSyncMutation {
     | 'UPSERT_GRADE'
     | 'UPSERT_BATCH_GRADES'
     | 'DELETE_GRADE'
+    | 'UPSERT_CLASS_TEST'
+    | 'DELETE_CLASS_TEST'
     | 'UPSERT_HOMEWORK'
     | 'TOGGLE_HOMEWORK_SUBMISSION'
     | 'UPSERT_FEE'

@@ -493,7 +493,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                         {instituteName}
                       </div>
                       <div className="text-[10px] text-[#526071] mt-0.5">
-                        {effective.customHeaderTagline || contextTitle || 'Academic & Ledger Report'}
+                        {effective.customHeaderTagline || contextTitle || 'Examination Roll Number Slips'}
                       </div>
                     </div>
                     {effective.headerBadgeText.trim() && (
@@ -522,7 +522,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                     >
                       <div className="text-sm font-bold leading-tight">{instituteName}</div>
                       <div className="text-[10px] opacity-85 mt-1">
-                        {effective.customHeaderTagline || contextTitle || 'Academic Report'}
+                        {effective.customHeaderTagline || contextTitle || 'Examination Roll Number Slips'}
                       </div>
                     </div>
                     <div className="w-1.5" style={{ backgroundColor: effective.accentColor }} />
@@ -584,7 +584,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                       <div>
                         <div className="text-sm font-bold leading-tight">{instituteName}</div>
                         <div className="text-[10px] opacity-85 mt-1">
-                          {effective.customHeaderTagline || contextTitle || 'Academic & Ledger Report'}
+                          {effective.customHeaderTagline || contextTitle || 'Examination Roll Number Slips'}
                         </div>
                       </div>
                       {effective.mode === 'pro' && effective.headerBadgeText.trim() && (
@@ -607,87 +607,229 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                 </div>
               )}
 
-              {/* Preview Body */}
-              <div className="p-4 flex-1 space-y-3 relative">
-                {effective.mode === 'pro' && (
-                  <div className="grid grid-cols-3 gap-2">
-                    {[
-                      { label: 'Total', value: 'Rs 24k', color: effective.primaryColor },
-                      { label: 'Paid', value: 'Rs 18k', color: effective.secondaryColor },
-                      { label: 'Due', value: 'Rs 6k', color: effective.accentColor },
-                    ].map((card) => (
-                      <div
-                        key={card.label}
-                        className="rounded-md overflow-hidden border border-[#E5DFD3]"
-                        style={{ backgroundColor: effective.tintColor }}
-                      >
-                        <div className="h-1" style={{ backgroundColor: card.color }} />
-                        <div className="px-2 py-1.5">
-                          <div className="text-[8px] uppercase text-[#526071]">{card.label}</div>
-                          <div className="text-[11px] font-bold" style={{ color: card.color }}>
-                            {card.value}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Sample Table */}
+              {/* Preview Body: Live Roll Number Slip Preview */}
+              <div className="p-3.5 flex-1 space-y-2.5 relative">
+                {/* Primary Detailed Roll Number Slip */}
                 <div
-                  className="rounded-md overflow-hidden text-[9px]"
+                  className="rounded-lg bg-white overflow-hidden"
                   style={{
                     border:
                       effective.borderStyle === 'none' && effective.mode === 'pro'
-                        ? 'none'
-                        : '1px solid #CBD5E1',
+                        ? '1px solid #E2E8F0'
+                        : `1.5px solid ${effective.primaryColor}`,
+                  }}
+                >
+                  {/* Slip Header Band */}
+                  <div
+                    className="relative px-3 py-2 flex items-center justify-between gap-2 overflow-hidden"
+                    style={{
+                      backgroundColor: effective.primaryColor,
+                      color: effective.headerTextColor,
+                      borderLeft:
+                        effective.mode === 'pro' && effective.layout === 'executive'
+                          ? `4px solid ${effective.accentColor}`
+                          : undefined,
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold leading-tight truncate">
+                        {instituteName}
+                      </div>
+                      <div className="text-[7.5px] opacity-85 truncate">
+                        {effective.mode === 'pro' && effective.headerBadgeText.trim()
+                          ? `${effective.headerBadgeText.trim().toUpperCase()} · `
+                          : ''}
+                        Examination Roll Number Slip
+                      </div>
+                    </div>
+                    <div
+                      className="rounded-md px-2 py-1 text-[8.5px] font-bold font-mono shrink-0 shadow-xs"
+                      style={{
+                        backgroundColor:
+                          effective.mode === 'pro' ? effective.accentColor : '#FFFFFF',
+                        color:
+                          effective.mode === 'pro' ? '#FFFFFF' : effective.primaryColor,
+                      }}
+                    >
+                      ROLL: C10A-01
+                    </div>
+                  </div>
+
+                  {effective.mode === 'pro' && effective.multiColorRibbon && (
+                    <div className="flex h-0.5 w-full">
+                      <span className="flex-1" style={{ backgroundColor: effective.primaryColor }} />
+                      <span className="flex-1" style={{ backgroundColor: effective.secondaryColor }} />
+                      <span className="flex-1" style={{ backgroundColor: effective.accentColor }} />
+                    </div>
+                  )}
+
+                  {/* Slip Content Area (Strict Non-Overlap Photo + Right Details) */}
+                  <div className="p-2.5 space-y-2">
+                    <div className="flex items-start gap-2.5">
+                      {/* Clean Framed Student Photo — no lines overlay */}
+                      <div
+                        className="relative z-10 w-11 h-[52px] rounded-md shrink-0 flex flex-col items-center justify-center overflow-hidden"
+                        style={{
+                          backgroundColor: effective.tintColor,
+                          border: `1.5px solid ${effective.primaryColor}`,
+                        }}
+                      >
+                        <svg
+                          viewBox="0 0 36 40"
+                          className="w-7 h-8"
+                          aria-hidden="true"
+                        >
+                          <circle cx="18" cy="13" r="6.5" fill={effective.primaryColor} opacity="0.85" />
+                          <path
+                            d="M6 34c0-6.5 5.4-11 12-11s12 4.5 12 11"
+                            fill={effective.secondaryColor}
+                            opacity="0.8"
+                          />
+                        </svg>
+                        <span
+                          className="text-[6px] font-bold tracking-wider uppercase leading-none"
+                          style={{ color: effective.primaryColor }}
+                        >
+                          AT
+                        </span>
+                      </div>
+
+                      {/* Right-hand Student Metadata Column */}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5 border-b border-[#E2E8F0] pb-1">
+                          <span className="text-[10.5px] font-bold text-[#1E293B] truncate">
+                            Ayaan Tariq
+                          </span>
+                          <span
+                            className="text-[6.5px] font-bold uppercase tracking-wider shrink-0"
+                            style={{ color: effective.secondaryColor }}
+                          >
+                            Admit Card
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[7.8px]">
+                          <div className="truncate">
+                            <span className="font-semibold text-[#526071]">Class: </span>
+                            <span className="text-[#1E293B]">Grade 10 - A</span>
+                          </div>
+                          <div className="truncate">
+                            <span className="font-semibold text-[#526071]">Adm No: </span>
+                            <span className="font-mono text-[#1E293B]">ADM-2026-001</span>
+                          </div>
+                          <div className="truncate">
+                            <span className="font-semibold text-[#526071]">Parent: </span>
+                            <span className="text-[#1E293B]">Tariq Mehmood</span>
+                          </div>
+                          <div className="truncate">
+                            <span className="font-semibold text-[#526071]">Contact: </span>
+                            <span className="font-mono text-[#1E293B]">0300-1234567</span>
+                          </div>
+                          <div className="truncate">
+                            <span className="font-semibold text-[#526071]">Date: </span>
+                            <span className="text-[#1E293B]">Oct 15 · 9:00 AM</span>
+                          </div>
+                          <div className="truncate">
+                            <span className="font-semibold text-[#526071]">Room: </span>
+                            <span className="text-[#1E293B]">Main Hall A</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Instructions Band placed strictly below photo & metadata */}
+                    <div
+                      className="rounded px-2 py-1 text-[7px] text-[#526071] flex items-center gap-1.5"
+                      style={{
+                        backgroundColor: effective.tintColor,
+                        borderLeft: `2.5px solid ${effective.secondaryColor}`,
+                      }}
+                    >
+                      <span className="truncate">
+                        Note: Bring this roll number slip to every paper along with your ID card.
+                      </span>
+                    </div>
+
+                    {effective.showSignatures && (
+                      <div className="flex justify-between pt-2.5 text-[7px] text-[#526071]">
+                        <div className="border-t border-[#94A3B8] pt-0.5 w-20">
+                          Candidate Signature
+                        </div>
+                        <div className="border-t border-[#94A3B8] pt-0.5 w-24 text-right">
+                          Controller of Exams
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Dashed Cut Divider */}
+                <div className="flex items-center gap-2 text-[6.5px] uppercase tracking-widest text-[#94A3B8]">
+                  <span className="flex-1 border-t border-dashed border-[#CBD5E1]" />
+                  <span>Cut Here</span>
+                  <span className="flex-1 border-t border-dashed border-[#CBD5E1]" />
+                </div>
+
+                {/* Secondary Compact Slip Preview (Guardian Variant) */}
+                <div
+                  className="rounded-lg overflow-hidden"
+                  style={{
+                    backgroundColor: effective.stripedRows ? effective.tintColor : '#FFFFFF',
+                    border:
+                      effective.borderStyle === 'none' && effective.mode === 'pro'
+                        ? '1px solid #E2E8F0'
+                        : `1px solid ${effective.primaryColor}80`,
                   }}
                 >
                   <div
-                    className="grid grid-cols-4 font-bold px-2 py-1.5"
+                    className="px-3 py-1.5 flex items-center justify-between gap-2"
                     style={{
                       backgroundColor: effective.primaryColor,
                       color: effective.headerTextColor,
                     }}
                   >
-                    <span>Item</span>
-                    <span>Class</span>
-                    <span>Amount</span>
-                    <span>Status</span>
-                  </div>
-                  {[
-                    ['Ali Hassan', 'Grade 10-A', 'Rs 3,500', 'PAID'],
-                    ['Sara Khan', 'Grade 10-A', 'Rs 3,500', 'PARTIAL'],
-                    ['Zain Ahmed', 'Grade 9-B', 'Rs 3,000', 'PAID'],
-                  ].map((row, i) => (
-                    <div
-                      key={row[0]}
-                      className="grid grid-cols-4 px-2 py-1.5 text-[#1E293B]"
+                    <span className="text-[8.5px] font-bold truncate">{instituteName}</span>
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[7.5px] font-bold font-mono"
                       style={{
                         backgroundColor:
-                          effective.stripedRows && i % 2 === 1 ? effective.tintColor : '#FFFFFF',
-                        borderTop:
-                          effective.borderStyle === 'none' && effective.mode === 'pro'
-                            ? 'none'
-                            : '1px solid #E2E8F0',
+                          effective.mode === 'pro' ? effective.accentColor : '#FFFFFF',
+                        color:
+                          effective.mode === 'pro' ? '#FFFFFF' : effective.primaryColor,
                       }}
                     >
-                      <span className="truncate">{row[0]}</span>
-                      <span className="truncate">{row[1]}</span>
-                      <span className="font-semibold">{row[2]}</span>
-                      <span style={{ color: effective.secondaryColor }} className="font-bold">
-                        {row[3]}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {effective.showSignatures && (
-                  <div className="flex justify-between pt-6 text-[8px] text-[#526071]">
-                    <div className="border-t border-[#94A3B8] pt-1 w-24">Prepared By</div>
-                    <div className="border-t border-[#94A3B8] pt-1 w-24 text-right">Principal</div>
+                      ROLL: C10A-02
+                    </span>
                   </div>
-                )}
+                  <div className="p-2 flex items-center gap-2.5">
+                    <div
+                      className="w-8 h-9 rounded shrink-0 flex items-center justify-center text-[7px] font-bold"
+                      style={{
+                        backgroundColor: '#FFFFFF',
+                        color: effective.primaryColor,
+                        border: `1px solid ${effective.primaryColor}`,
+                      }}
+                    >
+                      SS
+                    </div>
+                    <div className="min-w-0 flex-1 grid grid-cols-2 gap-x-2 text-[7.5px]">
+                      <div className="font-bold text-[#1E293B] truncate col-span-2">
+                        Sara Siddiqui
+                      </div>
+                      <div className="truncate">
+                        <span className="font-semibold text-[#526071]">Class: </span>
+                        <span>Grade 10 - A</span>
+                      </div>
+                      <div className="truncate">
+                        <span className="font-semibold text-[#526071]">Adm No: </span>
+                        <span className="font-mono">ADM-2026-002</span>
+                      </div>
+                      <div className="truncate col-span-2">
+                        <span className="font-semibold text-[#526071]">Guardian: </span>
+                        <span>Ayesha Siddiqui</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* Footer */}

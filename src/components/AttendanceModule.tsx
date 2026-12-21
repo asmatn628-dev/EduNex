@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarX2,
@@ -9,6 +9,7 @@ import {
   Clock,
   Download,
   Edit3,
+  Loader2,
   Lock,
   MessageCircle,
   Plus,
@@ -40,6 +41,7 @@ import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
 import { PdfExportButton } from './PdfExportButton';
 import { useSystemBack } from '../hooks/useSystemBack';
+import { getGuardianRelationLabel } from '../utils/studentIdentity';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface AttendanceModuleProps {
@@ -65,6 +67,14 @@ interface AttendanceModuleProps {
       onCreated: (res: QuickAddCreatedResult) => void;
     }
   ) => void;
+  onLoadAttendanceScope?: (params: {
+    date?: string;
+    month?: string;
+    sectionId?: string;
+    includeTeachers?: boolean;
+    includeLeaves?: boolean;
+  }) => void;
+  loadingAttendance?: boolean;
 }
 
 export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
@@ -81,6 +91,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   isClassIncharge = true,
   onMarkTeacherAttendance,
   onQuickAdd,
+  onLoadAttendanceScope,
+  loadingAttendance = false,
 }) => {
   const isTeacher = effectiveRole === 'teacher';
   const canTakeStudentRollCall = effectiveRole === 'admin' || (isTeacher && isClassIncharge);
@@ -120,6 +132,27 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const [leaveEndDate, setLeaveEndDate] = useState(selectedDate);
   const [leaveReason, setLeaveReason] = useState('');
   const [leaveReviewNotes, setLeaveReviewNotes] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!onLoadAttendanceScope) return;
+    if (subTab === 'myattendance') {
+      onLoadAttendanceScope({
+        date: myAttDate,
+        includeTeachers: true,
+      });
+    } else if (subTab === 'leaves') {
+      onLoadAttendanceScope({
+        month: selectedDate.slice(0, 7),
+        includeLeaves: true,
+      });
+    } else {
+      onLoadAttendanceScope({
+        date: selectedDate,
+        sectionId: selectedClassId !== 'all' ? selectedClassId : undefined,
+        includeLeaves: true,
+      });
+    }
+  }, [onLoadAttendanceScope, selectedDate, myAttDate, selectedClassId, subTab]);
 
   const shiftSelectedDate = (daysDelta: number) => {
     const base = new Date(`${selectedDate}T12:00:00Z`);
@@ -285,7 +318,9 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           rollNo: stu.rollNo,
           admissionNo: stu.admissionNo,
           studentName: stu.fullName,
-          parentName: stu.guardianName || '',
+          parentName: stu.guardianName
+            ? `${getGuardianRelationLabel(stu)}: ${stu.guardianName}`
+            : '',
           className: cls?.name || stu.section,
           status: rec?.status || 'unmarked',
           note: rec?.note || '',
@@ -588,8 +623,9 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   setSelectedDate(new Date().toISOString().slice(0, 10));
                   setPage(1);
                 }}
-                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1B4332] min-h-[42px]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1B4332] min-h-[42px]"
               >
+                {loadingAttendance && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Today
               </button>
             </div>
@@ -710,7 +746,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                             )}
                           </div>
                           <div className="text-xs text-[#526071] mt-0.5 truncate">
-                            {student.guardianName || '—'}
+                            {getGuardianRelationLabel(student)}: {student.guardianName || '—'}
                           </div>
                           <div className="text-xs text-[#526071] mt-0.5 tabular-nums">
                             Previous:{' '}
@@ -805,7 +841,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                             <a
                               href={buildWhatsAppLink(
                                 student.guardianPhone,
-                                `Hello ${student.guardianName}, attendance update from ${bundle.institute.name} for ${student.fullName} (${selectedDate}): Status is ${
+                                `Hello ${student.guardianName || getGuardianRelationLabel(student)}, attendance update from ${bundle.institute.name} for ${student.fullName} (${selectedDate}): Status is ${
                                   currentStatus ? currentStatus.toUpperCase() : 'UNMARKED'
                                 }. Term attendance is ${summary.rate}%.`
                               )}
@@ -882,7 +918,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
-                      <span>Send Guardian WhatsApp</span>
+                      <span>Send {getGuardianRelationLabel(student)} WhatsApp</span>
                     </a>
                   </div>
                 ))}
@@ -1164,8 +1200,9 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                       setMyAttDate(todayIso);
                       setMyAttNote('');
                     }}
-                    className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332]"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332]"
                   >
+                    {loadingAttendance && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     Today
                   </button>
                 </div>

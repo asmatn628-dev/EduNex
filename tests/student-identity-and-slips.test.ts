@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  formatGuardianWithName,
+  generateNextAdmissionNo,
+  getGuardianRelationLabel,
+  normalizeGuardianRelation,
+  resolveStudentAdmissionNo,
+} from '../src/utils/studentIdentity.ts';
+import {
+  boxesOverlap,
+  computeRollSlipLayoutGeometry,
+  type RectBox,
+} from '../src/utils/rollSlipLayout.ts';
+
+test('guardian relation defaults to parent and normalizes guardian cleanly', () => {
+  assert.equal(normalizeGuardianRelation(undefined), 'parent');
+  assert.equal(normalizeGuardianRelation(''), 'parent');
+  assert.equal(normalizeGuardianRelation('Parent'), 'parent');
+  assert.equal(normalizeGuardianRelation('GUARDIAN'), 'guardian');
+  assert.equal(normalizeGuardianRelation('guardian'), 'guardian');
+
+  assert.equal(getGuardianRelationLabel(undefined), 'Parent');
+  assert.equal(getGuardianRelationLabel({ guardianRelation: 'parent' }), 'Parent');
+  assert.equal(getGuardianRelationLabel({ guardianRelation: 'guardian' }), 'Guardian');
+
+  assert.equal(
+    formatGuardianWithName({ guardianName: 'Tariq Mehmood', guardianRelation: undefined }),
+    'Parent: Tariq Mehmood'
+  );
+  assert.equal(
+    formatGuardianWithName({ guardianName: 'Ayesha Khan', guardianRelation: 'guardian' }),
+    'Guardian: Ayesha Khan'
+  );
+});
+
+test('generateNextAdmissionNo generates sequential collision-free ADM numbers', () => {
+  const first = generateNextAdmissionNo({ students: [], year: 2026 });
+  assert.equal(first, 'ADM-2026-001');
+
+  const second = generateNextAdmissionNo({
+    students: [
+      { id: 's1', admissionNo: 'ADM-2026-001' },
+      { id: 's2', admissionNo: 'ADM-2026-004' },
+    ],
+    year: 2026,
+  });
+  assert.equal(second, 'ADM-2026-005');
+
+  // Legacy 4-digit timestamp admission numbers shouldn't jump sequence to 9999
+  const withLegacy = generateNextAdmissionNo({
+    students: [
+      { id: 's1', admissionNo: 'ADM-2026-002' },
+      { id: 's2', admissionNo: 'ADM-8492' },
+    ],
+    year: 2026,
+  });
+  assert.equal(withLegacy, 'ADM-2026-003');
+
+  // Keeps existing on edit when provided or existing, otherwise auto-generates
+  assert.equal(
+    resolveStudentAdmissionNo({
+      requestedAdmissionNo: '',
+      existingAdmissionNo: 'ADM-2026-002',
+      students: [{ id: 's1', admissionNo: 'ADM-2026-002' }],
+      excludeStudentId: 's1',
+      year: 2026,
+    }),
+    'ADM-2026-002'
+  );
+  assert.equal(
+    resolveStudentAdmissionNo({
+      requestedAdmissionNo: '',
+      existingAdmissionNo: '',
+      students: [{ id: 's1', admissionNo: '' }],
+      excludeStudentId: 's1',
+      year: 2026,
+    }),
+    'ADM-2026-001'
+  );
+});
+
+test('roll slip layout guarantees zero overlap between photo, ribbon, instructions, and signatures', () => {
+  const pageH = 841.89;
+  const pageW = 595.28;
+  const marginX = 32;
+  const marginTop = 28;
+  const marginBottom = 42;
+  const gap = 14;
+  const slipW = pageW - marginX * 2;
+
+  for (const perPage of [2, 3, 4] as const) {
+    const availH = pageH - marginTop - marginBottom - gap * (perPage - 1);
+    const slipH = availH / perPage;
+    for (const hasRibbon of [false, true]) {
+      for (const metaRowCount of [1, 2, 3, 4]) {
+        for (const hasInstructions of [false, true]) {
+          for (const showSignatures of [false, true]) {
+            const g = computeRollSlipLayoutGeometry({
+              slipY: marginTop,
+              slipH,
+              marginX,
+              slipW,
+              perPage,
+              hasRibbon,
+              showPhoto: true,
+              metaRowCount,
+              hasInstructions,
+              showSignatures,
+            });
+
+            assert.ok(g.photoRect, 'photoRect should exist when showPhoto is true');
+            const photo = g.photoRect;
+
+            // Photo must sit strictly below header + ribbon
+            assert.ok(
+              photo.y >= g.ribbonY + g.ribbonH,
+              `perPage=${perPage} photo.y (${photo.y}) below header+ribbon (${g.ribbonY + g.ribbonH})`
+            );
+
+            // Text column must sit strictly to the right of photo
+            assert.ok(
+              g.textX >= photo.x + photo.w + 8,
+              `perPage=${perPage} textX (${g.textX}) right of photo (${photo.x + photo.w})`
+            );
+
+            // Instructions box must NEVER overlap student photo
+            if (g.instructionsRect) {
+              assert.equal(
+                boxesOverlap(photo, g.instructionsRect),
+                false,
+                `perPage=${perPage} rows=${metaRowCount}: instructions overlaps photo! photo=${JSON.stringify(
+                  photo
+                )}, instr=${JSON.stringify(g.instructionsRect)}`
+              );
+              assert.ok(
+                g.instructionsRect.y >= photo.y + photo.h,
+                `perPage=${perPage}: instructions.y (${g.instructionsRect.y}) must be >= photo bottom (${
+                  photo.y + photo.h
+                })`
+              );
+            }
+
+            // Signature line must sit below photo and instructions and inside slip
+            if (g.signatureY !== null) {
+              const sigLineBox: RectBox = {
+                x: marginX + 14,
+                y: g.signatureY - 2,
+                w: slipW - 28,
+                h: 12,
+              };
+              assert.equal(
+                boxesOverlap(photo, sigLineBox),
+                false,
+                `perPage=${perPage}: signature line overlaps photo`
+              );
+              if (g.instructionsRect) {
+                assert.ok(
+                  g.signatureY >= g.instructionsRect.y + g.instructionsRect.h + 2,
+                  `perPage=${perPage}: signatureY (${g.signatureY}) below instructions (${
+                    g.instructionsRect.y + g.instructionsRect.h
+                  })`
+                );
+              }
+              assert.ok(
+                g.signatureY + 10 <= marginTop + slipH,
+                `perPage=${perPage}: signature fits inside slipH`
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+});

@@ -1,13 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Award,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Download,
   Edit3,
+  Eye,
   FileDown,
   FileText,
   MessageCircle,
   Paperclip,
+  Play,
   Plus,
   RotateCcw,
   Search,
@@ -19,6 +25,7 @@ import { FormModal } from './FormModal';
 import { useSystemBack } from '../hooks/useSystemBack';
 import type {
   AssessmentType,
+  ClassTest,
   GradeRecord,
   HomeworkAssignment,
   InstituteBundle,
@@ -31,6 +38,7 @@ import {
   computeStudentGpaSummary,
 } from '../utils/grading';
 import {
+  exportClassTestMarksheetPdf,
   exportGradebookPdf,
   exportSectionTestReportPdf,
   exportStudentReportCardPdf,
@@ -56,6 +64,12 @@ import {
   getEffectiveSectionSubjects,
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
+import {
+  buildBatchGradesFromTestForm,
+  buildInitialTestFormState,
+  resolveSavedClassTests,
+  type ResolvedClassTest,
+} from '../utils/classTests';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface GradesAndHomeworkModuleProps {
@@ -65,6 +79,18 @@ interface GradesAndHomeworkModuleProps {
   focusedStudentId?: string;
   onSaveGrade: (grade: Partial<GradeRecord>) => void;
   onSaveBatchGrades?: (entries: Array<Partial<GradeRecord>>) => void;
+  onSaveClassTest?: (test: Partial<ClassTest>) => void;
+  onDeleteClassTest?: (payload: {
+    id: string;
+    classId?: string;
+    title?: string;
+    deleteGrades?: boolean;
+  }) => void;
+  onSaveClassTestAndGrades?: (
+    test: Partial<ClassTest>,
+    entries: Array<Partial<GradeRecord>>,
+    notice: string
+  ) => void;
   onDeleteGrade: (id: string) => void;
   onSaveHomework: (hw: Partial<HomeworkAssignment>) => void;
   onToggleHomework: (
@@ -92,6 +118,9 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   focusedStudentId,
   onSaveGrade,
   onSaveBatchGrades,
+  onSaveClassTest,
+  onDeleteClassTest,
+  onSaveClassTestAndGrades,
   onDeleteGrade,
   onSaveHomework,
   onToggleHomework,
@@ -178,8 +207,9 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [gMaxScore, setGMaxScore] = useState('100');
   const [gRemarks, setGRemarks] = useState('');
 
-  // Class Test Batch Builder state (Class + Section + multi-subject + per-subject max marks)
+  // Class Test Batch Builder & Conduct state
   const [showClassTestForm, setShowClassTestForm] = useState(false);
+  const [editingClassTestId, setEditingClassTestId] = useState<string | null>(null);
   const [testGradeLevel, setTestGradeLevel] = useState(bundle.classes[0]?.gradeLevel || '');
   const [testClassId, setTestClassId] = useState(bundle.classes[0]?.id || '');
   const [testSelectedSubjects, setTestSelectedSubjects] = useState<TestSubjectConfig[]>(() =>
@@ -191,10 +221,17 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [testType, setTestType] = useState<AssessmentType>('test');
   const [testTerm, setTestTerm] = useState('Term 3');
   const [testDate, setTestDate] = useState(new Date().toISOString().slice(0, 10));
+  const [testPassingScoreInput, setTestPassingScoreInput] = useState('60');
+  const [testNotes, setTestNotes] = useState('');
+  const [skipMarksMode, setSkipMarksMode] = useState(false);
+  const [testModalStudentSearch, setTestModalStudentSearch] = useState('');
   // Keyed by `${studentId}::${subject.toLowerCase()}`
   const [testScores, setTestScores] = useState<Record<string, string>>({});
   const [testRemarks, setTestRemarks] = useState<Record<string, string>>({});
+  const [existingGradeIds, setExistingGradeIds] = useState<Record<string, string>>({});
   const [testNotice, setTestNotice] = useState<string | null>(null);
+  const [testStatusFilter, setTestStatusFilter] = useState<'all' | 'pending' | 'conducted'>('all');
+  const [expandedTestId, setExpandedTestId] = useState<string | null>(null);
 
   // Homework creation / edit modal state (with R2 attachment)
   const [showAddHw, setShowAddHw] = useState(false);
@@ -320,6 +357,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         ? bundle.classes.find((c) => c.id === selectedClassId)
         : undefined) || bundle.classes[0];
     const clsId = targetCls?.id || '';
+    setEditingClassTestId(null);
     setTestGradeLevel(targetCls?.gradeLevel || '');
     setTestClassId(clsId);
     setTestCustomSubjectInput('');
@@ -328,8 +366,39 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     setTestType('test');
     setTestTerm(selectedTerm === 'all' ? 'Term 3' : selectedTerm);
     setTestDate(new Date().toISOString().slice(0, 10));
+    setTestPassingScoreInput('60');
+    setTestNotes('');
+    setSkipMarksMode(false);
+    setTestModalStudentSearch('');
     setTestScores({});
     setTestRemarks({});
+    setExistingGradeIds({});
+    setShowClassTestForm(true);
+  };
+
+  const openConductClassTestModal = (test: ResolvedClassTest) => {
+    const init = buildInitialTestFormState({
+      test,
+      grades: bundle.grades,
+    });
+    const matchedCls = bundle.classes.find((c) => c.id === init.classId);
+    setEditingClassTestId(init.editingClassTestId);
+    setTestGradeLevel(init.gradeLevel || matchedCls?.gradeLevel || '');
+    setTestClassId(init.classId);
+    setTestTitle(init.title);
+    setTestType(init.assessmentType);
+    setTestTerm(init.term);
+    setTestDate(init.testDate);
+    setTestPassingScoreInput(String(init.passingScore || 60));
+    setTestNotes(init.notes);
+    setTestSelectedSubjects(init.subjects);
+    setTestScores(init.scores);
+    setTestRemarks(init.remarks);
+    setExistingGradeIds(init.existingGradeIds);
+    setTestCustomSubjectInput('');
+    setTestAutoFillNote(null);
+    setSkipMarksMode(false);
+    setTestModalStudentSearch('');
     setShowClassTestForm(true);
   };
 
@@ -399,7 +468,21 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     [bundle.students, testClassId]
   );
 
-  const activeTestPassingScore = 60;
+  const filteredModalStudents = useMemo(() => {
+    const q = testModalStudentSearch.trim().toLowerCase();
+    if (!q) return testSectionStudents;
+    return testSectionStudents.filter(
+      (s) =>
+        s.fullName.toLowerCase().includes(q) ||
+        s.rollNo.toLowerCase().includes(q) ||
+        s.admissionNo.toLowerCase().includes(q)
+    );
+  }, [testSectionStudents, testModalStudentSearch]);
+
+  const activeTestPassingScore = Math.max(
+    1,
+    Math.min(100, Number(testPassingScoreInput) || 60)
+  );
 
   const getTestScoreKey = (studentId: string, subject: string) =>
     `${studentId}::${subject.trim().toLowerCase()}`;
@@ -511,7 +594,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
   const handleBatchTestSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!testTitle.trim() || !testClassId || testSelectedSubjects.length === 0) return;
+    const trimmedTitle = testTitle.trim();
+    if (!trimmedTitle || !testClassId || testSelectedSubjects.length === 0) return;
     const cleanedSubjects = testSelectedSubjects
       .map((cfg) => ({
         subject: cfg.subject.trim(),
@@ -520,50 +604,77 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       .filter((cfg) => Boolean(cfg.subject));
     if (cleanedSubjects.length === 0) return;
 
-    const entries: Array<Partial<GradeRecord>> = [];
-    for (const stu of testSectionStudents) {
-      const remark = (testRemarks[stu.id] || '').trim();
-      for (const cfg of cleanedSubjects) {
-        const rawVal = testScores[getTestScoreKey(stu.id, cfg.subject)];
-        if (rawVal === undefined || rawVal.trim() === '') continue;
-        const numeric = Math.max(0, Math.min(cfg.maxScore, Number(rawVal)));
-        if (Number.isNaN(numeric)) continue;
-        entries.push({
-          studentId: stu.id,
-          classId: stu.classId,
-          subject: cfg.subject,
-          assessmentName: testTitle.trim(),
+    const entries = skipMarksMode
+      ? []
+      : buildBatchGradesFromTestForm({
+          students: testSectionStudents,
+          subjects: cleanedSubjects,
+          scores: testScores,
+          remarks: testRemarks,
+          existingGradeIds,
+          title: trimmedTitle,
           assessmentType: testType,
           term: testTerm,
-          score: numeric,
-          maxScore: cfg.maxScore,
-          remarks: remark,
-          gradedAt: testDate,
+          testDate,
         });
-      }
-    }
 
     // Always remember this section's subjects + total marks for the next test
-    saveLatestTestTemplate(testClassId, cleanedSubjects, testTitle.trim());
+    saveLatestTestTemplate(testClassId, cleanedSubjects, trimmedTitle);
 
-    if (entries.length === 0) return;
+    const savedTestId = editingClassTestId || `tst-${Date.now()}`;
+    const willRecordMarks = !skipMarksMode && entries.length > 0;
+    const classTestPayload: Partial<ClassTest> = {
+      id: savedTestId,
+      classId: testClassId,
+      title: trimmedTitle,
+      assessmentType: testType,
+      term: testTerm,
+      testDate,
+      subjects: cleanedSubjects,
+      passingScore: activeTestPassingScore,
+      status: willRecordMarks ? 'conducted' : 'scheduled',
+      notes: testNotes.trim() || undefined,
+    };
 
-    if (onSaveBatchGrades) {
-      onSaveBatchGrades(entries);
+    const studentsScored = new Set(entries.map((en) => en.studentId)).size;
+    const noticeMsg = willRecordMarks
+      ? `Saved "${trimmedTitle}" across ${cleanedSubjects.length} subject${
+          cleanedSubjects.length === 1 ? '' : 's'
+        } (${entries.length} marks for ${studentsScored} student${studentsScored === 1 ? '' : 's'}).`
+      : `Saved "${trimmedTitle}" as Pending Marks — open "Conduct / Enter Marks" anytime later to add student scores.`;
+
+    if (onSaveClassTestAndGrades) {
+      onSaveClassTestAndGrades(classTestPayload, entries, noticeMsg);
     } else {
-      for (const entry of entries) {
-        onSaveGrade(entry);
+      onSaveClassTest?.(classTestPayload);
+      if (willRecordMarks) {
+        if (onSaveBatchGrades) {
+          onSaveBatchGrades(entries);
+        } else {
+          for (const entry of entries) {
+            onSaveGrade(entry);
+          }
+        }
       }
     }
-    const studentsScored = new Set(entries.map((en) => en.studentId)).size;
-    setTestNotice(
-      `Saved "${testTitle.trim()}" across ${cleanedSubjects.length} subject${
-        cleanedSubjects.length === 1 ? '' : 's'
-      } (${entries.length} marks for ${studentsScored} student${studentsScored === 1 ? '' : 's'}).`
-    );
+
+    setTestNotice(noticeMsg);
+    setSubTab('testing');
+    setTestStatusFilter('all');
+    if (selectedClassId !== 'all' && selectedClassId !== testClassId) {
+      setSelectedClassId(testClassId);
+    }
+    if (willRecordMarks) {
+      setExpandedTestId(savedTestId);
+    }
+    setEditingClassTestId(null);
     setTestTitle('');
+    setTestNotes('');
+    setSkipMarksMode(false);
+    setTestModalStudentSearch('');
     setTestScores({});
     setTestRemarks({});
+    setExistingGradeIds({});
     setShowClassTestForm(false);
   };
 
@@ -654,6 +765,127 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     URL.revokeObjectURL(url);
   };
 
+  const resolvedTests = useMemo(
+    () =>
+      resolveSavedClassTests({
+        classTests: bundle.classTests,
+        grades: bundle.grades,
+        classes: bundle.classes,
+        students: bundle.students,
+      }),
+    [bundle.classTests, bundle.grades, bundle.classes, bundle.students]
+  );
+
+  const scopedSavedTests = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return resolvedTests.filter((t) => {
+      if (effectiveClassId !== 'all' && t.classId !== effectiveClassId) return false;
+      if (selectedTerm !== 'all' && t.term !== selectedTerm) return false;
+      if (
+        selectedSubjectFilter !== 'all' &&
+        !t.subjects.some(
+          (s) => s.subject.trim().toLowerCase() === selectedSubjectFilter.trim().toLowerCase()
+        )
+      ) {
+        return false;
+      }
+      if (q) {
+        const match =
+          t.title.toLowerCase().includes(q) ||
+          t.className.toLowerCase().includes(q) ||
+          (t.notes || '').toLowerCase().includes(q) ||
+          t.subjects.some((s) => s.subject.toLowerCase().includes(q)) ||
+          t.studentRows.some((r) => r.student.fullName.toLowerCase().includes(q));
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [resolvedTests, effectiveClassId, selectedTerm, selectedSubjectFilter, searchQuery]);
+
+  const filteredSavedTests = useMemo(() => {
+    if (testStatusFilter === 'all') return scopedSavedTests;
+    if (testStatusFilter === 'pending') {
+      return scopedSavedTests.filter((t) => t.testStatus === 'pending' || t.testStatus === 'partial');
+    }
+    return scopedSavedTests.filter((t) => t.testStatus === 'conducted');
+  }, [scopedSavedTests, testStatusFilter]);
+
+  const testingSummaryKpis = useMemo(() => {
+    const pendingCount = scopedSavedTests.filter(
+      (t) => t.testStatus === 'pending' || t.testStatus === 'partial'
+    ).length;
+    const conductedTests = scopedSavedTests.filter((t) => t.testStatus === 'conducted');
+    const gradedTests = scopedSavedTests.filter((t) => t.gradedStudentsCount > 0);
+    const avgPassRate =
+      gradedTests.length > 0
+        ? Math.round(gradedTests.reduce((sum, t) => sum + t.passRate, 0) / gradedTests.length)
+        : 0;
+    return {
+      total: scopedSavedTests.length,
+      pending: pendingCount,
+      conducted: conductedTests.length,
+      avgPassRate,
+    };
+  }, [scopedSavedTests]);
+
+  const handleExportSingleTestCsv = (test: ResolvedClassTest) => {
+    const slug = test.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const headers = [
+      ...(test.gradedStudentsCount > 0 ? ['Rank'] : []),
+      'Roll No',
+      'Admission No',
+      'Student',
+      ...test.subjects.map((s) => `${s.subject} (/${s.maxScore})`),
+      `Total (/${test.totalMaxMarks})`,
+      'Percentage',
+      'Grade',
+      'Standing',
+      'Remarks',
+    ];
+
+    if (test.gradedStudentsCount === 0) {
+      const roster = bundle.students
+        .filter((s) => s.classId === test.classId)
+        .sort(sortStudentsByRollNo);
+      downloadCsv(
+        `${bundle.institute.code.toLowerCase()}-${slug || 'class-test'}-blank`,
+        headers,
+        roster.map((s) => [
+          s.rollNo,
+          s.admissionNo,
+          s.fullName,
+          ...test.subjects.map(() => ''),
+          '',
+          '',
+          '',
+          'Pending Marks',
+          '',
+        ])
+      );
+      return;
+    }
+
+    downloadCsv(
+      `${bundle.institute.code.toLowerCase()}-${slug || 'class-test'}-results`,
+      headers,
+      test.studentRows.map((row, idx) => [
+        idx + 1,
+        row.student.rollNo,
+        row.student.admissionNo,
+        row.student.fullName,
+        ...test.subjects.map((cfg) => {
+          const entry = row.subjectScores[cfg.subject.toLowerCase()];
+          return entry ? entry.score : '';
+        }),
+        `${row.obtained}/${row.maxMarks}`,
+        `${row.percentage}%`,
+        row.letterGrade,
+        row.passed ? 'Pass' : 'Needs Support',
+        row.remarks,
+      ])
+    );
+  };
+
   // Class / Section Testing Report rows
   const activeClassObj =
     bundle.classes.find((c) => c.id === effectiveClassId) || bundle.classes[0];
@@ -740,7 +972,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 subTab === 'testing' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
               }`}
             >
-              Class Tests
+              Class Tests ({resolvedTests.length})
             </button>
           )}
           <button
@@ -1526,36 +1758,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           <FormModal
             isOpen={showClassTestForm && canEdit}
             onClose={() => setShowClassTestForm(false)}
-            title="New Class Test & Multi-Subject Marks"
-            subtitle={`Select class, section, and subjects with separate total marks. Pass threshold: ${activeTestPassingScore}%.`}
+            title={
+              editingClassTestId
+                ? `Conduct / Edit Test: ${testTitle || 'Class Test'}`
+                : 'New Class Test & Multi-Subject Marks'
+            }
+            subtitle={`Configure class, section, and subjects. Marks are optional now — save first and enter marks later when conducting.`}
             size="2xl"
           >
             <form onSubmit={handleBatchTestSubmit} className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-[#526071] font-mono tabular-nums">
-                  {batchTestSummary.scoredCount}/{batchTestSummary.totalCount} students scored (
-                  {batchTestSummary.entryCount} marks) · Mean{' '}
-                  <strong className="text-[#1E293B]">{batchTestSummary.meanPct}%</strong> · Pass rate{' '}
-                  <strong className="text-[#1B4332]">{batchTestSummary.passRate}%</strong>
-                </div>
-                <button
-                  type="button"
-                  disabled={testSelectedSubjects.length === 0 || testSectionStudents.length === 0}
-                  onClick={() => {
-                    const filled: Record<string, string> = {};
-                    for (const s of testSectionStudents) {
-                      for (const cfg of testSelectedSubjects) {
-                        filled[getTestScoreKey(s.id, cfg.subject)] = String(cfg.maxScore || 100);
-                      }
-                    }
-                    setTestScores(filled);
-                  }}
-                  className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-1.5 text-xs font-semibold text-[#1B4332] hover:bg-[#F3EFE6] disabled:opacity-50"
-                >
-                  Prefill Full Marks
-                </button>
-              </div>
-
               {/* Row 1: Class, Section, Test Title, Type, Term, Date */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
                 <div>
@@ -1683,6 +1894,49 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-2 text-xs font-mono"
                     />
                   </div>
+                </div>
+              </div>
+
+              {/* Optional Test Notes, Pass Mark & Defer Marks Mode */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+                <div className="lg:col-span-6">
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Syllabus / Instructions (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={280}
+                    value={testNotes}
+                    onChange={(e) => setTestNotes(e.target.value)}
+                    placeholder="e.g., Chapters 1–4, bring scientific calculator"
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-[#526071] mb-1">
+                    Pass %
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={testPassingScoreInput}
+                    onChange={(e) => setTestPassingScoreInput(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div className="lg:col-span-4">
+                  <label className="flex items-center gap-2.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 cursor-pointer hover:border-[#1B4332]">
+                    <input
+                      type="checkbox"
+                      checked={skipMarksMode}
+                      onChange={(e) => setSkipMarksMode(e.target.checked)}
+                      className="w-4 h-4 accent-[#1B4332] rounded"
+                    />
+                    <span className="text-xs font-semibold text-[#1E293B]">
+                      Skip marks now (conduct later)
+                    </span>
+                  </label>
                 </div>
               </div>
 
@@ -1843,142 +2097,673 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 )}
               </div>
 
-              {/* Row 3: Multi-Subject Marks Matrix */}
-              {!testClassId ? (
+              {/* Row 3: Multi-Subject Marks Matrix (or skipped notice) */}
+              {skipMarksMode ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-1">
+                  <div className="font-semibold">
+                    Marks entry paused — this test will be saved as Pending Marks.
+                  </div>
+                  <div className="text-amber-900">
+                    After saving, it appears immediately in Class Tests where you can print a blank marksheet PDF or click{' '}
+                    <strong>Conduct / Enter Marks</strong> whenever grading is ready.
+                  </div>
+                </div>
+              ) : !testClassId ? (
                 <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-5 text-xs text-[#526071]">
                   Please select a Class and Section above to load enrolled students.
                 </div>
               ) : testSelectedSubjects.length === 0 ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-                  Select at least one subject above to enter test marks.
+                  Select at least one subject above, or save this test plan.
                 </div>
               ) : testSectionStudents.length === 0 ? (
                 <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-5 text-xs text-[#526071]">
-                  No students enrolled in this class section yet. Enroll students first.
+                  No students enrolled in this section yet — you can still save the test now and enter marks later once students are enrolled.
                 </div>
               ) : (
-                <div className="overflow-x-auto border border-[#E5DFD3] rounded-xl">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-[11px] font-semibold text-[#526071]">
-                        <th className="py-2.5 px-3 whitespace-nowrap">Roll · Student</th>
-                        {testSelectedSubjects.map((cfg) => (
-                          <th key={cfg.subject} className="py-2.5 px-2.5 text-center whitespace-nowrap">
-                            <div>{cfg.subject}</div>
-                            <div className="font-mono text-[10px] text-[#1B4332]">
-                              / {cfg.maxScore}
-                            </div>
-                          </th>
-                        ))}
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Total / %</th>
-                        <th className="py-2.5 px-3 min-w-[140px]">Remarks</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E5DFD3] text-sm">
-                      {testSectionStudents.map((stu) => {
-                        let stuObtained = 0;
-                        let stuMax = 0;
-                        let hasAny = false;
-                        for (const cfg of testSelectedSubjects) {
-                          const raw = testScores[getTestScoreKey(stu.id, cfg.subject)] ?? '';
-                          if (raw.trim() !== '' && !Number.isNaN(Number(raw))) {
-                            stuObtained += Math.max(0, Math.min(cfg.maxScore, Number(raw)));
-                            stuMax += cfg.maxScore;
-                            hasAny = true;
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-[#526071] font-mono tabular-nums">
+                      {batchTestSummary.scoredCount}/{batchTestSummary.totalCount} students scored (
+                      {batchTestSummary.entryCount} marks) · Mean{' '}
+                      <strong className="text-[#1E293B]">{batchTestSummary.meanPct}%</strong> · Pass rate{' '}
+                      <strong className="text-[#1B4332]">{batchTestSummary.passRate}%</strong>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#526071] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={testModalStudentSearch}
+                          onChange={(e) => setTestModalStudentSearch(e.target.value)}
+                          placeholder="Filter students..."
+                          className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] pl-8 pr-2.5 py-1.5 text-xs focus:outline-none focus:border-[#1B4332]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={testSelectedSubjects.length === 0 || testSectionStudents.length === 0}
+                        onClick={() => {
+                          const filled: Record<string, string> = {};
+                          for (const s of testSectionStudents) {
+                            for (const cfg of testSelectedSubjects) {
+                              filled[getTestScoreKey(s.id, cfg.subject)] = String(cfg.maxScore || 100);
+                            }
                           }
-                        }
-                        const comp =
-                          hasAny && stuMax > 0 ? computeLetterAndGpa(stuObtained, stuMax) : null;
-                        const passed = comp ? comp.percentage >= activeTestPassingScore : false;
-                        return (
-                          <tr key={stu.id} className="hover:bg-[#FAF8F4]/70">
-                            <td className="py-2.5 px-3 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => onOpenStudent?.(stu.id)}
-                                className="text-left group"
-                              >
-                                <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
-                                  {stu.fullName}
-                                </div>
-                                <div className="font-mono text-[11px] text-[#526071]">
-                                  Roll {stu.rollNo} · {stu.admissionNo}
-                                </div>
-                              </button>
-                            </td>
-                            {testSelectedSubjects.map((cfg) => {
-                              const key = getTestScoreKey(stu.id, cfg.subject);
-                              return (
-                                <td key={cfg.subject} className="py-2.5 px-2 text-center">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={cfg.maxScore}
-                                    step={0.5}
-                                    value={testScores[key] ?? ''}
-                                    onChange={(e) =>
-                                      setTestScores((prev) => ({ ...prev, [key]: e.target.value }))
-                                    }
-                                    placeholder="—"
-                                    className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1.5 text-sm font-mono text-center"
-                                  />
-                                </td>
-                              );
-                            })}
-                            <td className="py-2.5 px-3 text-right font-mono text-xs whitespace-nowrap">
-                              {comp ? (
-                                <span
-                                  className={`font-semibold ${
-                                    passed ? 'text-[#16A34A]' : 'text-red-700'
-                                  }`}
-                                >
-                                  {stuObtained}/{stuMax} · {comp.percentage}% ({comp.letterGrade})
-                                </span>
-                              ) : (
-                                <span className="text-[#526071]">Skipped</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <input
-                                type="text"
-                                value={testRemarks[stu.id] || ''}
-                                onChange={(e) =>
-                                  setTestRemarks((prev) => ({ ...prev, [stu.id]: e.target.value }))
-                                }
-                                placeholder="Note..."
-                                className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
-                              />
+                          setTestScores(filled);
+                        }}
+                        className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-1.5 text-xs font-semibold text-[#1B4332] hover:bg-[#F3EFE6] disabled:opacity-50"
+                      >
+                        Prefill Full Marks
+                      </button>
+                      {batchTestSummary.entryCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTestScores({})}
+                          className="rounded-lg border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-xs font-medium text-[#526071] hover:text-red-700"
+                        >
+                          Clear Marks
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto border border-[#E5DFD3] rounded-xl">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-[11px] font-semibold text-[#526071]">
+                          <th className="py-2.5 px-3 whitespace-nowrap">Roll · Student</th>
+                          {testSelectedSubjects.map((cfg) => (
+                            <th key={cfg.subject} className="py-2.5 px-2.5 text-center whitespace-nowrap">
+                              <div>{cfg.subject}</div>
+                              <div className="font-mono text-[10px] text-[#1B4332]">
+                                / {cfg.maxScore}
+                              </div>
+                            </th>
+                          ))}
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">Total / %</th>
+                          <th className="py-2.5 px-3 min-w-[140px]">Remarks</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E5DFD3] text-sm">
+                        {filteredModalStudents.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={testSelectedSubjects.length + 3}
+                              className="py-6 px-3 text-center text-xs text-[#526071]"
+                            >
+                              No students match "{testModalStudentSearch}".
                             </td>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                        ) : (
+                        filteredModalStudents.map((stu) => {
+                          let stuObtained = 0;
+                          let stuMax = 0;
+                          let hasAny = false;
+                          for (const cfg of testSelectedSubjects) {
+                            const raw = testScores[getTestScoreKey(stu.id, cfg.subject)] ?? '';
+                            if (raw.trim() !== '' && !Number.isNaN(Number(raw))) {
+                              stuObtained += Math.max(0, Math.min(cfg.maxScore, Number(raw)));
+                              stuMax += cfg.maxScore;
+                              hasAny = true;
+                            }
+                          }
+                          const comp =
+                            hasAny && stuMax > 0 ? computeLetterAndGpa(stuObtained, stuMax) : null;
+                          const passed = comp ? comp.percentage >= activeTestPassingScore : false;
+                          return (
+                            <tr key={stu.id} className="hover:bg-[#FAF8F4]/70">
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenStudent?.(stu.id)}
+                                  className="text-left group"
+                                >
+                                  <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
+                                    {stu.fullName}
+                                  </div>
+                                  <div className="font-mono text-[11px] text-[#526071]">
+                                    Roll {stu.rollNo} · {stu.admissionNo}
+                                  </div>
+                                </button>
+                              </td>
+                              {testSelectedSubjects.map((cfg) => {
+                                const key = getTestScoreKey(stu.id, cfg.subject);
+                                return (
+                                  <td key={cfg.subject} className="py-2.5 px-2 text-center">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={cfg.maxScore}
+                                      step={0.5}
+                                      value={testScores[key] ?? ''}
+                                      onChange={(e) =>
+                                        setTestScores((prev) => ({ ...prev, [key]: e.target.value }))
+                                      }
+                                      placeholder="—"
+                                      className="w-20 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1.5 text-sm font-mono text-center"
+                                    />
+                                  </td>
+                                );
+                              })}
+                              <td className="py-2.5 px-3 text-right font-mono text-xs whitespace-nowrap">
+                                {comp ? (
+                                  <span
+                                    className={`font-semibold ${
+                                      passed ? 'text-[#16A34A]' : 'text-red-700'
+                                    }`}
+                                  >
+                                    {stuObtained}/{stuMax} · {comp.percentage}% ({comp.letterGrade})
+                                  </span>
+                                ) : (
+                                  <span className="text-[#526071]">Pending</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <input
+                                  type="text"
+                                  value={testRemarks[stu.id] || ''}
+                                  onChange={(e) =>
+                                    setTestRemarks((prev) => ({ ...prev, [stu.id]: e.target.value }))
+                                  }
+                                  placeholder="Note..."
+                                  className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        }))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowClassTestForm(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    !testClassId ||
-                    testSelectedSubjects.length === 0 ||
-                    testSectionStudents.length === 0
-                  }
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 text-xs font-semibold text-[#FAF8F4]"
-                >
-                  Save Test Scores
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] text-[#526071]">
+                  {skipMarksMode || batchTestSummary.entryCount === 0
+                    ? 'Leave student marks blank to save this test and enter marks later.'
+                    : `Ready to save ${batchTestSummary.entryCount} score(s) across ${batchTestSummary.scoredCount} student(s).`}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowClassTestForm(false)}
+                    className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      !testTitle.trim() ||
+                      !testClassId ||
+                      testSelectedSubjects.length === 0
+                    }
+                    className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    {skipMarksMode || batchTestSummary.entryCount === 0
+                      ? 'Save Test (Conduct Later)'
+                      : `Save Test & Record ${batchTestSummary.entryCount} Marks`}
+                  </button>
+                </div>
               </div>
             </form>
           </FormModal>
+
+          {/* Summary KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              { label: 'Saved Tests', value: String(testingSummaryKpis.total), tone: 'text-[#1E293B]' },
+              { label: 'Pending Marks', value: String(testingSummaryKpis.pending), tone: 'text-amber-700' },
+              { label: 'Conducted', value: String(testingSummaryKpis.conducted), tone: 'text-[#16A34A]' },
+              {
+                label: 'Average Pass Rate',
+                value: `${testingSummaryKpis.avgPassRate}%`,
+                tone: 'text-[#1B4332]',
+              },
+            ].map((kpi) => (
+              <div key={kpi.label} className="bg-white rounded-2xl border border-[#E5DFD3] p-4">
+                <div className="text-[11px] font-medium text-[#526071]">{kpi.label}</div>
+                <div className={`mt-1 font-mono text-xl font-semibold tabular-nums ${kpi.tone}`}>
+                  {kpi.value}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Saved Class Tests List (All created & legacy tests) */}
+          <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
+            <div className="p-5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                  Saved Class Tests
+                </h2>
+                <p className="text-xs text-[#526071]">
+                  Schedule tests without marks, print blank marksheets, and conduct or update scores anytime.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
+                {(
+                  [
+                    { key: 'all', label: `All (${testingSummaryKpis.total})` },
+                    { key: 'pending', label: `Pending (${testingSummaryKpis.pending})` },
+                    { key: 'conducted', label: `Conducted (${testingSummaryKpis.conducted})` },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setTestStatusFilter(item.key)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      testStatusFilter === item.key
+                        ? 'bg-white text-[#1B4332] shadow-sm'
+                        : 'text-[#526071] hover:text-[#1E293B]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredSavedTests.length === 0 ? (
+              <div className="p-8 text-center space-y-3">
+                <ClipboardCheck className="w-7 h-7 text-[#526071] mx-auto" />
+                <div className="text-sm font-semibold text-[#1E293B]">
+                  {resolvedTests.length === 0
+                    ? 'No class tests saved yet'
+                    : 'No class tests match your current filters'}
+                </div>
+                <p className="text-xs text-[#526071] max-w-md mx-auto">
+                  Create a test now with subjects and total marks. You can enter student marks immediately or leave marks blank and conduct the test later.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {(testStatusFilter !== 'all' ||
+                    (!isStudent && selectedClassId !== 'all') ||
+                    selectedTerm !== 'all' ||
+                    selectedSubjectFilter !== 'all' ||
+                    searchQuery) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTestStatusFilter('all');
+                        if (!isStudent) setSelectedClassId('all');
+                        setSelectedTerm('all');
+                        setSelectedSubjectFilter('all');
+                        setSearchQuery('');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B]"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Filters</span>
+                    </button>
+                  )}
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={openCreateClassTestModal}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>New Class Test</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5DFD3]">
+                {filteredSavedTests.map((test) => {
+                  const isExpanded = expandedTestId === test.id;
+                  const totalDenominator = Math.max(test.totalStudents, test.gradedStudentsCount, 1);
+                  const progressPct = Math.min(
+                    100,
+                    Math.round((test.gradedStudentsCount / totalDenominator) * 100)
+                  );
+                  const sectionRoster = bundle.students
+                    .filter((s) => s.classId === test.classId)
+                    .sort(sortStudentsByRollNo);
+
+                  return (
+                    <div key={test.id} className="p-5 space-y-4">
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div className="space-y-2 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-semibold text-[#1E293B]">
+                              {test.title}
+                            </h3>
+                            <span
+                              className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                test.testStatus === 'conducted'
+                                  ? 'bg-emerald-50 text-[#16A34A] border border-emerald-200'
+                                  : test.testStatus === 'partial'
+                                  ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              {test.testStatus === 'conducted'
+                                ? 'Conducted'
+                                : test.testStatus === 'partial'
+                                ? `In Progress (${test.gradedStudentsCount}/${test.totalStudents})`
+                                : 'Pending Marks'}
+                            </span>
+                            <span className="inline-flex items-center rounded-md border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium text-[#526071] capitalize">
+                              {test.assessmentType}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#526071]">
+                            <span className="font-semibold text-[#1E293B]">{test.className}</span>
+                            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                              <Calendar className="w-3.5 h-3.5 text-[#1B4332]" />
+                              {test.testDate}
+                            </span>
+                            <span>{test.term}</span>
+                            <span className="font-mono tabular-nums">
+                              Total Marks: <strong className="text-[#1E293B]">{test.totalMaxMarks}</strong>
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              Scored:{' '}
+                              <strong className="text-[#1E293B]">
+                                {test.gradedStudentsCount}/{test.totalStudents}
+                              </strong>
+                            </span>
+                            {test.gradedStudentsCount > 0 && (
+                              <>
+                                <span className="font-mono tabular-nums">
+                                  Mean: <strong className="text-[#1B4332]">{test.averagePct}%</strong>
+                                </span>
+                                <span className="font-mono tabular-nums">
+                                  Pass Rate: <strong className="text-[#16A34A]">{test.passRate}%</strong>
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          {test.notes && (
+                            <p className="text-xs text-[#526071] bg-[#FAF8F4] rounded-lg px-3 py-1.5 inline-block">
+                              {test.notes}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {test.subjects.map((cfg) => (
+                              <span
+                                key={cfg.subject}
+                                className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1 text-[11px] font-medium text-[#1E293B] tabular-nums"
+                              >
+                                {cfg.subject}{' '}
+                                <span className="font-mono text-[#1B4332]">/{cfg.maxScore}</span>
+                              </span>
+                            ))}
+                          </div>
+
+                          <div className="max-w-md space-y-1 pt-0.5">
+                            <div className="h-1.5 rounded-full bg-[#F3EFE6] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${
+                                  test.testStatus === 'conducted'
+                                    ? 'bg-[#16A34A]'
+                                    : test.testStatus === 'partial'
+                                    ? 'bg-sky-600'
+                                    : 'bg-amber-400'
+                                }`}
+                                style={{ width: `${Math.max(test.gradedStudentsCount > 0 ? progressPct : 6, 0)}%` }}
+                              />
+                            </div>
+                            {test.highestStudent && (
+                              <div className="flex items-center gap-1.5 text-[11px] text-[#526071] tabular-nums">
+                                <Award className="w-3.5 h-3.5 text-[#D97706]" />
+                                <span>
+                                  Top Scorer: <strong className="text-[#1E293B]">{test.highestStudent.fullName}</strong>{' '}
+                                  ({test.highestStudent.obtained}/{test.highestStudent.maxMarks} · {test.highestStudent.percentage}%)
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openConductClassTestModal(test)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap min-h-[38px] transition-colors ${
+                                test.testStatus === 'conducted'
+                                  ? 'border border-[#1B4332] bg-white text-[#1B4332] hover:bg-[#FAF8F4]'
+                                  : 'bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4]'
+                              }`}
+                            >
+                              {test.testStatus === 'conducted' ? (
+                                <Edit3 className="w-3.5 h-3.5" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {test.testStatus === 'conducted'
+                                  ? 'Edit Marks'
+                                  : test.testStatus === 'partial'
+                                  ? 'Resume Conducting'
+                                  : 'Conduct / Enter Marks'}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedTestId((prev) => (prev === test.id ? null : test.id))
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-[#1B4332]" />
+                            <span>{isExpanded ? 'Hide Details' : 'Results'}</span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              exportClassTestMarksheetPdf({
+                                institute: bundle.institute,
+                                test,
+                                sectionStudents: sectionRoster,
+                                blankSheet: test.gradedStudentsCount === 0,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
+                            title={
+                              test.gradedStudentsCount === 0
+                                ? 'Download Blank Marksheet PDF'
+                                : 'Download Test Result Sheet PDF'
+                            }
+                          >
+                            <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
+                            <span>
+                              {test.gradedStudentsCount === 0 ? 'Blank Sheet PDF' : 'Result PDF'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportSingleTestCsv(test)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-2.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
+                            title="Export CSV"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#526071]" />
+                            <span>CSV</span>
+                          </button>
+                          {canEdit && onDeleteClassTest && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onDeleteClassTest({
+                                  id: test.id,
+                                  classId: test.classId,
+                                  title: test.title,
+                                  deleteGrades: test.totalEntriesCount > 0,
+                                })
+                              }
+                              className="inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-white hover:bg-red-50 hover:border-red-200 p-2 text-[#526071] hover:text-red-700 min-h-[38px] min-w-[38px]"
+                              aria-label={`Delete test ${test.title}`}
+                              title="Delete Test"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="pt-3 border-t border-[#E5DFD3] space-y-4 animate-slide-down">
+                          {/* Subject-wise breakdown */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                            {test.subjectSummaries.map((subSum) => (
+                              <div
+                                key={subSum.subject}
+                                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-[#1E293B] truncate">
+                                    {subSum.subject}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[#526071]">
+                                    Max {subSum.maxScore}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between text-[11px] text-[#526071] tabular-nums">
+                                  <span>
+                                    Mean:{' '}
+                                    <strong className="font-mono text-[#1B4332]">
+                                      {subSum.gradedCount > 0 ? `${subSum.averagePct}%` : '—'}
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    High:{' '}
+                                    <strong className="font-mono text-[#1E293B]">
+                                      {subSum.highestScore !== null
+                                        ? `${subSum.highestScore}/${subSum.maxScore}`
+                                        : '—'}
+                                    </strong>
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Student Results Table */}
+                          {test.studentRows.length === 0 ? (
+                            <div className="rounded-xl border border-dashed border-[#E5DFD3] bg-[#FAF8F4] p-5 flex flex-wrap items-center justify-between gap-3">
+                              <div className="text-xs text-[#526071]">
+                                No student marks recorded for <strong>{test.title}</strong> yet ({sectionRoster.length} student{sectionRoster.length === 1 ? '' : 's'} enrolled in {test.className}).
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    exportClassTestMarksheetPdf({
+                                      institute: bundle.institute,
+                                      test,
+                                      sectionStudents: sectionRoster,
+                                      blankSheet: true,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5DFD3] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E293B]"
+                                >
+                                  <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
+                                  <span>Print Blank Marksheet</span>
+                                </button>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openConductClassTestModal(test)}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                                  >
+                                    <Play className="w-3.5 h-3.5" />
+                                    <span>Conduct &amp; Enter Marks</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="overflow-x-auto border border-[#E5DFD3] rounded-xl">
+                              <table className="w-full text-left border-collapse">
+                                <thead>
+                                  <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-[11px] font-semibold text-[#526071]">
+                                    <th className="py-2.5 px-3">Rank</th>
+                                    <th className="py-2.5 px-3">Roll</th>
+                                    <th className="py-2.5 px-3">Student</th>
+                                    {test.subjects.map((cfg) => (
+                                      <th key={cfg.subject} className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                                        {cfg.subject} (/{cfg.maxScore})
+                                      </th>
+                                    ))}
+                                    <th className="py-2.5 px-3 text-right">Total</th>
+                                    <th className="py-2.5 px-3 text-right">%</th>
+                                    <th className="py-2.5 px-3 text-right">Grade</th>
+                                    <th className="py-2.5 px-3">Remarks</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[#E5DFD3] text-xs">
+                                  {test.studentRows.map((row, idx) => (
+                                    <tr key={row.student.id} className="hover:bg-[#FAF8F4]/70">
+                                      <td className="py-2.5 px-3 font-mono font-semibold text-[#1B4332] tabular-nums">
+                                        #{idx + 1}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-[#526071] tabular-nums">
+                                        {row.student.rollNo}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-semibold text-[#1E293B]">
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenStudent?.(row.student.id)}
+                                          className="hover:text-[#1B4332] hover:underline text-left"
+                                        >
+                                          {row.student.fullName}
+                                        </button>
+                                      </td>
+                                      {test.subjects.map((cfg) => {
+                                        const subScore = row.subjectScores[cfg.subject.toLowerCase()];
+                                        return (
+                                          <td
+                                            key={cfg.subject}
+                                            className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#1E293B]"
+                                          >
+                                            {subScore ? subScore.score : '—'}
+                                          </td>
+                                        );
+                                      })}
+                                      <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-[#1E293B]">
+                                        {row.obtained}/{row.maxMarks}
+                                      </td>
+                                      <td
+                                        className={`py-2.5 px-3 text-right font-mono font-semibold tabular-nums ${
+                                          row.passed ? 'text-[#16A34A]' : 'text-red-700'
+                                        }`}
+                                      >
+                                        {row.percentage}%
+                                      </td>
+                                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1B4332]">
+                                        {row.letterGrade}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-[#526071] max-w-[160px] truncate">
+                                        {row.remarks || '—'}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
           <div className="p-5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-4">

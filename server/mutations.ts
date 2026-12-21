@@ -4,6 +4,8 @@ import type {
   AttendanceRecord,
   CalendarEvent,
   ClassSection,
+  ClassTest,
+  ClassTestSubject,
   DayOfWeek,
   FeeInvoice,
   GradeRecord,
@@ -20,11 +22,17 @@ import type {
   TeacherProfile,
   TimetableSlot,
 } from '../src/types/school.ts';
+import { appendStudentSectionHistory } from '../src/utils/attendanceShards.ts';
 import { compactRecord } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
 import { computeRollNoShifts, validateSectionRollNo } from '../src/utils/rollNo.ts';
 import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
 import { normalizeClassDefaultFees } from '../src/utils/studentFee.ts';
+import {
+  getGuardianRelationLabel,
+  normalizeGuardianRelation,
+  resolveStudentAdmissionNo,
+} from '../src/utils/studentIdentity.ts';
 import {
   getTeacherAssignedClassIds,
   getTeacherInchargeClassIds,
@@ -154,6 +162,9 @@ export function buildRoleScopedBundle(
       grades: isAdmin
         ? bucket.grades
         : bucket.grades.filter((g) => scopedStudentIds.has(g.studentId)),
+      classTests: (bucket.classTests || []).filter(
+        (t) => isAdmin || canViewAllStudentsForGrading || !assignedClassIds || assignedClassIds.has(t.classId)
+      ),
       homework: bucket.homework,
       fees: scopedFees,
       teachers: bucket.teachers,
@@ -194,6 +205,7 @@ export function buildRoleScopedBundle(
     attendance: bucket.attendance.filter((a) => allowedIds.has(a.studentId)),
     leaveRequests: allLeaves.filter((l) => Boolean(l.studentId && allowedIds.has(l.studentId))),
     grades: bucket.grades.filter((g) => allowedIds.has(g.studentId)),
+    classTests: (bucket.classTests || []).filter((t) => myClassIds.has(t.classId)),
     homework: bucket.homework.filter((h) => myClassIds.has(h.classId)),
     fees: bucket.fees.filter((f) => allowedIds.has(f.studentId)),
     teachers: bucket.teachers,
@@ -220,6 +232,7 @@ export function applyInstituteMutation(
   if (!Array.isArray(bucket.timetable)) bucket.timetable = [];
   if (!Array.isArray(bucket.leaveRequests)) bucket.leaveRequests = [];
   if (!Array.isArray(bucket.subjects)) bucket.subjects = [];
+  if (!Array.isArray(bucket.classTests)) bucket.classTests = [];
 
   if (m.type === 'TOGGLE_HOMEWORK_SUBMISSION') {
     const homeworkId = String(payload.homeworkId || '');
@@ -469,12 +482,84 @@ export function applyInstituteMutation(
         if (idx >= 0) bucket.grades[idx] = next;
         else bucket.grades.unshift(next);
       }
+      if (entries.length > 0 && Array.isArray(bucket.classTests)) {
+        const nowIso = new Date().toISOString();
+        const batchPairs = new Set(
+          entries
+            .filter((e) => e.classId && e.assessmentName)
+            .map((e) => `${String(e.classId)}::${String(e.assessmentName).trim().toLowerCase()}`)
+        );
+        bucket.classTests = bucket.classTests.map((t) =>
+          batchPairs.has(`${t.classId}::${t.title.trim().toLowerCase()}`)
+            ? { ...t, status: 'conducted', updatedAt: nowIso }
+            : t
+        );
+      }
       break;
     }
 
     case 'DELETE_GRADE': {
       const id = String(payload.id || '');
       bucket.grades = bucket.grades.filter((g) => g.id !== id);
+      break;
+    }
+
+    case 'UPSERT_CLASS_TEST': {
+      const rec = payload as unknown as Partial<ClassTest>;
+      if (!rec.classId || !rec.title || !String(rec.title).trim()) return;
+      const id = rec.id || `tst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const existing = bucket.classTests.find((t) => t.id === id);
+      const cleanSubjects: ClassTestSubject[] = Array.isArray(rec.subjects)
+        ? rec.subjects
+            .map((s) => ({
+              subject: String(s?.subject || '').trim().slice(0, 80),
+              maxScore: Math.max(1, Math.min(1000, Number(s?.maxScore ?? 100))),
+            }))
+            .filter((s) => Boolean(s.subject))
+            .slice(0, 30)
+        : existing?.subjects || [];
+      if (cleanSubjects.length === 0) return;
+      const nowIso = new Date().toISOString();
+      const next = compactRecord({
+        id,
+        instituteId: bucket.institute.id,
+        classId: String(rec.classId),
+        title: String(rec.title).trim().slice(0, 120),
+        assessmentType: rec.assessmentType || existing?.assessmentType || 'test',
+        term: String(rec.term || existing?.term || 'Term 3').slice(0, 40),
+        testDate: String(rec.testDate || existing?.testDate || nowIso.slice(0, 10)).slice(0, 16),
+        subjects: cleanSubjects,
+        passingScore:
+          rec.passingScore !== undefined
+            ? Math.max(1, Math.min(100, Number(rec.passingScore)))
+            : existing?.passingScore,
+        status: rec.status === 'conducted' ? 'conducted' : 'scheduled',
+        notes:
+          rec.notes !== undefined
+            ? String(rec.notes).trim().slice(0, 300) || undefined
+            : existing?.notes,
+        createdBy: user.teacherId || user.id,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      }) as unknown as ClassTest;
+      const idx = bucket.classTests.findIndex((t) => t.id === id);
+      if (idx >= 0) bucket.classTests[idx] = next;
+      else bucket.classTests.unshift(next);
+      break;
+    }
+
+    case 'DELETE_CLASS_TEST': {
+      const id = String(payload.id || '');
+      const existing = bucket.classTests.find((t) => t.id === id);
+      bucket.classTests = bucket.classTests.filter((t) => t.id !== id);
+      const deleteGrades = payload.deleteGrades === true;
+      const targetClassId = String(payload.classId || existing?.classId || '');
+      const targetTitle = String(payload.title || existing?.title || '').trim().toLowerCase();
+      if (deleteGrades && targetClassId && targetTitle) {
+        bucket.grades = bucket.grades.filter(
+          (g) => !(g.classId === targetClassId && g.assessmentName.trim().toLowerCase() === targetTitle)
+        );
+      }
       break;
     }
 
@@ -732,19 +817,38 @@ export function applyInstituteMutation(
             return shifted ? { ...s, rollNo: shifted } : s;
           });
         }
+        const resolvedGuardianRelation = normalizeGuardianRelation(
+          rec.guardianRelation ?? existing?.guardianRelation
+        );
+        const resolvedAdmissionNo = resolveStudentAdmissionNo({
+          requestedAdmissionNo: rec.admissionNo,
+          existingAdmissionNo: existing?.admissionNo,
+          students: bucket.students,
+          excludeStudentId: existing ? id : undefined,
+        });
+        const nextSectionHistory =
+          existing && existing.classId !== targetClassId
+            ? appendStudentSectionHistory({
+                existingHistory: rec.sectionHistory ?? existing.sectionHistory,
+                previousClassId: existing.classId,
+                nextClassId: targetClassId,
+                transferDate: new Date().toISOString().slice(0, 10),
+              })
+            : rec.sectionHistory ?? existing?.sectionHistory;
         const next = compactRecord(
           {
             id,
             instituteId: bucket.institute.id,
-            admissionNo: String(
-              rec.admissionNo || existing?.admissionNo || `ADM-${Date.now().toString().slice(-4)}`
-            ),
+            admissionNo: resolvedAdmissionNo,
             fullName: String(rec.fullName).trim().slice(0, 100),
             classId: targetClassId,
             section: String(rec.section || cls?.section || existing?.section || 'A'),
             rollNo: resolvedRollNo,
             phone: String(rec.phone ?? existing?.phone ?? '').trim(),
-            guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
+            guardianRelation: resolvedGuardianRelation,
+            guardianName: String(
+              rec.guardianName ?? existing?.guardianName ?? getGuardianRelationLabel(resolvedGuardianRelation)
+            ).trim(),
             guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),
             guardianPhone: String(rec.guardianPhone ?? existing?.guardianPhone ?? '').trim(),
             bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'Not Set'),
@@ -764,6 +868,7 @@ export function applyInstituteMutation(
                   ? Math.round(Number(rec.monthlyFee))
                   : undefined
                 : existing?.monthlyFee,
+            sectionHistory: nextSectionHistory,
             status: rec.status === 'inactive' ? 'inactive' : 'active',
           },
           { keepEmptyStrings: ['guardianEmail', 'guardianPhone', 'address'] }
@@ -950,6 +1055,7 @@ export function applyInstituteMutation(
         const id = String(payload.id || '');
         bucket.classes = bucket.classes.filter((c) => c.id !== id);
         bucket.timetable = bucket.timetable.filter((t) => t.classId !== id);
+        bucket.classTests = bucket.classTests.filter((t) => t.classId !== id);
         bucket.subjects = bucket.subjects.map((sub) => ({
           ...sub,
           classIds: sub.classIds.filter((cid) => cid !== id),

@@ -4,7 +4,8 @@
  * Connects directly to the bound Cloudflare R2 bucket (`R2_BUCKET`)
  * and authorizes requests using `R2_SYNC_TOKEN`.
  * Enforces role checks, tenant prefix isolation, allowed categories,
- * MIME types, 5 MB file size limit, and CORS rules.
+ * MIME types, 5 MB file size limit, 15 MB shard limit, partitioned monthly
+ * attendance shards with edge date slicing, and CORS rules.
  */
 
 interface WorkerR2Object {
@@ -12,10 +13,16 @@ interface WorkerR2Object {
   httpMetadata?: { contentType?: string };
 }
 
+interface WorkerR2ListResult {
+  objects: Array<{ key: string; size?: number; uploaded?: Date }>;
+  truncated?: boolean;
+  cursor?: string;
+}
+
 interface WorkerR2Bucket {
   put(
     key: string,
-    value: ArrayBuffer | Uint8Array,
+    value: ArrayBuffer | Uint8Array | string,
     options?: {
       httpMetadata?: { contentType?: string };
       customMetadata?: Record<string, string>;
@@ -23,6 +30,7 @@ interface WorkerR2Bucket {
   ): Promise<unknown>;
   get(key: string): Promise<WorkerR2Object | null>;
   delete(key: string): Promise<void>;
+  list?(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<WorkerR2ListResult>;
 }
 
 export interface WorkerEnv {
@@ -33,7 +41,87 @@ export interface WorkerEnv {
 
 const ALLOWED_CATEGORIES = ['logos', 'students', 'homework', 'reports', 'receipts'] as const;
 type R2Category = (typeof ALLOWED_CATEGORIES)[number];
-const ALLOWED_SHARDS = new Set(['roster', 'attendance', 'grades', 'finance', 'notices', 'accounts']);
+const ALLOWED_BASE_SHARDS = new Set([
+  'roster',
+  'attendance',
+  'attendance-index',
+  'grades',
+  'finance',
+  'notices',
+  'accounts',
+]);
+const DYNAMIC_SHARD_PATTERNS = [
+  /^sections\/[a-zA-Z0-9._-]{1,80}\/attendance\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^teacher-attendance\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^leaves\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^attendance-summary\/\d{4}-(0[1-9]|1[0-2])$/,
+];
+const VALID_STATUS_CHARS = new Set(['P', 'L', 'A', 'E']);
+
+function isAllowedShardName(shardName: string): boolean {
+  if (!shardName || shardName.includes('..') || shardName.startsWith('/') || shardName.includes('\\') || shardName.includes('\0')) {
+    return false;
+  }
+  if (ALLOWED_BASE_SHARDS.has(shardName)) return true;
+  return DYNAMIC_SHARD_PATTERNS.some((re) => re.test(shardName));
+}
+
+function sliceSectionAttendanceJsonForDate(rawJson: string, date: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const reqMonth = date.slice(0, 7);
+  const reqDay = Number.parseInt(date.slice(8, 10), 10);
+  if (!Number.isFinite(reqDay) || reqDay < 1 || reqDay > 31) return null;
+
+  let parsed: {
+    v?: number;
+    c?: string;
+    m?: string;
+    g?: string;
+    s?: string;
+    y?: string;
+    by?: Record<string, [string, number?]>;
+    r?: Record<string, string>;
+    n?: Record<string, string>;
+    ov?: Record<string, [string, number?]>;
+  };
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || parsed.m !== reqMonth || !parsed.r || typeof parsed.r !== 'object') {
+    return null;
+  }
+
+  const dayKey = String(reqDay);
+  const r: Record<string, string> = {};
+  const n: Record<string, string> = {};
+  const ov: Record<string, [string, number?]> = {};
+
+  for (const [studentId, dayStr] of Object.entries(parsed.r)) {
+    if (typeof dayStr !== 'string' || dayStr.length < reqDay) continue;
+    const ch = dayStr[reqDay - 1];
+    if (!VALID_STATUS_CHARS.has(ch)) continue;
+    r[studentId] = '.'.repeat(reqDay - 1) + ch;
+    const k = `${studentId}:${reqDay}`;
+    if (parsed.n?.[k]) n[k] = parsed.n[k];
+    if (parsed.ov?.[k]) ov[k] = parsed.ov[k];
+  }
+
+  const sliced: Record<string, unknown> = {
+    v: parsed.v ?? 2,
+    c: parsed.c,
+    m: parsed.m,
+    ...(parsed.g ? { g: parsed.g } : {}),
+    ...(parsed.s ? { s: parsed.s } : {}),
+    ...(parsed.y ? { y: parsed.y } : {}),
+    by: parsed.by?.[dayKey] ? { [dayKey]: parsed.by[dayKey] } : {},
+    r,
+  };
+  if (Object.keys(n).length > 0) sliced.n = n;
+  if (Object.keys(ov).length > 0) sliced.ov = ov;
+  return JSON.stringify(sliced);
+}
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB rule for user media
 const MAX_SHARD_BYTES = 15 * 1024 * 1024; // 15 MB rule for campus JSON data shards
@@ -164,7 +252,14 @@ export default {
             maxFileSizeBytes: MAX_FILE_BYTES,
             maxShardSizeBytes: MAX_SHARD_BYTES,
             allowedCategories: ALLOWED_CATEGORIES,
-            allowedShards: Array.from(ALLOWED_SHARDS),
+            allowedShards: Array.from(ALLOWED_BASE_SHARDS),
+            dynamicShardPatterns: [
+              'sections/{sectionId}/attendance/{YYYY-MM}',
+              'teacher-attendance/{YYYY-MM}',
+              'leaves/{YYYY-MM}',
+              'attendance-summary/{YYYY-MM}',
+            ],
+            edgeDateSlicing: true,
             allowedMimeTypes: Array.from(ALLOWED_MIME_TYPES),
             uploadRoles: Array.from(UPLOAD_ROLES),
             tenantIsolation: '{instituteId}/{category}/{timestamp}_{filename}',
@@ -326,6 +421,33 @@ export default {
       return jsonResponse({ deleted: true, key }, 200, cors);
     }
 
+    // List shards under an institute prefix (server system role only)
+    if ((pathname === '/shards/list' || pathname === '/api/storage/shards/list') && request.method === 'GET') {
+      if (auth.role !== 'system') {
+        return jsonResponse(
+          { error: 'Rule violation: shard listing requires server system role.' },
+          403,
+          cors
+        );
+      }
+      if (typeof env.R2_BUCKET.list !== 'function') {
+        return jsonResponse({ shards: [] }, 200, cors);
+      }
+      const safeInst = sanitizeSegment(auth.instituteId);
+      const rawPrefix = (url.searchParams.get('prefix') || '').trim().replace(/^\/+/, '');
+      if (rawPrefix.includes('..') || rawPrefix.includes('\\') || rawPrefix.includes('\0')) {
+        return jsonResponse({ error: 'Invalid prefix.' }, 400, cors);
+      }
+      const basePrefix = `${safeInst}/data/`;
+      const fullPrefix = `${basePrefix}${rawPrefix}`;
+      const listed = await env.R2_BUCKET.list({ prefix: fullPrefix, limit: 1000 });
+      const shards = (listed.objects || [])
+        .map((obj) => obj.key)
+        .filter((k) => k.startsWith(basePrefix) && k.endsWith('.json'))
+        .map((k) => k.slice(basePrefix.length, -'.json'.length));
+      return jsonResponse({ shards, truncated: Boolean(listed.truncated) }, 200, cors);
+    }
+
     // Server-only JSON data shard routes ({instituteId}/data/{shardName}.json)
     if (pathname === '/shard' || pathname === '/api/storage/shard') {
       if (auth.role !== 'system') {
@@ -336,7 +458,7 @@ export default {
         );
       }
       const shardName = (url.searchParams.get('name') || '').trim();
-      if (!ALLOWED_SHARDS.has(shardName)) {
+      if (!isAllowedShardName(shardName)) {
         return jsonResponse({ error: `Invalid shard name "${shardName}".` }, 400, cors);
       }
       const safeInst = sanitizeSegment(auth.instituteId);
@@ -348,6 +470,26 @@ export default {
           return jsonResponse({ error: 'Shard not found.' }, 404, cors);
         }
         const buf = await obj.arrayBuffer();
+        const dateParam = (url.searchParams.get('date') || '').trim();
+        if (
+          dateParam &&
+          shardName.startsWith('sections/') &&
+          shardName.includes('/attendance/')
+        ) {
+          const text = new TextDecoder().decode(buf);
+          const sliced = sliceSectionAttendanceJsonForDate(text, dateParam);
+          if (sliced !== null) {
+            return new Response(sliced, {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+                'X-Edge-Date-Sliced': dateParam,
+                ...cors,
+              },
+            });
+          }
+        }
         return new Response(buf, {
           status: 200,
           headers: {

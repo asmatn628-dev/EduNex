@@ -120,6 +120,31 @@
       },
       "required": ["id", "instituteId", "studentId", "subject", "assessmentName", "score", "maxScore"]
     },
+    "ClassTest": {
+      "title": "ClassTest",
+      "description": "Scheduled or conducted class test with configured subjects and max scores so teachers can create tests first and record student marks later.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "assessmentType": { "type": "string", "enum": ["test", "homework", "quiz", "midterm", "final"] },
+        "term": { "type": "string", "maxLength": 40 },
+        "testDate": { "type": "string", "maxLength": 16 },
+        "subjects": {
+          "type": "array",
+          "description": "Subjects and max scores included in the class test."
+        },
+        "passingScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["scheduled", "conducted"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "instituteId", "classId", "title", "assessmentType", "term", "testDate", "subjects"]
+    },
     "FeeInvoice": {
       "title": "FeeInvoice",
       "description": "Student tuition or fee invoice scoped to a class section for teacher ledger access.",
@@ -180,6 +205,10 @@
     "/institutes/{instituteId}/grades/{gradeId}": {
       "schema": { "$ref": "#/entities/GradeRecord" },
       "description": "Recorded tests, quizzes, homework, and exam scores."
+    },
+    "/institutes/{instituteId}/classTests/{testId}": {
+      "schema": { "$ref": "#/entities/ClassTest" },
+      "description": "Scheduled and conducted class tests with subject weightings."
     },
     "/institutes/{instituteId}/fees/{feeId}": {
       "schema": { "$ref": "#/entities/FeeInvoice" },

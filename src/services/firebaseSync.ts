@@ -20,6 +20,8 @@ import type {
   AttendanceRecord,
   CalendarEvent,
   ClassSection,
+  ClassTest,
+  ClassTestSubject,
   DayOfWeek,
   FeeInvoice,
   GradeRecord,
@@ -44,6 +46,10 @@ import {
   getTeacherAssignedClassIds,
   getTeacherInchargeClassIds,
 } from '../utils/teacherScope';
+import {
+  generateNextAdmissionNo,
+  normalizeGuardianRelation,
+} from '../utils/studentIdentity';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -447,11 +453,26 @@ export async function loadBundleFromFirestore(
         )
       : emptySnap();
 
+    const classTestsQuery = isAdmin || viewAllForGrading
+      ? getDocs(query(collection(db, `${base}/classTests`), limit(100)))
+      : isTeacher
+      ? teacherAssignedClassList.length > 0
+        ? getDocs(
+            query(
+              collection(db, `${base}/classTests`),
+              where('classId', 'in', teacherAssignedClassList),
+              limit(100)
+            )
+          )
+        : emptySnap()
+      : emptySnap();
+
     const [
       studentsSnap,
       attendanceSnap,
       leaveSnap,
       gradesSnap,
+      classTestsSnap,
       homeworkSnap,
       feesSnap,
       teachersSnap,
@@ -464,6 +485,7 @@ export async function loadBundleFromFirestore(
       attendanceQuery,
       leaveQuery,
       gradesQuery,
+      classTestsQuery,
       getDocs(query(collection(db, `${base}/homework`), limit(60))),
       feesQuery,
       getDocs(query(collection(db, `${base}/teachers`), limit(50))),
@@ -484,6 +506,20 @@ export async function loadBundleFromFirestore(
       : students;
     const scopedStudentIds = new Set(scopedStudents.map((s) => s.id));
     const myClassIds = new Set(scopedStudents.map((s) => s.classId));
+    const myClassList = Array.from(myClassIds).slice(0, 30);
+
+    const restrictedClassTestsSnap =
+      isRestricted && myClassList.length > 0
+        ? await getDocs(
+            query(
+              collection(db, `${base}/classTests`),
+              where('classId', 'in', myClassList),
+              limit(60)
+            )
+          )
+        : null;
+
+    const finalClassTestsSnap = restrictedClassTestsSnap ?? classTestsSnap;
 
     return {
       institute,
@@ -516,6 +552,15 @@ export async function loadBundleFromFirestore(
             ? allowedIds.has(g.studentId)
             : isTeacher
             ? scopedStudentIds.has(g.studentId)
+            : true
+        ),
+      classTests: finalClassTestsSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<ClassTest, 'id'>) }))
+        .filter((t) =>
+          isRestricted
+            ? myClassIds.has(t.classId)
+            : isTeacher && !viewAllForGrading
+            ? teacherAssignedClassSet.has(t.classId)
             : true
         ),
       homework: homeworkSnap.docs
@@ -731,6 +776,75 @@ export async function syncMutationToFirestore(
         await deleteDoc(doc(db, `${base}/grades`, String(p.id || '')));
         break;
       }
+      case 'UPSERT_CLASS_TEST': {
+        const rec = p as unknown as Partial<ClassTest>;
+        if (!rec.classId || !rec.title || !String(rec.title).trim()) break;
+        const id = rec.id || `tst-${Date.now()}`;
+        const cleanSubjects: ClassTestSubject[] = Array.isArray(rec.subjects)
+          ? rec.subjects
+              .map((s) => ({
+                subject: String(s?.subject || '').trim().slice(0, 80),
+                maxScore: Math.max(1, Math.min(1000, Number(s?.maxScore ?? 100))),
+              }))
+              .filter((s) => Boolean(s.subject))
+              .slice(0, 30)
+          : [];
+        if (cleanSubjects.length === 0) break;
+        const nowIso = new Date().toISOString();
+        await setDoc(
+          doc(db, `${base}/classTests`, id),
+          compactRecord({
+            id,
+            instituteId,
+            classId: String(rec.classId),
+            title: String(rec.title).trim().slice(0, 120),
+            assessmentType: rec.assessmentType || 'test',
+            term: String(rec.term || 'Term 3').slice(0, 40),
+            testDate: String(rec.testDate || nowIso.slice(0, 10)).slice(0, 16),
+            subjects: cleanSubjects,
+            passingScore:
+              rec.passingScore !== undefined
+                ? Math.max(1, Math.min(100, Number(rec.passingScore)))
+                : undefined,
+            status: rec.status === 'conducted' ? 'conducted' : 'scheduled',
+            notes: rec.notes ? String(rec.notes).trim().slice(0, 300) : undefined,
+            createdBy: user.teacherId || user.id,
+            createdAt: rec.createdAt ? String(rec.createdAt).slice(0, 40) : nowIso,
+            updatedAt: nowIso,
+          }),
+          { merge: true }
+        );
+        break;
+      }
+      case 'DELETE_CLASS_TEST': {
+        const id = String(p.id || '');
+        const deleteGrades = p.deleteGrades === true;
+        const targetClassId = String(p.classId || '');
+        const targetTitle = String(p.title || '').trim().toLowerCase();
+        await deleteDoc(doc(db, `${base}/classTests`, id));
+        if (deleteGrades && targetClassId && targetTitle) {
+          const gradesSnap = await getDocs(
+            query(
+              collection(db, `${base}/grades`),
+              where('classId', '==', targetClassId),
+              limit(400)
+            )
+          );
+          const batch = writeBatch(db);
+          let hasDeletes = false;
+          for (const gDoc of gradesSnap.docs) {
+            const gData = gDoc.data() as Partial<GradeRecord>;
+            if (String(gData.assessmentName || '').trim().toLowerCase() === targetTitle) {
+              batch.delete(gDoc.ref);
+              hasDeletes = true;
+            }
+          }
+          if (hasDeletes) {
+            await batch.commit();
+          }
+        }
+        break;
+      }
       case 'UPSERT_HOMEWORK': {
         const rec = p as unknown as Partial<HomeworkAssignment>;
         const id = rec.id || `hw-${Date.now()}`;
@@ -893,6 +1007,21 @@ export async function syncMutationToFirestore(
         const rec = p as unknown as Partial<StudentRecord>;
         const id = rec.id || `stu-${Date.now()}`;
         const targetClassId = String(rec.classId || '');
+        const resolvedRelation = normalizeGuardianRelation(rec.guardianRelation);
+        let resolvedAdmissionNo = String(rec.admissionNo ?? '').trim();
+        if (!resolvedAdmissionNo) {
+          const allStudentsSnap = await getDocs(
+            query(collection(db, `${base}/students`), limit(500))
+          );
+          const allStudents = allStudentsSnap.docs.map((d) => {
+            const data = d.data() as Partial<StudentRecord>;
+            return { id: d.id, admissionNo: String(data.admissionNo || '') };
+          });
+          const existingSelf = allStudents.find((s) => s.id === id);
+          resolvedAdmissionNo =
+            existingSelf?.admissionNo?.trim() ||
+            generateNextAdmissionNo({ students: allStudents, excludeStudentId: existingSelf ? id : undefined });
+        }
         if (targetClassId) {
           const sectionSnap = await getDocs(
             query(
@@ -940,6 +1069,8 @@ export async function syncMutationToFirestore(
               doc(db, `${base}/students`, id),
               compactRecord({
                 ...rec,
+                admissionNo: resolvedAdmissionNo,
+                guardianRelation: resolvedRelation,
                 rollNo: resolvedRollNo,
                 bloodGroup: rec.bloodGroup || 'Not Set',
                 id,
@@ -954,6 +1085,8 @@ export async function syncMutationToFirestore(
             doc(db, `${base}/students`, id),
             compactRecord({
               ...rec,
+              admissionNo: resolvedAdmissionNo,
+              guardianRelation: resolvedRelation,
               rollNo: resolvedRollNo,
               bloodGroup: rec.bloodGroup || 'Not Set',
               id,
@@ -967,6 +1100,8 @@ export async function syncMutationToFirestore(
           doc(db, `${base}/students`, id),
           compactRecord({
             ...rec,
+            admissionNo: resolvedAdmissionNo,
+            guardianRelation: resolvedRelation,
             bloodGroup: rec.bloodGroup || 'Not Set',
             id,
             instituteId,

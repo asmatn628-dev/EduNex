@@ -5,6 +5,7 @@ import {
   buildTeacherTempPassword,
   phonesMatch,
 } from '../src/utils/credentials.ts';
+import { getGuardianRelationLabel } from '../src/utils/studentIdentity.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 
 export function syncInstituteAccounts(
@@ -103,7 +104,7 @@ export function syncInstituteAccounts(
     }
 
     // Parent / Guardian account (Temp password: ClassRollNoParentFirstName)
-    const parentName = (s.guardianName || '').trim() || 'Parent';
+    const parentName = (s.guardianName || '').trim() || getGuardianRelationLabel(s);
     const parentPhone = (s.guardianPhone || '').trim();
     const parentEmail = (s.guardianEmail || '').trim().toLowerCase();
     if (parentPhone || parentEmail || s.guardianName) {
@@ -223,7 +224,11 @@ export function resetAccountToTempPassword(
     (u) => u.instituteId === instId && u.role === 'parent' && u.linkedStudentIds.includes(s.id)
   );
   if (!user) return null;
-  const tempPassword = buildParentTempPassword(classLabel, s.rollNo, s.guardianName || 'Parent');
+  const tempPassword = buildParentTempPassword(
+    classLabel,
+    s.rollNo,
+    s.guardianName || getGuardianRelationLabel(s)
+  );
   user.passwordHash = hashPassword(tempPassword);
   user.mustChangePassword = true;
   return { tempPassword, user };

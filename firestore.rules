@@ -156,6 +156,28 @@ service cloud.firestore {
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 16));
     }
 
+    function isValidClassTest(data, instituteId, testId) {
+      return data.keys().hasAll(['id', 'instituteId', 'classId', 'title', 'assessmentType', 'term', 'testDate', 'subjects'])
+        && data.keys().hasOnly([
+          'id', 'instituteId', 'classId', 'title', 'assessmentType', 'term', 'testDate',
+          'subjects', 'passingScore', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == testId
+        && data.instituteId == instituteId
+        && isValidId(data.classId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.assessmentType in ['test', 'homework', 'quiz', 'midterm', 'final']
+        && data.term is string && data.term.size() >= 1 && data.term.size() <= 40
+        && data.testDate is string && data.testDate.size() >= 8 && data.testDate.size() <= 16
+        && data.subjects is list && data.subjects.size() >= 1 && data.subjects.size() <= 30
+        && (!('passingScore' in data) || (data.passingScore is number && data.passingScore >= 1 && data.passingScore <= 100))
+        && (!('status' in data) || data.status in ['scheduled', 'conducted'])
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+    }
+
     // User active workspace pointer (strictly self-owned)
     match /users/{userId} {
       allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
@@ -287,6 +309,19 @@ service cloud.firestore {
         allow list, get: if isInstituteStaff(instituteId)
           || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds);
         allow create, update, delete: if isValidId(gradeId) && isInstituteStaff(instituteId);
+      }
+
+      match /classTests/{testId} {
+        allow read: if isInstituteMember(instituteId);
+        allow create: if isValidId(testId)
+          && isInstituteStaff(instituteId)
+          && isValidClassTest(incoming(), instituteId, testId);
+        allow update: if isValidId(testId)
+          && isInstituteStaff(instituteId)
+          && isValidClassTest(incoming(), instituteId, testId)
+          && incoming().id == existing().id
+          && incoming().instituteId == existing().instituteId;
+        allow delete: if isValidId(testId) && isInstituteStaff(instituteId);
       }
 
       match /homework/{hwId} {

@@ -46,6 +46,7 @@ import {
 } from '../utils/credentials';
 import { useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
+import { getGuardianRelationLabel } from '../utils/studentIdentity';
 import { AvatarBox } from './AvatarBox';
 
 export type OverviewTarget =
@@ -246,10 +247,11 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
     const parCred = bundle.credentialStatuses?.[`parent:${stu.id}`];
     const showStuTemp = isAdmin && (stuCred?.mustChangePassword ?? true);
     const showParTemp = isAdmin && (parCred?.mustChangePassword ?? true);
+    const relLabel = getGuardianRelationLabel(stu);
     const stuTempPw = buildStudentTempPassword(classToken, stu.rollNo, stu.fullName);
-    const parTempPw = buildParentTempPassword(classToken, stu.rollNo, stu.guardianName || 'Parent');
+    const parTempPw = buildParentTempPassword(classToken, stu.rollNo, stu.guardianName || relLabel);
     const waPhone = stu.guardianPhone || stu.phone || '';
-    const waMsg = `Hello ${stu.guardianName || 'Parent'}, update regarding ${stu.fullName} (${studentClass?.name || stu.section}): Attendance ${att.rate}%, Avg Score ${stats.academics.averagePercentage}%, Fee Balance ${formatCurrency(stats.fees.balance)}.`;
+    const waMsg = `Hello ${stu.guardianName || relLabel}, update regarding ${stu.fullName} (${studentClass?.name || stu.section}): Attendance ${att.rate}%, Avg Score ${stats.academics.averagePercentage}%, Fee Balance ${formatCurrency(stats.fees.balance)}.`;
 
     return (
       <>
@@ -674,19 +676,19 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Parent Name</dt>
+                    <dt className="text-slate-500">{relLabel} Name</dt>
                     <dd className="mt-0.5 font-semibold text-[#1E293B]">
                       {stu.guardianName || '—'}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Parent Phone (Login)</dt>
+                    <dt className="text-slate-500">{relLabel} Phone (Login)</dt>
                     <dd className="mt-0.5 font-semibold text-[#1E293B]">
                       {stu.guardianPhone || '—'}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Parent Email (Updates)</dt>
+                    <dt className="text-slate-500">{relLabel} Email (Updates)</dt>
                     <dd className="mt-0.5 font-semibold text-[#1E293B]">
                       {stu.guardianEmail || '—'}
                     </dd>
@@ -742,7 +744,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     {showParTemp && (
                       <div className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2">
                         <div>
-                          <div className="font-semibold text-[#1E293B]">Parent Login</div>
+                          <div className="font-semibold text-[#1E293B]">{relLabel} Login</div>
                           <div className="text-slate-600">
                             {stu.guardianPhone || stu.phone || 'No phone set'} · Temp password:{' '}
                             <code className="font-mono font-bold text-[#1B4332]">{parTempPw}</code>
@@ -750,7 +752,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleCopy('Parent temp password', parTempPw, 'parPw')}
+                          onClick={() => handleCopy(`${relLabel} temp password`, parTempPw, 'parPw')}
                           className="rounded-lg border border-[#1E293B]/15 bg-white p-1.5 text-slate-700 hover:bg-slate-50"
                         >
                           {copiedKey === 'parPw' ? (

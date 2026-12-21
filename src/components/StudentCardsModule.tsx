@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, CreditCard, Edit3, Hash, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { Camera, CreditCard, Edit3, Hash, Plus, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react';
 import type { InstituteBundle, StudentRecord, UserRole } from '../types/school';
 import { exportStudentIdCardPdf, resolveStudentPhotoDataUrl } from '../services/pdfGenerator';
 import {
@@ -18,6 +18,12 @@ import {
   validateSectionRollNo,
 } from '../utils/rollNo';
 import { getPreviousStudentFee } from '../utils/studentFee';
+import {
+  generateNextAdmissionNo,
+  getGuardianRelationLabel,
+  normalizeGuardianRelation,
+  type GuardianRelation,
+} from '../utils/studentIdentity';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
 import { PdfExportButton } from './PdfExportButton';
@@ -65,11 +71,13 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
 
   // Add student form
   const [fullName, setFullName] = useState('');
+  const [admissionNo, setAdmissionNo] = useState('');
   const [gradeLevelFilter, setGradeLevelFilter] = useState(bundle.classes[0]?.gradeLevel || '');
   const [classId, setClassId] = useState(bundle.classes[0]?.id || '');
   const [rollNo, setRollNo] = useState('01');
   const [rollAutoFilled, setRollAutoFilled] = useState(false);
   const [studentPhone, setStudentPhone] = useState('');
+  const [guardianRelation, setGuardianRelation] = useState<GuardianRelation>('parent');
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
@@ -223,6 +231,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const openCreateStudentModal = () => {
     setEditingStudentId(null);
     setFullName('');
+    setAdmissionNo(generateNextAdmissionNo({ students: bundle.students }));
     const defaultClassId = bundle.classes[0]?.id || '';
     setGradeLevelFilter(bundle.classes[0]?.gradeLevel || '');
     setClassId(defaultClassId);
@@ -233,6 +242,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     );
     setRollAutoFilled(Boolean(defaultClassId));
     setStudentPhone('');
+    setGuardianRelation('parent');
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
@@ -255,11 +265,16 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     const stuCls = bundle.classes.find((c) => c.id === stu.classId);
     setEditingStudentId(stu.id);
     setFullName(stu.fullName);
+    setAdmissionNo(
+      stu.admissionNo?.trim() ||
+        generateNextAdmissionNo({ students: bundle.students, excludeStudentId: stu.id })
+    );
     setGradeLevelFilter(stuCls?.gradeLevel || bundle.classes[0]?.gradeLevel || '');
     setClassId(stu.classId);
     setRollNo(stu.rollNo);
     setRollAutoFilled(false);
     setStudentPhone(stu.phone || '');
+    setGuardianRelation(normalizeGuardianRelation(stu.guardianRelation));
     setGuardianName(stu.guardianName || '');
     setGuardianPhone(stu.guardianPhone || '');
     setGuardianEmail(stu.guardianEmail || '');
@@ -287,14 +302,23 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     e.preventDefault();
     if (!fullName.trim() || !classId || !rollValidation.valid) return;
     const cls = bundle.classes.find((c) => c.id === classId);
+    const resolvedAdmissionNo =
+      admissionNo.trim() ||
+      generateNextAdmissionNo({
+        students: bundle.students,
+        excludeStudentId: editingStudentId,
+      });
+    const relLabel = getGuardianRelationLabel(guardianRelation);
     onSaveStudent({
       id: editingStudentId || undefined,
       fullName: fullName.trim(),
+      admissionNo: resolvedAdmissionNo,
       classId,
       section: cls?.section || 'A',
       rollNo: rollValidation.normalizedRollNo,
       phone: studentPhone.trim(),
-      guardianName: guardianName.trim() || 'Parent / Guardian',
+      guardianRelation,
+      guardianName: guardianName.trim() || relLabel,
       guardianPhone: guardianPhone.trim(),
       guardianEmail: guardianEmail.trim(),
       bloodGroup: normalizeBloodGroup(bloodGroup),
@@ -304,6 +328,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       status: 'active',
     });
     setFullName('');
+    setAdmissionNo('');
     setRollNo(
       classId
         ? getNextSectionRollNo({ students: bundle.students, classId })
@@ -311,6 +336,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     );
     setRollAutoFilled(Boolean(classId));
     setStudentPhone('');
+    setGuardianRelation('parent');
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
@@ -597,42 +623,108 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Guardian Name</label>
-              <input
-                type="text"
-                required
-                value={guardianName}
-                onChange={(e) => setGuardianName(e.target.value)}
-                placeholder="Marcus Bennett"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
+          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#1E293B]">Family Contact Relation</span>
+              <div
+                role="group"
+                aria-label="Select Parent or Guardian"
+                className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-white p-1"
+              >
+                {(['parent', 'guardian'] as const).map((rel) => {
+                  const active = guardianRelation === rel;
+                  return (
+                    <button
+                      key={rel}
+                      type="button"
+                      onClick={() => setGuardianRelation(rel)}
+                      aria-pressed={active}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
+                          : 'text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      {rel === 'parent' ? 'Parent' : 'Guardian'}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">
-                Parent Phone Number (Use for login)
-              </label>
-              <input
-                type="text"
-                required
-                value={guardianPhone}
-                onChange={(e) => setGuardianPhone(e.target.value)}
-                placeholder="03001234567"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">
+                  {getGuardianRelationLabel(guardianRelation)} Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={guardianName}
+                  onChange={(e) => setGuardianName(e.target.value)}
+                  placeholder={guardianRelation === 'guardian' ? 'Guardian Name' : 'Parent Name'}
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">
+                  {getGuardianRelationLabel(guardianRelation)} Phone Number (Use for login)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={guardianPhone}
+                  onChange={(e) => setGuardianPhone(e.target.value)}
+                  placeholder="03001234567"
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#526071] mb-1">
+                  {getGuardianRelationLabel(guardianRelation)} Email
+                </label>
+                <input
+                  type="email"
+                  value={guardianEmail}
+                  onChange={(e) => setGuardianEmail(e.target.value)}
+                  placeholder="contact@example.com"
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Guardian Email</label>
-              <input
-                type="email"
-                value={guardianEmail}
-                onChange={(e) => setGuardianEmail(e.target.value)}
-                placeholder="parent@example.com"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-              />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+            <div className="sm:col-span-5">
+              <label className="block text-xs font-medium text-[#526071] mb-1">Admission No</label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={admissionNo}
+                  onChange={(e) => setAdmissionNo(e.target.value)}
+                  placeholder="Auto-generated"
+                  className="w-full min-w-[120px] rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAdmissionNo(
+                      generateNextAdmissionNo({
+                        students: bundle.students,
+                        excludeStudentId: editingStudentId,
+                        forceNew: true,
+                      })
+                    )
+                  }
+                  title="Auto-generate Admission No"
+                  aria-label="Auto-generate Admission No"
+                  className="shrink-0 rounded-xl border border-[#E5DFD3] bg-white hover:border-[#1B4332] hover:text-[#1B4332] p-2.5 text-[#526071]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
-            <div>
+            <div className="sm:col-span-3">
               <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
               <select
                 value={bloodGroup}
@@ -646,7 +738,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="sm:col-span-4">
               <label className="block text-xs font-medium text-[#526071] mb-1">
                 Monthly Fee (Rs)
               </label>
@@ -1019,11 +1111,13 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               ) : (
                 <div className="w-full max-w-md rounded-2xl border border-[#E5DFD3] bg-[#F3EFE6] p-6 space-y-3">
                   <div className="font-display text-base font-semibold text-[#1E293B]">
-                    Guardian & Campus Verification
+                    {getGuardianRelationLabel(activeStudent)} &amp; Campus Verification
                   </div>
                   <div className="text-xs text-[#526071] space-y-1.5">
                     <div>
-                      <strong className="text-[#1E293B]">Guardian:</strong>{' '}
+                      <strong className="text-[#1E293B]">
+                        {getGuardianRelationLabel(activeStudent)}:
+                      </strong>{' '}
                       {activeStudent.guardianName}
                     </div>
                     <div>

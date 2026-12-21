@@ -4,13 +4,37 @@ import path from 'path';
 export const ALLOWED_R2_SHARDS = [
   'roster',
   'attendance',
+  'attendance-index',
   'grades',
   'finance',
   'notices',
   'accounts',
 ] as const;
 
-export type R2ShardName = (typeof ALLOWED_R2_SHARDS)[number];
+export type R2BaseShardName = (typeof ALLOWED_R2_SHARDS)[number];
+export type R2DynamicShardName =
+  | `sections/${string}/attendance/${string}`
+  | `teacher-attendance/${string}`
+  | `leaves/${string}`
+  | `attendance-summary/${string}`;
+export type R2ShardName = R2BaseShardName | R2DynamicShardName;
+
+const DYNAMIC_SHARD_PATTERNS = [
+  /^sections\/[a-zA-Z0-9._-]{1,80}\/attendance\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^teacher-attendance\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^leaves\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^attendance-summary\/\d{4}-(0[1-9]|1[0-2])$/,
+];
+
+export function isValidR2ShardName(name: string): name is R2ShardName {
+  if (!name || name.includes('..') || name.startsWith('/') || name.includes('\\') || name.includes('\0')) {
+    return false;
+  }
+  if ((ALLOWED_R2_SHARDS as readonly string[]).includes(name)) {
+    return true;
+  }
+  return DYNAMIC_SHARD_PATTERNS.some((re) => re.test(name));
+}
 
 export interface R2EnvironmentConfig {
   r2Url: string;

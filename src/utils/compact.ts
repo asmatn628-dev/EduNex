@@ -97,6 +97,10 @@ function getCoalesceKey(m: PendingSyncMutation): string | null {
       return p.id ? `tch:${p.id}` : null;
     case 'UPSERT_GRADE':
       return p.id ? `grd:${p.id}` : null;
+    case 'UPSERT_CLASS_TEST':
+      return p.id ? `tst:${p.id}` : null;
+    case 'DELETE_CLASS_TEST':
+      return p.id ? `tstdel:${p.id}` : null;
     case 'UPSERT_FEE':
       return p.id ? `fee:${p.id}` : null;
     case 'UPSERT_PAYROLL':

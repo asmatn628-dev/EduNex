@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Plus, X } from 'lucide-react';
+import { Check, Plus, RotateCcw, X } from 'lucide-react';
 import type {
   InstituteBundle,
   PendingSyncMutation,
@@ -36,6 +36,11 @@ import {
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
 import { getDefaultClassYear } from '../utils/promote';
+import {
+  generateNextAdmissionNo,
+  getGuardianRelationLabel,
+  type GuardianRelation,
+} from '../utils/studentIdentity';
 
 export type QuickAddEntityMode = 'class' | 'section' | 'teacher' | 'student';
 
@@ -122,11 +127,13 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
   // Student mode state
   const [stuFullName, setStuFullName] = useState('');
+  const [stuAdmissionNo, setStuAdmissionNo] = useState('');
   const [stuGradeLevel, setStuGradeLevel] = useState('');
   const [stuClassId, setStuClassId] = useState('');
   const [stuRollNo, setStuRollNo] = useState('01');
   const [stuRollAutoFilled, setStuRollAutoFilled] = useState(false);
   const [stuPhone, setStuPhone] = useState('');
+  const [stuGuardianRelation, setStuGuardianRelation] = useState<GuardianRelation>('parent');
   const [stuGuardianName, setStuGuardianName] = useState('');
   const [stuGuardianPhone, setStuGuardianPhone] = useState('');
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
@@ -197,11 +204,13 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
         ? getNextSectionRollNo({ students: bundle.students, classId: nextClassId })
         : '';
       setStuFullName('');
+      setStuAdmissionNo(generateNextAdmissionNo({ students: bundle.students }));
       setStuGradeLevel(nextGrade);
       setStuClassId(nextClassId);
       setStuRollNo(nextRoll);
       setStuRollAutoFilled(Boolean(nextClassId));
       setStuPhone('');
+      setStuGuardianRelation('parent');
       setStuGuardianName('');
       setStuGuardianPhone('');
       setStuBloodGroup(DEFAULT_BLOOD_GROUP);
@@ -384,17 +393,21 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       const pickedClass = bundle.classes.find((c) => c.id === stuClassId);
       if (!fullName || !pickedClass || !stuRollValidation.valid) return;
       const id = `stu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const resolvedAdmissionNo =
+        stuAdmissionNo.trim() || generateNextAdmissionNo({ students: bundle.students });
+      const relLabel = getGuardianRelationLabel(stuGuardianRelation);
       onEnqueueMutation(
         'UPSERT_STUDENT',
         {
           id,
           fullName,
-          admissionNo: `ADM-${Date.now().toString().slice(-4)}`,
+          admissionNo: resolvedAdmissionNo,
           classId: pickedClass.id,
           section: pickedClass.section,
           rollNo: stuRollValidation.normalizedRollNo,
           phone: stuPhone.trim(),
-          guardianName: stuGuardianName.trim() || 'Parent',
+          guardianRelation: stuGuardianRelation,
+          guardianName: stuGuardianName.trim() || relLabel,
           guardianPhone: stuGuardianPhone.trim(),
           bloodGroup: stuBloodGroup || DEFAULT_BLOOD_GROUP,
           monthlyFee: stuMonthlyFee.trim()
@@ -1258,6 +1271,33 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
+                      Admission No
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={stuAdmissionNo}
+                        onChange={(e) => setStuAdmissionNo(e.target.value)}
+                        placeholder="Auto-generated"
+                        className="w-full min-w-0 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setStuAdmissionNo(
+                            generateNextAdmissionNo({ students: bundle.students, forceNew: true })
+                          )
+                        }
+                        title="Auto-generate Admission No"
+                        aria-label="Auto-generate Admission No"
+                        className="shrink-0 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:border-[#1B4332] hover:text-[#1B4332] p-2.5 text-[#526071]"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526071] mb-1">
                       Student Phone Number (Optional for login)
                     </label>
                     <input
@@ -1284,22 +1324,51 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       ))}
                     </select>
                   </div>
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2">
+                    <span className="text-xs font-semibold text-[#1E293B]">
+                      Family Contact Relation
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Select Parent or Guardian"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] p-0.5"
+                    >
+                      {(['parent', 'guardian'] as const).map((rel) => {
+                        const active = stuGuardianRelation === rel;
+                        return (
+                          <button
+                            key={rel}
+                            type="button"
+                            onClick={() => setStuGuardianRelation(rel)}
+                            aria-pressed={active}
+                            className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
+                                : 'text-[#526071] hover:text-[#1E293B]'
+                            }`}
+                          >
+                            {rel === 'parent' ? 'Parent' : 'Guardian'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
-                      Guardian Name
+                      {getGuardianRelationLabel(stuGuardianRelation)} Name
                     </label>
                     <input
                       type="text"
                       required
                       value={stuGuardianName}
                       onChange={(e) => setStuGuardianName(e.target.value)}
-                      placeholder="Parent / Guardian Name"
+                      placeholder={stuGuardianRelation === 'guardian' ? 'Guardian Name' : 'Parent Name'}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
-                      Parent Phone Number (Use for login)
+                      {getGuardianRelationLabel(stuGuardianRelation)} Phone Number (Use for login)
                     </label>
                     <input
                       type="text"

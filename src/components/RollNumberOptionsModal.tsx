@@ -446,7 +446,7 @@ export const RollNumberOptionsModal: React.FC<RollNumberOptionsModalProps> = ({
               {[
                 { label: 'Admission No', checked: showAdmissionNo, onChange: setShowAdmissionNo },
                 { label: 'Class / Section', checked: showClassSection, onChange: setShowClassSection },
-                { label: 'Guardian Name', checked: showGuardianName, onChange: setShowGuardianName },
+                { label: 'Parent / Guardian Name', checked: showGuardianName, onChange: setShowGuardianName },
                 { label: 'Phone Number', checked: showPhone, onChange: setShowPhone },
                 { label: 'Blood Group', checked: showBloodGroup, onChange: setShowBloodGroup },
                 { label: 'Signature Col', checked: showSignatureColumn, onChange: setShowSignatureColumn },
@@ -528,7 +528,7 @@ export const RollNumberOptionsModal: React.FC<RollNumberOptionsModalProps> = ({
               {[
                 { label: 'Photo', checked: showPhoto, onChange: setShowPhoto },
                 { label: 'Admission No', checked: showAdmissionNo, onChange: setShowAdmissionNo },
-                { label: 'Guardian Name', checked: showGuardianName, onChange: setShowGuardianName },
+                { label: 'Parent / Guardian Name', checked: showGuardianName, onChange: setShowGuardianName },
                 { label: 'Phone', checked: showPhone, onChange: setShowPhone },
                 { label: 'Signatures', checked: showSignatures, onChange: setShowSignatures },
               ].map((item) => (

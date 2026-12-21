@@ -2,6 +2,8 @@ import type {
   Announcement,
   AttendanceRecord,
   CalendarEvent,
+  ClassTest,
+  ClassTestSubject,
   DayOfWeek,
   FeeInvoice,
   GradeRecord,
@@ -17,11 +19,16 @@ import type {
   TeacherAttendanceRecord,
   TimetableSlot,
 } from '../types/school';
+import { appendStudentSectionHistory } from '../utils/attendanceShards';
 import { coalesceMutationQueue, compactRecord } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
 import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { normalizeSubjectList } from '../utils/sectionSubjects';
 import { normalizeClassDefaultFees } from '../utils/studentFee';
+import {
+  normalizeGuardianRelation,
+  resolveStudentAdmissionNo,
+} from '../utils/studentIdentity';
 
 const SESSION_KEY = 'edunex_session_v1';
 const BUNDLE_KEY_PREFIX = 'edunex_b_';
@@ -100,6 +107,7 @@ export function loadCachedBundle(instituteId: string, userId: string): Institute
       subjects: parsed.subjects || [],
       timetable: parsed.timetable || [],
       leaveRequests: parsed.leaveRequests || [],
+      classTests: parsed.classTests || [],
     };
   } catch {
     return null;
@@ -107,11 +115,31 @@ export function loadCachedBundle(instituteId: string, userId: string): Institute
 }
 
 export function saveCachedBundle(instituteId: string, userId: string, bundle: InstituteBundle): void {
+  const key = `${BUNDLE_KEY_PREFIX}${instituteId}_${userId}`;
   try {
-    localStorage.setItem(`${BUNDLE_KEY_PREFIX}${instituteId}_${userId}`, JSON.stringify(bundle));
+    localStorage.setItem(key, JSON.stringify(bundle));
     localStorage.removeItem(`${LEGACY_BUNDLE_KEY_PREFIX}${instituteId}_${userId}`);
   } catch {
-    // Ignore storage quota issues
+    // Quota fallback: keep only the latest month of attendance records cached offline
+    try {
+      const latestMonth = (bundle.attendance || []).reduce((max, a) => {
+        const m = (a.date || '').slice(0, 7);
+        return m > max ? m : max;
+      }, '');
+      const trimmed: InstituteBundle = {
+        ...bundle,
+        attendance: latestMonth
+          ? (bundle.attendance || []).filter((a) => (a.date || '').startsWith(latestMonth))
+          : [],
+        teacherAttendance: latestMonth
+          ? (bundle.teacherAttendance || []).filter((t) => (t.date || '').startsWith(latestMonth))
+          : [],
+      };
+      localStorage.setItem(key, JSON.stringify(trimmed));
+      localStorage.removeItem(`${LEGACY_BUNDLE_KEY_PREFIX}${instituteId}_${userId}`);
+    } catch {
+      // Ignore storage quota issues
+    }
   }
 }
 
@@ -161,6 +189,7 @@ export function applyOptimisticMutation(
     attendance: [...bundle.attendance],
     leaveRequests: [...(bundle.leaveRequests || [])],
     grades: [...bundle.grades],
+    classTests: [...(bundle.classTests || [])],
     homework: [...bundle.homework],
     fees: [...bundle.fees],
     payroll: [...bundle.payroll],
@@ -343,11 +372,83 @@ export function applyOptimisticMutation(
         if (idx >= 0) next.grades[idx] = item;
         else next.grades.unshift(item);
       }
+      if (entries.length > 0 && next.classTests) {
+        const nowIso = new Date().toISOString();
+        const batchPairs = new Set(
+          entries
+            .filter((e) => e.classId && e.assessmentName)
+            .map((e) => `${String(e.classId)}::${String(e.assessmentName).trim().toLowerCase()}`)
+        );
+        next.classTests = next.classTests.map((t) =>
+          batchPairs.has(`${t.classId}::${t.title.trim().toLowerCase()}`)
+            ? { ...t, status: 'conducted', updatedAt: nowIso }
+            : t
+        );
+      }
       break;
     }
     case 'DELETE_GRADE': {
       const id = String(p.id || '');
       next.grades = next.grades.filter((g) => g.id !== id);
+      break;
+    }
+    case 'UPSERT_CLASS_TEST': {
+      const rec = p as unknown as Partial<ClassTest>;
+      if (!rec.classId || !rec.title || !String(rec.title).trim()) break;
+      const id = rec.id || `tst-${Date.now()}`;
+      const existing = (next.classTests || []).find((t) => t.id === id);
+      const cleanSubjects: ClassTestSubject[] = Array.isArray(rec.subjects)
+        ? rec.subjects
+            .map((s) => ({
+              subject: String(s?.subject || '').trim().slice(0, 80),
+              maxScore: Math.max(1, Math.min(1000, Number(s?.maxScore ?? 100))),
+            }))
+            .filter((s) => Boolean(s.subject))
+            .slice(0, 30)
+        : existing?.subjects || [];
+      if (cleanSubjects.length === 0) break;
+      const nowIso = new Date().toISOString();
+      const title = String(rec.title).trim().slice(0, 120);
+      const item = compactRecord({
+        id,
+        instituteId: bundle.institute.id,
+        classId: String(rec.classId),
+        title,
+        assessmentType: rec.assessmentType || existing?.assessmentType || 'test',
+        term: String(rec.term || existing?.term || 'Term 3').slice(0, 40),
+        testDate: String(rec.testDate || existing?.testDate || nowIso.slice(0, 10)).slice(0, 16),
+        subjects: cleanSubjects,
+        passingScore:
+          rec.passingScore !== undefined
+            ? Math.max(1, Math.min(100, Number(rec.passingScore)))
+            : existing?.passingScore,
+        status: rec.status === 'conducted' ? 'conducted' : 'scheduled',
+        notes:
+          rec.notes !== undefined
+            ? String(rec.notes).trim().slice(0, 300) || undefined
+            : existing?.notes,
+        createdBy: rec.createdBy || existing?.createdBy || actorName,
+        createdAt: existing?.createdAt || rec.createdAt || nowIso,
+        updatedAt: nowIso,
+      }) as unknown as ClassTest;
+      if (!next.classTests) next.classTests = [];
+      const idx = next.classTests.findIndex((t) => t.id === id);
+      if (idx >= 0) next.classTests[idx] = item;
+      else next.classTests.unshift(item);
+      break;
+    }
+    case 'DELETE_CLASS_TEST': {
+      const id = String(p.id || '');
+      const existing = (next.classTests || []).find((t) => t.id === id);
+      next.classTests = (next.classTests || []).filter((t) => t.id !== id);
+      const deleteGrades = p.deleteGrades === true;
+      const targetClassId = String(p.classId || existing?.classId || '');
+      const targetTitle = String(p.title || existing?.title || '').trim().toLowerCase();
+      if (deleteGrades && targetClassId && targetTitle) {
+        next.grades = next.grades.filter(
+          (g) => !(g.classId === targetClassId && g.assessmentName.trim().toLowerCase() === targetTitle)
+        );
+      }
       break;
     }
     case 'UPSERT_HOMEWORK': {
@@ -577,6 +678,9 @@ export function applyOptimisticMutation(
       const id = String(p.id || '');
       next.classes = next.classes.filter((c) => c.id !== id);
       next.timetable = next.timetable.filter((t) => t.classId !== id);
+      if (next.classTests) {
+        next.classTests = next.classTests.filter((t) => t.classId !== id);
+      }
       next.subjects = next.subjects.map((sub) => ({
         ...sub,
         classIds: sub.classIds.filter((cid) => cid !== id),
@@ -770,21 +874,44 @@ export function applyOptimisticMutation(
             ? Math.round(Number(rec.monthlyFee))
             : undefined
           : undefined;
+      const resolvedGuardianRelation = normalizeGuardianRelation(
+        rec.guardianRelation ?? prev?.guardianRelation
+      );
+      const resolvedAdmissionNo = resolveStudentAdmissionNo({
+        requestedAdmissionNo: rec.admissionNo,
+        existingAdmissionNo: prev?.admissionNo,
+        students: next.students,
+        excludeStudentId: prev ? id : undefined,
+      });
+      const nextSectionHistory =
+        prev && prev.classId !== targetClassId
+          ? appendStudentSectionHistory({
+              existingHistory: rec.sectionHistory ?? prev.sectionHistory,
+              previousClassId: prev.classId,
+              nextClassId: targetClassId,
+              transferDate: new Date().toISOString().slice(0, 10),
+            })
+          : rec.sectionHistory ?? prev?.sectionHistory;
       if (prev) {
         next.students[idx] = {
           ...prev,
           ...rec,
+          admissionNo: resolvedAdmissionNo,
+          guardianRelation: resolvedGuardianRelation,
           classId: targetClassId,
           rollNo: resolvedRollNo,
           photoUrl: rec.photoUrl !== undefined ? nextPhotoUrl : prev.photoUrl,
           photoKey: rec.photoKey !== undefined ? nextPhotoKey : prev.photoKey,
           monthlyFee: rec.monthlyFee !== undefined ? nextMonthlyFee : prev.monthlyFee,
+          sectionHistory: nextSectionHistory,
           bloodGroup: rec.bloodGroup || prev.bloodGroup || 'Not Set',
           id,
         };
       } else {
         next.students.push({
           ...rec,
+          admissionNo: resolvedAdmissionNo,
+          guardianRelation: resolvedGuardianRelation,
           classId: targetClassId,
           rollNo: resolvedRollNo,
           photoUrl: nextPhotoUrl,

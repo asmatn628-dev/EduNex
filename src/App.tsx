@@ -76,6 +76,17 @@ import {
   getTeacherAssignedClassIds,
   getTeacherInchargeClassIds,
 } from './utils/teacherScope';
+import {
+  mergeAttendanceRecords,
+  mergeLeaveRecords,
+  mergeTeacherAttendanceRecords,
+} from './utils/attendanceShards';
+import {
+  AUTO_SYNC_HEARTBEAT_MS,
+  evaluateAutoSyncDue,
+  getOldestPendingTimestampMs,
+  parseSyncTimestampMs,
+} from './utils/autoSync';
 
 type NavTab =
   | 'overview'
@@ -167,12 +178,18 @@ export default function App() {
 
   const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
+  const userRef = useRef<SessionUser | null>(user);
+  userRef.current = user;
   const authModeRef = useRef<'firebase' | 'server'>(authMode);
   authModeRef.current = authMode;
   const bundleRef = useRef<InstituteBundle | null>(bundle);
   bundleRef.current = bundle;
   const pendingQueueRef = useRef<PendingSyncMutation[]>(pendingQueue);
   pendingQueueRef.current = pendingQueue;
+  const syncInFlightRef = useRef(false);
+  const lastAutoSyncAtRef = useRef<number | null>(null);
+  const lastSyncFailedAtRef = useRef<number | null>(null);
+  const prevOnlineRef = useRef<boolean>(isOnline);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastToastRef = useRef<string | null>(null);
   if (toastMessage) lastToastRef.current = toastMessage;
@@ -180,6 +197,8 @@ export default function App() {
   activeTabRef.current = activeTab;
   const explicitLogoutRef = useRef(false);
   const pendingToastShownRef = useRef(false);
+  const loadedAttScopesRef = useRef<Set<string>>(new Set());
+  const [loadingAttendanceScope, setLoadingAttendanceScope] = useState(false);
 
   const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
@@ -345,6 +364,7 @@ export default function App() {
               Boolean(f.classId && inchargeSet.has(f.classId)) ||
               bundle.students.some((s) => s.id === f.studentId && inchargeSet.has(s.classId))
           );
+    const scopedClassIds = new Set(scopedClasses.map((c) => c.id));
     return {
       ...bundle,
       classes: scopedClasses,
@@ -356,6 +376,9 @@ export default function App() {
           ? bundle.attendance.filter((a) => inchargeSet.has(a.classId))
           : [],
       grades: bundle.grades.filter((g) => scopedStudentIds.has(g.studentId)),
+      classTests: viewAllForGrading
+        ? bundle.classTests || []
+        : (bundle.classTests || []).filter((t) => scopedClassIds.has(t.classId)),
     };
   }, [bundle, effectiveRole, teacherInchargeClassIds, teacherAssignedClassIds]);
 
@@ -379,6 +402,7 @@ export default function App() {
       payroll: [],
       attendance: bundle.attendance.filter((a) => inchargeSet.has(a.classId)),
       grades: bundle.grades.filter((g) => inchargeStudentIds.has(g.studentId)),
+      classTests: (bundle.classTests || []).filter((t) => inchargeSet.has(t.classId)),
     };
   }, [bundle, effectiveRole, teacherInchargeClassIds]);
 
@@ -405,8 +429,23 @@ export default function App() {
     ) => {
       const queue = queueOverride ?? loadPendingQueue(currentUser.instituteId, currentUser.id);
       const activeMode = modeOverride ?? authModeRef.current;
-      if (!navigator.onLine) return;
+      if (!navigator.onLine || syncInFlightRef.current) return;
 
+      const markSyncSuccess = () => {
+        const now = Date.now();
+        lastAutoSyncAtRef.current = now;
+        lastSyncFailedAtRef.current = null;
+        try {
+          localStorage.setItem(
+            `edunex_last_auto_sync_${currentUser.instituteId}_${currentUser.id}`,
+            String(now)
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      };
+
+      syncInFlightRef.current = true;
       setSyncing(true);
       setSyncError(null);
       try {
@@ -418,9 +457,14 @@ export default function App() {
           }
           if (queue.length > 0) {
             const remaining = queue.filter((m) => !acked.has(m.mutationId));
-            savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
-            setPendingQueue(remaining);
-            if (remaining.length === 0) {
+            const savedRemaining = savePendingQueue(
+              currentUser.instituteId,
+              currentUser.id,
+              remaining
+            );
+            pendingQueueRef.current = savedRemaining;
+            setPendingQueue(savedRemaining);
+            if (savedRemaining.length === 0) {
               pendingToastShownRef.current = false;
             }
           }
@@ -432,8 +476,10 @@ export default function App() {
               ...bundleRef.current,
               lastSyncedAt: new Date().toISOString(),
             };
+            bundleRef.current = updated;
             saveCachedBundle(currentUser.instituteId, currentUser.id, updated);
             setBundle(updated);
+            markSyncSuccess();
             return;
           }
 
@@ -452,8 +498,11 @@ export default function App() {
             currentUser,
             r2Configured
           );
+          loadedAttScopesRef.current.clear();
+          bundleRef.current = fresh;
           saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
           setBundle(fresh);
+          markSyncSuccess();
           return;
         }
 
@@ -478,15 +527,27 @@ export default function App() {
           }
           const acked = new Set<string>(data.ackedIds || []);
           const remaining = queue.filter((m) => !acked.has(m.mutationId));
-          savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
-          setPendingQueue(remaining);
-          if (remaining.length === 0) {
+          const savedRemaining = savePendingQueue(
+            currentUser.instituteId,
+            currentUser.id,
+            remaining
+          );
+          pendingQueueRef.current = savedRemaining;
+          setPendingQueue(savedRemaining);
+          if (savedRemaining.length === 0) {
             pendingToastShownRef.current = false;
           }
           if (data.bundle) {
-            saveCachedBundle(currentUser.instituteId, currentUser.id, data.bundle);
-            setBundle(data.bundle);
+            const syncedBundle: InstituteBundle = {
+              ...(data.bundle as InstituteBundle),
+              lastSyncedAt:
+                (data.bundle as InstituteBundle).lastSyncedAt || new Date().toISOString(),
+            };
+            bundleRef.current = syncedBundle;
+            saveCachedBundle(currentUser.instituteId, currentUser.id, syncedBundle);
+            setBundle(syncedBundle);
           }
+          markSyncSuccess();
         } else {
           const currentVersion =
             !forceFullReload && bundleRef.current?.syncVersion
@@ -504,6 +565,7 @@ export default function App() {
                 setToken(recovered.token);
                 tokenRef.current = recovered.token;
                 setUser(recovered.user);
+                userRef.current = recovered.user;
                 saveSavedSession({
                   token: recovered.token,
                   user: recovered.user,
@@ -520,9 +582,12 @@ export default function App() {
                   const retryData = await retryRes.json().catch(() => null);
                   if (retryData && !(retryData as { unchanged?: boolean }).unchanged) {
                     const fresh = retryData as InstituteBundle;
+                    loadedAttScopesRef.current.clear();
+                    bundleRef.current = fresh;
                     saveCachedBundle(recovered.user.instituteId, recovered.user.id, fresh);
                     setBundle(fresh);
                   }
+                  markSyncSuccess();
                   return;
                 }
               }
@@ -530,6 +595,7 @@ export default function App() {
               setToken(null);
               tokenRef.current = null;
               setUser(null);
+              userRef.current = null;
               bundleRef.current = null;
               setBundle(null);
               return;
@@ -546,26 +612,36 @@ export default function App() {
               ...bundleRef.current,
               lastSyncedAt: new Date().toISOString(),
             };
+            bundleRef.current = refreshed;
             saveCachedBundle(currentUser.instituteId, currentUser.id, refreshed);
             setBundle(refreshed);
+            markSyncSuccess();
             return;
           }
           const fresh = data as InstituteBundle;
+          loadedAttScopesRef.current.clear();
+          bundleRef.current = fresh;
           saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
           setBundle(fresh);
+          markSyncSuccess();
         }
       } catch (err) {
+        lastSyncFailedAtRef.current = Date.now();
         setSyncError(
           err instanceof Error
             ? err.message
             : 'Unable to synchronize workspace records. Please check your connection and try again.'
         );
       } finally {
+        syncInFlightRef.current = false;
         setSyncing(false);
       }
     },
     [attemptSilentGoogleRecovery]
   );
+
+  const flushSyncQueueRef = useRef(flushSyncQueue);
+  flushSyncQueueRef.current = flushSyncQueue;
 
   // Silently validate & sliding-refresh saved session (or restore via HttpOnly cookie / Firebase Auth)
   useEffect(() => {
@@ -713,18 +789,78 @@ export default function App() {
     });
   }, [token, user, authMode, activeTab]);
 
-  // Sync automatically every 5 minutes when online (and when coming back online)
+  // Sync automatically every 5 minutes (wall-clock), immediately on reconnect, and on mobile tab resume
+  const hasAuthToken = Boolean(token);
   useEffect(() => {
-    if (!token || !user || !isOnline) return;
-    const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
-    const interval = window.setInterval(() => {
-      if (navigator.onLine && tokenRef.current) {
-        const queued = loadPendingQueue(user.instituteId, user.id);
-        void flushSyncQueue(tokenRef.current, user, queued);
+    const currentUser = userRef.current;
+    const currentToken = tokenRef.current;
+    if (!hasAuthToken || !currentToken || !currentUser) {
+      prevOnlineRef.current = isOnline;
+      return;
+    }
+
+    const storageKey = `edunex_last_auto_sync_${currentUser.instituteId}_${currentUser.id}`;
+    if (lastAutoSyncAtRef.current === null) {
+      let storedMs: number | null = null;
+      try {
+        const raw = localStorage.getItem(storageKey);
+        const parsed = raw ? Number(raw) : NaN;
+        if (Number.isFinite(parsed) && parsed > 0) storedMs = parsed;
+      } catch {
+        // Ignore storage errors
       }
-    }, AUTO_SYNC_INTERVAL_MS);
-    return () => window.clearInterval(interval);
-  }, [isOnline, token, user, flushSyncQueue]);
+      lastAutoSyncAtRef.current =
+        storedMs ?? parseSyncTimestampMs(bundleRef.current?.lastSyncedAt);
+    }
+
+    const reconnected = !prevOnlineRef.current && isOnline;
+    prevOnlineRef.current = isOnline;
+
+    if (!isOnline) return;
+
+    const runAutoSyncCheck = (isReconnectEvent: boolean) => {
+      const liveToken = tokenRef.current;
+      const liveUser = userRef.current;
+      if (!liveToken || !liveUser || !navigator.onLine) return;
+      const queued = loadPendingQueue(liveUser.instituteId, liveUser.id);
+      const decision = evaluateAutoSyncDue({
+        isOnline: navigator.onLine,
+        hasSession: true,
+        isSyncing: syncInFlightRef.current,
+        pendingCount: queued.length,
+        nowMs: Date.now(),
+        lastSyncAtMs: lastAutoSyncAtRef.current,
+        lastFailedAtMs: lastSyncFailedAtRef.current,
+        oldestPendingQueuedAtMs: getOldestPendingTimestampMs(queued),
+        reconnectedOnline: isReconnectEvent,
+      });
+      if (decision.shouldSync) {
+        void flushSyncQueueRef.current(liveToken, liveUser, queued);
+      }
+    };
+
+    runAutoSyncCheck(reconnected);
+
+    const heartbeat = window.setInterval(() => {
+      runAutoSyncCheck(false);
+    }, AUTO_SYNC_HEARTBEAT_MS);
+
+    const onResumeOrOnline = (evt: Event) => {
+      if (document.visibilityState === 'hidden') return;
+      runAutoSyncCheck(evt.type === 'online');
+    };
+
+    window.addEventListener('online', onResumeOrOnline);
+    window.addEventListener('focus', onResumeOrOnline);
+    document.addEventListener('visibilitychange', onResumeOrOnline);
+
+    return () => {
+      window.clearInterval(heartbeat);
+      window.removeEventListener('online', onResumeOrOnline);
+      window.removeEventListener('focus', onResumeOrOnline);
+      document.removeEventListener('visibilitychange', onResumeOrOnline);
+    };
+  }, [isOnline, hasAuthToken, user?.id, user?.instituteId]);
 
   // Close pending popover on outside click
   useEffect(() => {
@@ -800,13 +936,80 @@ export default function App() {
     setToken(null);
     tokenRef.current = null;
     setUser(null);
+    userRef.current = null;
     bundleRef.current = null;
     setBundle(null);
     setPreviewRole(null);
     setPendingQueue([]);
+    pendingQueueRef.current = [];
+    syncInFlightRef.current = false;
+    lastAutoSyncAtRef.current = null;
+    lastSyncFailedAtRef.current = null;
     pendingToastShownRef.current = false;
+    loadedAttScopesRef.current.clear();
+    setLoadingAttendanceScope(false);
     setSearchModalOpen(false);
   };
+
+  const handleLoadAttendanceScope = useCallback(
+    async (params: {
+      date?: string;
+      month?: string;
+      sectionId?: string;
+      includeTeachers?: boolean;
+      includeLeaves?: boolean;
+    }) => {
+      const authToken = tokenRef.current;
+      const currentUser = userRef.current;
+      if (!authToken || !currentUser || authModeRef.current === 'firebase') return;
+      const targetKey = `${currentUser.instituteId}:${params.date || params.month || ''}:${params.sectionId || 'all'}:${params.includeTeachers ? '1' : '0'}:${params.includeLeaves ? '1' : '0'}`;
+      if (loadedAttScopesRef.current.has(targetKey)) return;
+      loadedAttScopesRef.current.add(targetKey);
+
+      const qs = new URLSearchParams();
+      if (params.date) qs.set('date', params.date);
+      if (params.month) qs.set('month', params.month);
+      if (params.sectionId && params.sectionId !== 'all') qs.set('sectionId', params.sectionId);
+      if (params.includeTeachers) qs.set('includeTeachers', 'true');
+      if (params.includeLeaves) qs.set('includeLeaves', 'true');
+
+      setLoadingAttendanceScope(true);
+      try {
+        const res = await fetch(`/api/attendance?${qs.toString()}`, {
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!res.ok) {
+          loadedAttScopesRef.current.delete(targetKey);
+          return;
+        }
+        const payload = (await res.json()) as {
+          attendance?: InstituteBundle['attendance'];
+          teacherAttendance?: InstituteBundle['teacherAttendance'];
+          leaveRequests?: InstituteBundle['leaveRequests'];
+        };
+        const current = bundleRef.current;
+        if (!current) return;
+        const merged: InstituteBundle = {
+          ...current,
+          attendance: mergeAttendanceRecords(current.attendance || [], payload.attendance || []),
+          teacherAttendance: mergeTeacherAttendanceRecords(
+            current.teacherAttendance || [],
+            payload.teacherAttendance || []
+          ),
+          leaveRequests: mergeLeaveRecords(current.leaveRequests || [], payload.leaveRequests || []),
+        };
+        bundleRef.current = merged;
+        saveCachedBundle(currentUser.instituteId, currentUser.id, merged);
+        setBundle(merged);
+      } catch {
+        loadedAttScopesRef.current.delete(targetKey);
+      } finally {
+        setLoadingAttendanceScope(false);
+      }
+    },
+    []
+  );
 
   const commitBatchMutations = useCallback(
     (
@@ -817,12 +1020,30 @@ export default function App() {
       if (!user || !currentBundle || items.length === 0) return false;
 
       const stamp = Date.now();
-      const mutations: PendingSyncMutation[] = items.map((item, idx) => ({
-        mutationId: `mut-${stamp}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-        type: item.type,
-        payload: item.payloadData,
-        queuedAt: new Date().toISOString(),
-      }));
+      const mutations: PendingSyncMutation[] = items.map((item, idx) => {
+        const rand = Math.random().toString(36).slice(2, 5);
+        let payload = item.payloadData;
+        if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+          const rec = payload as Record<string, unknown>;
+          if (!rec.id) {
+            if (item.type === 'UPSERT_STUDENT') {
+              payload = { ...rec, id: `stu-${stamp + idx}-${rand}` };
+            } else if (item.type === 'UPSERT_CLASS') {
+              payload = { ...rec, id: `cls-${stamp + idx}-${rand}` };
+            } else if (item.type === 'UPSERT_TEACHER') {
+              payload = { ...rec, id: `tch-${stamp + idx}-${rand}` };
+            } else if (item.type === 'UPSERT_SUBJECT') {
+              payload = { ...rec, id: `sub-${stamp + idx}-${rand}` };
+            }
+          }
+        }
+        return {
+          mutationId: `mut-${stamp}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          type: item.type,
+          payload,
+          queuedAt: new Date().toISOString(),
+        };
+      });
 
       let optimisticBundle: InstituteBundle = currentBundle;
       try {
@@ -922,6 +1143,16 @@ export default function App() {
             description:
               'This assessment score will be permanently removed from the student gradebook and GPA calculations.',
             confirmLabel: 'Delete Grade',
+          };
+        case 'DELETE_CLASS_TEST':
+          return {
+            variant: 'delete',
+            title: 'Delete Class Test?',
+            description:
+              p.deleteGrades === true
+                ? `Delete "${label || 'this class test'}" and all recorded student scores for this test?`
+                : `Remove "${label || 'this class test'}" from saved class tests?`,
+            confirmLabel: 'Delete Test',
           };
         case 'DELETE_CALENDAR_EVENT':
           return {
@@ -1048,6 +1279,15 @@ export default function App() {
             confirmLabel: 'Save Scores',
           };
         }
+        case 'UPSERT_CLASS_TEST':
+          return {
+            variant: 'save',
+            title: 'Save Class Test?',
+            description: label
+              ? `Save class test "${label}"?`
+              : 'Save this class test record?',
+            confirmLabel: 'Save Class Test',
+          };
         case 'UPSERT_HOMEWORK':
           return {
             variant: 'save',
@@ -1734,8 +1974,16 @@ export default function App() {
                         Pending Sync ({pendingQueue.length})
                       </div>
                       <div className="text-[11px] text-[#526071] flex items-center gap-1 mt-0.5">
-                        <Clock className="w-3 h-3" />
-                        Auto-syncs every 5 minutes
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span>
+                          Auto-syncs every 5 minutes
+                          {bundle.lastSyncedAt
+                            ? ` · Last ${new Date(bundle.lastSyncedAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}`
+                            : ''}
+                        </span>
                       </div>
                     </div>
                     <button
@@ -2002,6 +2250,8 @@ export default function App() {
                 token={token}
                 activeTeacherId={activeTeacherId}
                 isClassIncharge={isClassIncharge}
+                loadingAttendance={loadingAttendanceScope}
+                onLoadAttendanceScope={handleLoadAttendanceScope}
                 onMarkTeacherAttendance={(tatt) =>
                   enqueueMutation('UPSERT_TEACHER_ATTENDANCE', tatt, 'My attendance updated.')
                 }
@@ -2046,6 +2296,23 @@ export default function App() {
                     `Saved ${entries.length} test score(s).`
                   )
                 }
+                onSaveClassTest={(test) =>
+                  enqueueMutation('UPSERT_CLASS_TEST', test, 'Class test saved.')
+                }
+                onDeleteClassTest={(payload) =>
+                  enqueueMutation('DELETE_CLASS_TEST', payload, 'Class test removed.')
+                }
+                onSaveClassTestAndGrades={(test, entries, notice) => {
+                  commitBatchMutations(
+                    [
+                      { type: 'UPSERT_CLASS_TEST', payloadData: test },
+                      ...(entries.length > 0
+                        ? [{ type: 'UPSERT_BATCH_GRADES' as const, payloadData: { entries } }]
+                        : []),
+                    ],
+                    notice
+                  );
+                }}
                 onDeleteGrade={(id) => enqueueMutation('DELETE_GRADE', { id }, 'Grade deleted.')}
                 onSaveHomework={(hw) => enqueueMutation('UPSERT_HOMEWORK', hw, 'Homework assigned.')}
                 onToggleHomework={(homeworkId, studentId, status, note) =>

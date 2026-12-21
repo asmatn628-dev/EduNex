@@ -3,6 +3,7 @@ import type {
   AttendanceRecord,
   CalendarEvent,
   ClassSection,
+  ClassTest,
   FeeInvoice,
   GradeRecord,
   HomeworkAssignment,
@@ -44,6 +45,7 @@ export interface InstituteDataBucket {
   attendance: AttendanceRecord[];
   leaveRequests?: LeaveRequest[];
   grades: GradeRecord[];
+  classTests?: ClassTest[];
   homework: HomeworkAssignment[];
   fees: FeeInvoice[];
   teachers: TeacherProfile[];

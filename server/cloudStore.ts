@@ -4,11 +4,18 @@ import { cert, getApp, getApps, initializeApp, type ServiceAccount } from 'fireb
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { fetchInstituteShard, probeR2WorkerHealth, putInstituteShard } from '../R2/r2Client.ts';
 import { getR2Config, type R2ShardName } from '../R2/r2Config.ts';
+import {
+  isR2PartitionedWorkerUnsupported,
+  loadPartitionedAttendanceForSnapshot,
+  queryAttendanceOnDemand,
+  syncPartitionedAttendanceShards,
+} from './attendanceShardStore.ts';
 import type {
   Announcement,
   AttendanceRecord,
   CalendarEvent,
   ClassSection,
+  ClassTest,
   FeeInvoice,
   GradeRecord,
   HomeworkAssignment,
@@ -30,6 +37,14 @@ interface FirebaseAppletConfigFile {
   projectId: string;
   firestoreDatabaseId?: string;
 }
+
+export type CoreShardName =
+  | 'roster'
+  | 'attendance'
+  | 'grades'
+  | 'finance'
+  | 'notices'
+  | 'accounts';
 
 interface ShardVersions {
   roster: number;
@@ -81,9 +96,11 @@ interface AttendanceShard {
 
 interface GradesShard {
   grades?: GradeRecord[];
+  classTests?: ClassTest[];
   homework?: HomeworkAssignment[];
   // Compacted tabular keys
   grd?: PackedTable;
+  tst?: PackedTable;
   hw?: PackedTable;
 }
 
@@ -170,12 +187,13 @@ const instituteCache = new Map<string, CachedInstituteState>();
 const COLS_CLASS = ['id', 'name', 'gradeLevel', 'section', 'classTeacherId', 'room', 'subjects', 'academicYear'];
 const COLS_SUBJECT = ['id', 'code', 'name', 'gradeLevel', 'department', 'description', 'credits', 'weeklyPeriods', 'passingScore', 'maxScore', 'teacherIds', 'classIds', 'status', 'createdAt'];
 const COLS_TEACHER = ['id', 'employeeNo', 'fullName', 'email', 'phone', 'department', 'subjects', 'avatarUrl', 'baseSalary', 'allowances', 'deductions', 'status'];
-const COLS_STUDENT = ['id', 'admissionNo', 'fullName', 'classId', 'section', 'rollNo', 'phone', 'guardianName', 'guardianEmail', 'guardianPhone', 'bloodGroup', 'dob', 'address', 'photoUrl', 'photoKey', 'status'];
+const COLS_STUDENT = ['id', 'admissionNo', 'fullName', 'classId', 'section', 'rollNo', 'phone', 'guardianRelation', 'guardianName', 'guardianEmail', 'guardianPhone', 'bloodGroup', 'dob', 'address', 'photoUrl', 'photoKey', 'monthlyFee', 'sectionHistory', 'status'];
 const COLS_TIMETABLE = ['id', 'classId', 'dayOfWeek', 'periodNumber', 'startTime', 'endTime', 'subject', 'teacherId', 'room'];
 const COLS_ATTENDANCE = ['id', 'studentId', 'classId', 'date', 'status', 'markedBy', 'note', 'updatedAt'];
 const COLS_TEACHER_ATT = ['id', 'teacherId', 'date', 'status', 'checkInTime', 'note'];
 const COLS_LEAVE = ['id', 'requesterRole', 'studentId', 'teacherId', 'applicantName', 'category', 'startDate', 'endDate', 'reason', 'status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt'];
 const COLS_GRADE = ['id', 'studentId', 'classId', 'subject', 'assessmentName', 'assessmentType', 'term', 'score', 'maxScore', 'percentage', 'letterGrade', 'gpaPoints', 'teacherId', 'remarks', 'gradedAt'];
+const COLS_CLASS_TEST = ['id', 'classId', 'title', 'assessmentType', 'term', 'testDate', 'subjects', 'passingScore', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'];
 const COLS_HOMEWORK = ['id', 'classId', 'subject', 'title', 'description', 'dueDate', 'teacherId', 'teacherName', 'attachmentKey', 'attachmentName', 'submissions', 'createdAt'];
 const COLS_FEE = ['id', 'studentId', 'title', 'term', 'amountDue', 'amountPaid', 'dueDate', 'status', 'receiptNo', 'paymentMethod', 'paidAt'];
 const COLS_PAYROLL = ['id', 'teacherId', 'month', 'baseSalary', 'allowances', 'deductions', 'netPay', 'paymentStatus', 'paidAt', 'referenceNo'];
@@ -342,6 +360,7 @@ function unpackRoster(instituteId: string, fallbackInstitute: Institute, shard: 
     }),
     students: unpackTable<StudentRecord>(shard?.stu ?? shard?.students, {
       instituteId,
+      guardianRelation: 'parent',
       guardianEmail: '',
       guardianPhone: '',
       address: '',
@@ -351,7 +370,7 @@ function unpackRoster(instituteId: string, fallbackInstitute: Institute, shard: 
   };
 }
 
-function packAttendance(bucket: InstituteDataBucket): AttendanceShard {
+function packLegacyAttendance(bucket: InstituteDataBucket): AttendanceShard {
   return compactRecord({
     att: packTable(bucket.attendance, COLS_ATTENDANCE),
     tatt: packTable(bucket.teacherAttendance, COLS_TEACHER_ATT),
@@ -370,9 +389,41 @@ function unpackAttendance(instituteId: string, shard: AttendanceShard | null) {
   };
 }
 
+async function loadAttendanceBucketPreferPartitioned(params: {
+  instituteId: string;
+  useR2: boolean;
+  readLegacyShard: () => Promise<AttendanceShard | null>;
+}): Promise<{
+  attendance: AttendanceRecord[];
+  teacherAttendance: TeacherAttendanceRecord[];
+  leaveRequests: LeaveRequest[];
+  found: boolean;
+}> {
+  const partitioned = await loadPartitionedAttendanceForSnapshot({
+    instituteId: params.instituteId,
+    useR2: params.useR2,
+    maxRecentMonths: 3,
+  });
+  if (partitioned.found) {
+    return {
+      attendance: partitioned.attendance,
+      teacherAttendance: partitioned.teacherAttendance,
+      leaveRequests: partitioned.leaveRequests,
+      found: true,
+    };
+  }
+  const legacyRaw = await params.readLegacyShard();
+  const unpacked = unpackAttendance(params.instituteId, legacyRaw);
+  return {
+    ...unpacked,
+    found: Boolean(legacyRaw),
+  };
+}
+
 function packGrades(bucket: InstituteDataBucket): GradesShard {
   return compactRecord({
     grd: packTable(bucket.grades, COLS_GRADE),
+    tst: packTable(bucket.classTests || [], COLS_CLASS_TEST),
     hw: packTable(bucket.homework, COLS_HOMEWORK),
   }) as unknown as GradesShard;
 }
@@ -383,6 +434,11 @@ function unpackGrades(instituteId: string, shard: GradesShard | null) {
       instituteId,
       classId: '',
       remarks: '',
+    }),
+    classTests: unpackTable<ClassTest>(shard?.tst ?? shard?.classTests, {
+      instituteId,
+      subjects: [],
+      status: 'scheduled',
     }),
     homework: unpackTable<HomeworkAssignment>(shard?.hw ?? shard?.homework, {
       instituteId,
@@ -1022,10 +1078,21 @@ export async function loadInstituteSnapshot(
         }
 
         // Only read populated shards from Cloudflare R2 (Firestore shard fallback disabled)
-        const [rosterRaw, attendanceRaw, gradesRaw, financeRaw, noticesRaw, accountsRaw] =
+        const [rosterRaw, attendance, gradesRaw, financeRaw, noticesRaw, accountsRaw] =
           await Promise.all([
             v.roster !== 0 ? readShard<RosterShard>(instituteId, 'roster') : Promise.resolve(null),
-            v.attendance !== 0 ? readShard<AttendanceShard>(instituteId, 'attendance') : Promise.resolve(null),
+            v.attendance !== 0
+              ? loadAttendanceBucketPreferPartitioned({
+                  instituteId,
+                  useR2: true,
+                  readLegacyShard: () => readShard<AttendanceShard>(instituteId, 'attendance'),
+                })
+              : Promise.resolve({
+                  attendance: [] as AttendanceRecord[],
+                  teacherAttendance: [] as TeacherAttendanceRecord[],
+                  leaveRequests: [] as LeaveRequest[],
+                  found: false,
+                }),
             v.grades !== 0 ? readShard<GradesShard>(instituteId, 'grades') : Promise.resolve(null),
             v.finance !== 0 ? readShard<FinanceShard>(instituteId, 'finance') : Promise.resolve(null),
             v.notices !== 0 ? readShard<NoticesShard>(instituteId, 'notices') : Promise.resolve(null),
@@ -1033,7 +1100,6 @@ export async function loadInstituteSnapshot(
           ]);
 
         const roster = unpackRoster(instituteId, meta.institute, rosterRaw);
-        const attendance = unpackAttendance(instituteId, attendanceRaw);
         const grades = unpackGrades(instituteId, gradesRaw);
         const finance = unpackFinance(instituteId, financeRaw);
         const notices = unpackNotices(instituteId, noticesRaw);
@@ -1050,6 +1116,7 @@ export async function loadInstituteSnapshot(
           teacherAttendance: attendance.teacherAttendance,
           leaveRequests: attendance.leaveRequests,
           grades: grades.grades,
+          classTests: grades.classTests,
           homework: grades.homework,
           fees: finance.fees,
           payroll: finance.payroll,
@@ -1095,10 +1162,22 @@ export async function loadInstituteSnapshot(
           };
         }
 
-        const [rosterRaw, attendanceRaw, gradesRaw, financeRaw, noticesRaw, accountsRaw] =
+        const [rosterRaw, attendance, gradesRaw, financeRaw, noticesRaw, accountsRaw] =
           await Promise.all([
             v.roster !== 0 ? fetchInstituteShard<RosterShard>({ instituteId, shardName: 'roster' }) : Promise.resolve(null),
-            v.attendance !== 0 ? fetchInstituteShard<AttendanceShard>({ instituteId, shardName: 'attendance' }) : Promise.resolve(null),
+            v.attendance !== 0
+              ? loadAttendanceBucketPreferPartitioned({
+                  instituteId,
+                  useR2: true,
+                  readLegacyShard: () =>
+                    fetchInstituteShard<AttendanceShard>({ instituteId, shardName: 'attendance' }),
+                })
+              : Promise.resolve({
+                  attendance: [] as AttendanceRecord[],
+                  teacherAttendance: [] as TeacherAttendanceRecord[],
+                  leaveRequests: [] as LeaveRequest[],
+                  found: false,
+                }),
             v.grades !== 0 ? fetchInstituteShard<GradesShard>({ instituteId, shardName: 'grades' }) : Promise.resolve(null),
             v.finance !== 0 ? fetchInstituteShard<FinanceShard>({ instituteId, shardName: 'finance' }) : Promise.resolve(null),
             v.notices !== 0 ? fetchInstituteShard<NoticesShard>({ instituteId, shardName: 'notices' }) : Promise.resolve(null),
@@ -1106,7 +1185,6 @@ export async function loadInstituteSnapshot(
           ]);
 
         const roster = unpackRoster(instituteId, meta.institute, rosterRaw);
-        const attendance = unpackAttendance(instituteId, attendanceRaw);
         const grades = unpackGrades(instituteId, gradesRaw);
         const finance = unpackFinance(instituteId, financeRaw);
         const notices = unpackNotices(instituteId, noticesRaw);
@@ -1123,6 +1201,7 @@ export async function loadInstituteSnapshot(
           teacherAttendance: attendance.teacherAttendance,
           leaveRequests: attendance.leaveRequests,
           grades: grades.grades,
+          classTests: grades.classTests,
           homework: grades.homework,
           fees: finance.fees,
           payroll: finance.payroll,
@@ -1144,22 +1223,26 @@ export async function loadInstituteSnapshot(
       const rosterRaw = await fetchInstituteShard<RosterShard>({ instituteId, shardName: 'roster' });
       const fallbackInst = rosterRaw?.i || rosterRaw?.institute;
       if (fallbackInst) {
-        const [attendanceRaw, gradesRaw, financeRaw, noticesRaw, accountsRaw] = await Promise.all([
-          fetchInstituteShard<AttendanceShard>({ instituteId, shardName: 'attendance' }),
+        const [attendance, gradesRaw, financeRaw, noticesRaw, accountsRaw] = await Promise.all([
+          loadAttendanceBucketPreferPartitioned({
+            instituteId,
+            useR2: true,
+            readLegacyShard: () =>
+              fetchInstituteShard<AttendanceShard>({ instituteId, shardName: 'attendance' }),
+          }),
           fetchInstituteShard<GradesShard>({ instituteId, shardName: 'grades' }),
           fetchInstituteShard<FinanceShard>({ instituteId, shardName: 'finance' }),
           fetchInstituteShard<NoticesShard>({ instituteId, shardName: 'notices' }),
           fetchInstituteShard<AccountsShard>({ instituteId, shardName: 'accounts' }),
         ]);
         const roster = unpackRoster(instituteId, fallbackInst, rosterRaw);
-        const attendance = unpackAttendance(instituteId, attendanceRaw);
         const grades = unpackGrades(instituteId, gradesRaw);
         const finance = unpackFinance(instituteId, financeRaw);
         const notices = unpackNotices(instituteId, noticesRaw);
         const users = unpackAccounts(instituteId, accountsRaw);
         const v: ShardVersions = {
           roster: 1,
-          attendance: attendanceRaw ? 1 : 0,
+          attendance: attendance.found ? 1 : 0,
           grades: gradesRaw ? 1 : 0,
           finance: financeRaw ? 1 : 0,
           notices: noticesRaw ? 1 : 0,
@@ -1176,6 +1259,7 @@ export async function loadInstituteSnapshot(
           teacherAttendance: attendance.teacherAttendance,
           leaveRequests: attendance.leaveRequests,
           grades: grades.grades,
+          classTests: grades.classTests,
           homework: grades.homework,
           fees: finance.fees,
           payroll: finance.payroll,
@@ -1202,10 +1286,11 @@ export async function loadInstituteSnapshot(
   if (!Array.isArray(bucket.subjects)) bucket.subjects = [];
   if (!Array.isArray(bucket.timetable)) bucket.timetable = [];
   if (!Array.isArray(bucket.leaveRequests)) bucket.leaveRequests = [];
+  if (!Array.isArray(bucket.classTests)) bucket.classTests = [];
   return {
     bucket,
     users: local.users.filter((u) => u.instituteId === instituteId),
-    versionKey: `local-${bucket.processedMutationIds.length}-${bucket.attendance.length}-${bucket.grades.length}-${(bucket.timetable || []).length}-${(bucket.leaveRequests || []).length}`,
+    versionKey: `local-${bucket.processedMutationIds.length}-${bucket.attendance.length}-${bucket.grades.length}-${bucket.classTests.length}-${(bucket.timetable || []).length}-${(bucket.leaveRequests || []).length}`,
   };
 }
 
@@ -1226,6 +1311,7 @@ export async function createInstituteSnapshot(params: {
     attendance: [],
     leaveRequests: [],
     grades: [],
+    classTests: [],
     homework: [],
     fees: [],
     teachers: [],
@@ -1370,7 +1456,7 @@ export async function saveInstituteSnapshot(params: {
   nextBucket: InstituteDataBucket;
   prevUsers: StoredUser[];
   nextUsers: StoredUser[];
-  changedShards?: R2ShardName[];
+  changedShards?: CoreShardName[];
   auditEvent?: AuditEventInput;
 }): Promise<string | undefined> {
   const { instituteId, nextBucket, prevUsers, nextUsers, auditEvent } = params;
@@ -1386,6 +1472,14 @@ export async function saveInstituteSnapshot(params: {
 
   if (process.env.DISABLE_R2 === 'true') {
     mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
+    if (!params.changedShards || params.changedShards.includes('attendance')) {
+      await syncPartitionedAttendanceShards({
+        instituteId,
+        prevBucket: params.prevBucket,
+        nextBucket,
+        useR2: false,
+      });
+    }
     return undefined;
   }
 
@@ -1407,7 +1501,7 @@ export async function saveInstituteSnapshot(params: {
         ...(existingMetaVersions || DEFAULT_VERSIONS),
       };
 
-      const shardsToWrite = new Set<R2ShardName>(
+      const shardsToWrite = new Set<CoreShardName>(
         !existingMetaVersions || !params.changedShards
           ? ['roster', 'attendance', 'grades', 'finance', 'notices', 'accounts']
           : params.changedShards
@@ -1435,7 +1529,19 @@ export async function saveInstituteSnapshot(params: {
             );
             break;
           case 'attendance':
-            writeTasks.push(writeShard(instituteId, 'attendance', packAttendance(nextBucket)));
+            writeTasks.push(
+              syncPartitionedAttendanceShards({
+                instituteId,
+                prevBucket: params.prevBucket || cached?.bucket,
+                nextBucket,
+                useR2: true,
+              }).then(async () => {
+                if (isR2PartitionedWorkerUnsupported()) {
+                  return writeShard(instituteId, 'attendance', packLegacyAttendance(nextBucket));
+                }
+                return 'r2-worker' as const;
+              })
+            );
             break;
           case 'grades':
             writeTasks.push(writeShard(instituteId, 'grades', packGrades(nextBucket)));
@@ -1507,7 +1613,7 @@ export async function saveInstituteSnapshot(params: {
         ...(existingMetaVersions || DEFAULT_VERSIONS),
       };
 
-      const shardsToWrite = new Set<R2ShardName>(
+      const shardsToWrite = new Set<CoreShardName>(
         !existingMetaVersions || !params.changedShards
           ? ['roster', 'attendance', 'grades', 'finance', 'notices', 'accounts']
           : params.changedShards
@@ -1534,7 +1640,18 @@ export async function saveInstituteSnapshot(params: {
             );
             break;
           case 'attendance':
-            writeTasks.push(writeShardR2Only(instituteId, 'attendance', packAttendance(nextBucket)));
+            writeTasks.push(
+              syncPartitionedAttendanceShards({
+                instituteId,
+                prevBucket: params.prevBucket || cached?.bucket,
+                nextBucket,
+                useR2: true,
+              }).then(async () => {
+                if (isR2PartitionedWorkerUnsupported()) {
+                  await writeShardR2Only(instituteId, 'attendance', packLegacyAttendance(nextBucket));
+                }
+              })
+            );
             break;
           case 'grades':
             writeTasks.push(writeShardR2Only(instituteId, 'grades', packGrades(nextBucket)));
@@ -1645,4 +1762,14 @@ export async function findInstituteUserById(
   return (
     local.users.find((u) => u.instituteId === instituteId && u.id === userId) || null
   );
+}
+
+/**
+ * Fetches on-demand attendance for a single month or date directly from partitioned
+ * section+month shards (with edge date slicing when backed by Cloudflare R2 Worker).
+ */
+export async function loadAttendanceOnDemand(
+  params: Parameters<typeof queryAttendanceOnDemand>[0]
+) {
+  return queryAttendanceOnDemand(params);
 }

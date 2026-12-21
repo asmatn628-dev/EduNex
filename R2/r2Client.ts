@@ -1,6 +1,12 @@
 import fs from 'fs';
 import path from 'path';
-import { ALLOWED_R2_CATEGORIES, getR2Config, type R2Category } from './r2Config.ts';
+import {
+  ALLOWED_R2_CATEGORIES,
+  getR2Config,
+  isValidR2ShardName,
+  type R2Category,
+  type R2ShardName,
+} from './r2Config.ts';
 
 export function sanitizeSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
@@ -144,9 +150,12 @@ export async function fetchInstituteObject(params: {
 
 export async function putInstituteShard(params: {
   instituteId: string;
-  shardName: import('./r2Config.ts').R2ShardName;
+  shardName: R2ShardName;
   data: unknown;
 }): Promise<{ storedInR2: boolean; key?: string }> {
+  if (!isValidR2ShardName(params.shardName)) {
+    throw new Error(`Invalid shard name "${params.shardName}".`);
+  }
   const cfg = getR2Config();
   if (!cfg.isConfigured) {
     return { storedInR2: false };
@@ -176,24 +185,30 @@ export async function putInstituteShard(params: {
 
 export async function fetchInstituteShard<T>(params: {
   instituteId: string;
-  shardName: import('./r2Config.ts').R2ShardName;
+  shardName: R2ShardName;
+  date?: string;
 }): Promise<T | null> {
+  if (!isValidR2ShardName(params.shardName)) {
+    throw new Error(`Invalid shard name "${params.shardName}".`);
+  }
   const cfg = getR2Config();
   if (!cfg.isConfigured) {
     return null;
   }
 
-  const res = await fetch(
-    `${cfg.r2Url}/shard?name=${encodeURIComponent(params.shardName)}`,
-    {
-      method: 'GET',
-      headers: {
-        'X-R2-Sync-Token': cfg.r2SyncToken,
-        'X-Institute-Id': params.instituteId,
-        'X-User-Role': 'system',
-      },
-    }
-  );
+  const qs = new URLSearchParams({ name: params.shardName });
+  if (params.date && /^\d{4}-\d{2}-\d{2}$/.test(params.date)) {
+    qs.set('date', params.date);
+  }
+
+  const res = await fetch(`${cfg.r2Url}/shard?${qs.toString()}`, {
+    method: 'GET',
+    headers: {
+      'X-R2-Sync-Token': cfg.r2SyncToken,
+      'X-Institute-Id': params.instituteId,
+      'X-User-Role': 'system',
+    },
+  });
   if (res.status === 404) {
     return null;
   }
@@ -202,6 +217,56 @@ export async function fetchInstituteShard<T>(params: {
     throw new Error(err.error || `R2 shard fetch failed (${res.status})`);
   }
   return (await res.json()) as T;
+}
+
+export async function deleteInstituteShard(params: {
+  instituteId: string;
+  shardName: R2ShardName;
+}): Promise<boolean> {
+  if (!isValidR2ShardName(params.shardName)) {
+    throw new Error(`Invalid shard name "${params.shardName}".`);
+  }
+  const cfg = getR2Config();
+  if (!cfg.isConfigured) return false;
+
+  const res = await fetch(
+    `${cfg.r2Url}/shard?name=${encodeURIComponent(params.shardName)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'X-R2-Sync-Token': cfg.r2SyncToken,
+        'X-Institute-Id': params.instituteId,
+        'X-User-Role': 'system',
+      },
+    }
+  );
+  if (!res.ok && res.status !== 404) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `R2 shard delete failed (${res.status})`);
+  }
+  return res.ok;
+}
+
+export async function listInstituteShards(params: {
+  instituteId: string;
+  prefix?: string;
+}): Promise<string[]> {
+  const cfg = getR2Config();
+  if (!cfg.isConfigured) return [];
+
+  const qs = new URLSearchParams();
+  if (params.prefix) qs.set('prefix', params.prefix);
+  const res = await fetch(`${cfg.r2Url}/shards/list?${qs.toString()}`, {
+    method: 'GET',
+    headers: {
+      'X-R2-Sync-Token': cfg.r2SyncToken,
+      'X-Institute-Id': params.instituteId,
+      'X-User-Role': 'system',
+    },
+  });
+  if (!res.ok) return [];
+  const data = (await res.json().catch(() => ({}))) as { shards?: string[] };
+  return Array.isArray(data.shards) ? data.shards : [];
 }
 
 export async function probeR2WorkerHealth(): Promise<{

@@ -9,18 +9,20 @@ import {
   isValidCategory,
   uploadInstituteObject,
 } from './R2/r2Client.ts';
-import { getR2Config, type R2ShardName } from './R2/r2Config.ts';
+import { getR2Config } from './R2/r2Config.ts';
 import {
   resetAccountToTempPassword,
   syncInstituteAccounts,
 } from './server/accountSync.ts';
 import {
+  type CoreShardName,
   createInstituteSnapshot,
   findInstituteUserById,
   getCloudStorageStatus,
   getInstituteMetaOnly,
   isInstituteCodeTaken,
   listPublicInstitutes,
+  loadAttendanceOnDemand,
   loadInstituteSnapshot,
   lookupAdminAccountsByGoogle,
   lookupAuthAccountsByIdentifier,
@@ -38,7 +40,17 @@ import type {
   PendingSyncMutation,
   UserRole,
 } from './src/types/school.ts';
+import {
+  extractYearMonth,
+  isValidIsoDate,
+  isValidYearMonth,
+  resolveStudentSectionIdsForMonth,
+} from './src/utils/attendanceShards.ts';
 import { phonesMatch } from './src/utils/credentials.ts';
+import {
+  getTeacherAssignedClassIds,
+  getTeacherInchargeClassIds,
+} from './src/utils/teacherScope.ts';
 
 dotenv.config();
 
@@ -344,7 +356,7 @@ function clearSessionCookie(req: Request, res: Response): void {
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
-function mapMutationToShard(type: PendingSyncMutation['type']): R2ShardName {
+function mapMutationToShard(type: PendingSyncMutation['type']): CoreShardName {
   switch (type) {
     case 'UPSERT_ATTENDANCE':
     case 'UPSERT_BATCH_ATTENDANCE':
@@ -355,6 +367,8 @@ function mapMutationToShard(type: PendingSyncMutation['type']): R2ShardName {
     case 'UPSERT_GRADE':
     case 'UPSERT_BATCH_GRADES':
     case 'DELETE_GRADE':
+    case 'UPSERT_CLASS_TEST':
+    case 'DELETE_CLASS_TEST':
     case 'UPSERT_HOMEWORK':
     case 'TOGGLE_HOMEWORK_SUBMISSION':
       return 'grades';
@@ -1096,6 +1110,124 @@ export function createApiApp() {
     );
   });
 
+  // On-demand attendance reader backed by partitioned section+month R2/local shards
+  app.get('/api/attendance', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const rawMonth = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const rawSectionId = typeof req.query.sectionId === 'string' ? req.query.sectionId.trim() : '';
+    const includeTeachersParam = req.query.includeTeachers === 'true' || req.query.includeTeachers === '1';
+    const includeLeavesParam = req.query.includeLeaves === 'true' || req.query.includeLeaves === '1';
+
+    if (rawDate && !isValidIsoDate(rawDate)) {
+      res.status(400).json({ error: 'Invalid date parameter. Expected YYYY-MM-DD.' });
+      return;
+    }
+    const targetMonth = rawDate
+      ? extractYearMonth(rawDate) || ''
+      : rawMonth || new Date().toISOString().slice(0, 7);
+    if (!isValidYearMonth(targetMonth)) {
+      res.status(400).json({ error: 'Invalid month parameter. Expected YYYY-MM.' });
+      return;
+    }
+
+    const snap = await loadInstituteSnapshot(user.instituteId);
+    if (!snap) {
+      res.status(404).json({ error: 'Institute workspace not found' });
+      return;
+    }
+
+    const activeStudentIds = new Set(snap.bucket.students.map((s) => s.id));
+    let sectionIds: string[] | undefined;
+    let allowedStudentIds: Set<string> | undefined;
+    let allowedTeacherIds: Set<string> | undefined;
+    let includeTeachers = false;
+    let includeLeaves = false;
+
+    if (user.role === 'admin') {
+      sectionIds =
+        rawSectionId && rawSectionId !== 'all' ? [rawSectionId] : undefined;
+      allowedStudentIds = activeStudentIds;
+      includeTeachers = includeTeachersParam;
+      includeLeaves = includeLeavesParam;
+    } else if (user.role === 'teacher') {
+      const assigned = getTeacherAssignedClassIds({
+        teacherId: user.teacherId,
+        classes: snap.bucket.classes,
+        timetable: snap.bucket.timetable,
+        subjects: snap.bucket.subjects,
+      });
+      const incharge = getTeacherInchargeClassIds(user.teacherId, snap.bucket.classes);
+      const accessible = new Set([...assigned, ...incharge]);
+      if (rawSectionId && rawSectionId !== 'all') {
+        if (!accessible.has(rawSectionId)) {
+          res.status(403).json({ error: 'Not authorized to view attendance for this section.' });
+          return;
+        }
+        sectionIds = [rawSectionId];
+      } else {
+        sectionIds = Array.from(accessible);
+      }
+      allowedStudentIds = new Set(
+        snap.bucket.students
+          .filter((s) => accessible.has(s.classId) || resolveStudentSectionIdsForMonth(s, targetMonth).some((id) => accessible.has(id)))
+          .map((s) => s.id)
+      );
+      allowedTeacherIds = user.teacherId ? new Set([user.teacherId]) : new Set();
+      includeTeachers = includeTeachersParam && Boolean(user.teacherId);
+      includeLeaves = includeLeavesParam;
+    } else {
+      const ownIds = new Set<string>(
+        [
+          ...(user.studentId ? [user.studentId] : []),
+          ...(user.linkedStudentIds || []),
+        ].filter((sid) => activeStudentIds.has(sid))
+      );
+      if (ownIds.size === 0) {
+        res.json({
+          month: targetMonth,
+          ...(rawDate ? { date: rawDate } : {}),
+          attendance: [],
+          teacherAttendance: [],
+          leaveRequests: [],
+          availableMonths: [],
+          source: 'bucket-fallback',
+        });
+        return;
+      }
+      allowedStudentIds = ownIds;
+      const derivedSections = new Set<string>();
+      for (const s of snap.bucket.students) {
+        if (!ownIds.has(s.id)) continue;
+        for (const secId of resolveStudentSectionIdsForMonth(s, targetMonth)) {
+          derivedSections.add(secId);
+        }
+      }
+      sectionIds = Array.from(derivedSections);
+      includeTeachers = false;
+      includeLeaves = includeLeavesParam;
+    }
+
+    try {
+      const result = await loadAttendanceOnDemand({
+        instituteId: user.instituteId,
+        month: targetMonth,
+        date: rawDate || undefined,
+        sectionIds,
+        allowedStudentIds,
+        allowedTeacherIds,
+        includeTeachers,
+        includeLeaves,
+        fallbackBucket: snap.bucket,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Unable to load attendance shards.',
+      });
+    }
+  });
+
   // Offline-first mutation sync batch endpoint (updates ONLY changed R2/Firestore shards)
   app.post('/api/institute/sync', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
@@ -1121,7 +1253,7 @@ export function createApiApp() {
     };
 
     const ackedIds: string[] = [];
-    const touchedShards = new Set<R2ShardName>();
+    const touchedShards = new Set<CoreShardName>();
     let mutated = false;
 
     try {
@@ -1157,6 +1289,7 @@ export function createApiApp() {
 
       const nextVersion = await saveInstituteSnapshot({
         instituteId: user.instituteId,
+        prevBucket: snap.bucket,
         nextBucket,
         prevUsers,
         nextUsers: scopedStore.users,
