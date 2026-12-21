@@ -8,11 +8,16 @@ import {
   buildMarksheetSubjectGroups,
   buildMarksheetSubtitle,
   buildSectionBreakdownLines,
+  clampMarksheetFontSize,
   computeMarksheetBottomPositions,
+  computeMarksheetFontScale,
   computeMarksheetVerticalLayout,
   DEFAULT_MARKSHEET_VISIBILITY,
   formatSubjectSectionBadge,
   getSectionExtraBlankCount,
+  MARKSHEET_FONT_SIZE_DEFAULT,
+  MARKSHEET_FONT_SIZE_MAX,
+  MARKSHEET_FONT_SIZE_MIN,
   normalizeDetectedMarksheet,
   resolveMarksheetScope,
 } from '../src/utils/emptyMarksheet';
@@ -510,5 +515,63 @@ describe('emptyMarksheet scoping and section breakdown', () => {
     assert.equal(none.needsNewPage, false);
     assert.equal(none.noteY, null);
     assert.equal(none.sigLineY, null);
+  });
+
+  it('clamps font sizes, computes proportional scales, and expands row height and note gap for larger fonts', () => {
+    assert.equal(clampMarksheetFontSize(undefined), MARKSHEET_FONT_SIZE_DEFAULT);
+    assert.equal(clampMarksheetFontSize(2), MARKSHEET_FONT_SIZE_MIN);
+    assert.equal(clampMarksheetFontSize(25), MARKSHEET_FONT_SIZE_MAX);
+    assert.equal(clampMarksheetFontSize(9.26), 9.5);
+
+    const small = computeMarksheetFontScale(7);
+    const large = computeMarksheetFontScale(12);
+    assert.ok(large.bodyFontSize > small.bodyFontSize);
+    assert.ok(large.headFontSize > small.headFontSize);
+    assert.ok(large.uplineFontSize > small.uplineFontSize);
+    assert.ok(large.sectionTitleFontSize > small.sectionTitleFontSize);
+    assert.ok(large.breakdownFontSize > small.breakdownFontSize);
+    assert.ok(large.noteFontSize > small.noteFontSize);
+
+    const smallLayout = computeMarksheetVerticalLayout({
+      pageH: 595,
+      startY: 110,
+      rowCount: 30,
+      subjectCount: 7,
+      includeNote: true,
+      includeInvigilatorSignature: true,
+      includePrincipalSignature: true,
+      hasFooter: true,
+      fontSize: 7,
+    });
+    const largeLayout = computeMarksheetVerticalLayout({
+      pageH: 595,
+      startY: 110,
+      rowCount: 30,
+      subjectCount: 7,
+      includeNote: true,
+      includeInvigilatorSignature: true,
+      includePrincipalSignature: true,
+      hasFooter: true,
+      fontSize: 12,
+    });
+    assert.ok(largeLayout.autoRowH > smallLayout.autoRowH);
+    assert.ok(largeLayout.headRow1H > smallLayout.headRow1H);
+    assert.ok(largeLayout.headRow2H > smallLayout.headRow2H);
+    assert.ok(largeLayout.noteBlockH > smallLayout.noteBlockH);
+
+    const largeBottom = computeMarksheetBottomPositions({
+      pageH: 595,
+      lastTableFinalY: 420,
+      includeNote: true,
+      includeInvigilatorSignature: true,
+      includePrincipalSignature: true,
+      hasFooter: true,
+      noteFontSize: large.noteFontSize,
+    });
+    assert.ok(largeBottom.noteY !== null && largeBottom.sigLineY !== null && largeBottom.sigLabelY !== null);
+    assert.ok(420 < largeBottom.noteY!);
+    assert.ok(largeBottom.noteY! < largeBottom.sigLineY!);
+    assert.ok(largeBottom.sigLineY! < largeBottom.sigLabelY!);
+    assert.ok(largeBottom.sigLabelY! < largeBottom.footerLineY);
   });
 });

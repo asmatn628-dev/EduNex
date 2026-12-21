@@ -255,6 +255,7 @@ fun MarkSheetsDialog(
     var includeNote by remember { mutableStateOf(true) }
     var includeInvigilatorSignature by remember { mutableStateOf(true) }
     var includePrincipalSignature by remember { mutableStateOf(true) }
+    var sheetFontSize by remember { mutableStateOf(8.5f) }
     var extraBlankRows by remember { mutableStateOf(2) }
     var extraBlankRowsBySection by remember(selectedScopeVal) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var selectedTestId by remember(selectedScopeVal) { mutableStateOf<String?>(null) }
@@ -562,7 +563,8 @@ fun MarkSheetsDialog(
                 includePageNumbers = includePageNumbers,
                 includeNote = includeNote,
                 includeInvigilatorSignature = includeInvigilatorSignature,
-                includePrincipalSignature = includePrincipalSignature
+                includePrincipalSignature = includePrincipalSignature,
+                fontSize = sheetFontSize
             )
         }.onSuccess { file ->
             val styleLabel = if (designMode == "pro") "Pro" else "Simple"
@@ -1203,6 +1205,75 @@ fun MarkSheetsDialog(
                                             }
                                         }
                                         Switch(checked = includeLogo, onCheckedChange = { includeLogo = it })
+                                    }
+
+                                    // PDF Font Size Adjuster
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(WarmParchment, RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("PDF Font Size", fontWeight = FontWeight.Medium, color = SlateInk)
+                                            Text(
+                                                "${if (sheetFontSize % 1f == 0f) sheetFontSize.toInt() else sheetFontSize} pt",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ForestGreen
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                enabled = sheetFontSize > 6f,
+                                                onClick = { sheetFontSize = (((sheetFontSize - 0.5f).coerceIn(6f, 13f) * 2f) + 0.5f).toInt() / 2f },
+                                                contentPadding = PaddingValues(0.dp),
+                                                modifier = Modifier.size(34.dp)
+                                            ) { Text("−", fontWeight = FontWeight.Bold) }
+                                            Slider(
+                                                value = sheetFontSize,
+                                                onValueChange = { raw ->
+                                                    sheetFontSize = (((raw.coerceIn(6f, 13f) * 2f) + 0.5f).toInt() / 2f)
+                                                },
+                                                valueRange = 6f..13f,
+                                                steps = 13,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedButton(
+                                                enabled = sheetFontSize < 13f,
+                                                onClick = { sheetFontSize = (((sheetFontSize + 0.5f).coerceIn(6f, 13f) * 2f) + 0.5f).toInt() / 2f },
+                                                contentPadding = PaddingValues(0.dp),
+                                                modifier = Modifier.size(34.dp)
+                                            ) { Text("+", fontWeight = FontWeight.Bold) }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf("Compact" to 7f, "Normal" to 8.5f, "Large" to 10f, "XL" to 11.5f).forEach { (lbl, sz) ->
+                                                FilterChip(
+                                                    selected = sheetFontSize == sz,
+                                                    onClick = { sheetFontSize = sz },
+                                                    label = { Text(lbl) }
+                                                )
+                                            }
+                                            if (sheetFontSize != 8.5f) {
+                                                TextButton(onClick = { sheetFontSize = 8.5f }) {
+                                                    Text("Reset")
+                                                }
+                                            }
+                                        }
                                     }
 
                                     listOf(

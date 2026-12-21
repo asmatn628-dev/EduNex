@@ -29,11 +29,16 @@ import {
   buildMarksheetScopeOptions,
   buildMarksheetSubjectGroups,
   buildSectionBreakdownLines,
+  clampMarksheetFontSize,
   DEFAULT_MARKSHEET_VISIBILITY,
   formatSubjectSectionBadge,
   getSectionExtraBlankCount,
   getShortSectionLabel,
   isSubjectOfferedInSection,
+  MARKSHEET_FONT_SIZE_DEFAULT,
+  MARKSHEET_FONT_SIZE_MAX,
+  MARKSHEET_FONT_SIZE_MIN,
+  MARKSHEET_FONT_SIZE_PRESETS,
   normalizeDetectedMarksheet,
   resolveMarksheetScope,
   type DetectedMarksheetPayload,
@@ -224,6 +229,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
   const [includeNote, setIncludeNote] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeNote);
   const [includeInvigilatorSignature, setIncludeInvigilatorSignature] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeInvigilatorSignature);
   const [includePrincipalSignature, setIncludePrincipalSignature] = useState(DEFAULT_MARKSHEET_VISIBILITY.includePrincipalSignature);
+  const [sheetFontSize, setSheetFontSize] = useState<number>(MARKSHEET_FONT_SIZE_DEFAULT);
   const [extraBlankRows, setExtraBlankRows] = useState(2);
   const [extraBlankRowsBySection, setExtraBlankRowsBySection] = useState<Record<string, number>>({});
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -430,6 +436,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
         extraBlankRows,
         extraBlankRowsBySection,
         designMode,
+        fontSize: sheetFontSize,
       },
       designOverride: designOverride || pdfSettings,
     });
@@ -1403,6 +1410,73 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                     Use Saved
                   </button>
                 )}
+              </div>
+            </div>
+
+            {/* PDF Font Size Adjuster */}
+            <div className="rounded-lg border border-[#E5DFD3] bg-white px-3 py-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-[#1E293B]">PDF Font Size</span>
+                  <span className="rounded-md bg-[#1B4332]/10 px-2 py-0.5 text-[11px] font-bold text-[#1B4332] tabular-nums">
+                    {sheetFontSize} pt
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {MARKSHEET_FONT_SIZE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setSheetFontSize(preset.size)}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                        sheetFontSize === preset.size
+                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  {sheetFontSize !== MARKSHEET_FONT_SIZE_DEFAULT && (
+                    <button
+                      type="button"
+                      onClick={() => setSheetFontSize(MARKSHEET_FONT_SIZE_DEFAULT)}
+                      className="px-2 py-0.5 rounded-md border border-[#E5DFD3] bg-white text-[11px] font-semibold text-[#526071] hover:bg-[#F3EFE6]"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Decrease font size"
+                  disabled={sheetFontSize <= MARKSHEET_FONT_SIZE_MIN}
+                  onClick={() => setSheetFontSize((prev) => clampMarksheetFontSize(prev - 0.5))}
+                  className="w-7 h-7 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-sm font-bold text-[#1E293B] disabled:opacity-40 flex items-center justify-center"
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  aria-label="PDF font size slider"
+                  min={MARKSHEET_FONT_SIZE_MIN}
+                  max={MARKSHEET_FONT_SIZE_MAX}
+                  step={0.5}
+                  value={sheetFontSize}
+                  onChange={(e) => setSheetFontSize(clampMarksheetFontSize(Number(e.target.value)))}
+                  className="flex-1 accent-[#1B4332] cursor-pointer"
+                />
+                <button
+                  type="button"
+                  aria-label="Increase font size"
+                  disabled={sheetFontSize >= MARKSHEET_FONT_SIZE_MAX}
+                  onClick={() => setSheetFontSize((prev) => clampMarksheetFontSize(prev + 0.5))}
+                  className="w-7 h-7 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-sm font-bold text-[#1E293B] disabled:opacity-40 flex items-center justify-center"
+                >
+                  +
+                </button>
               </div>
             </div>
 

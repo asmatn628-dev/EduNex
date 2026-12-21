@@ -1011,6 +1011,48 @@ export function buildMarksheetSubtitle(params: {
   return parts.join('  ·  ');
 }
 
+export const MARKSHEET_FONT_SIZE_MIN = 6;
+export const MARKSHEET_FONT_SIZE_MAX = 13;
+export const MARKSHEET_FONT_SIZE_DEFAULT = 8.5;
+
+export const MARKSHEET_FONT_SIZE_PRESETS: ReadonlyArray<{ label: string; size: number }> = [
+  { label: 'Compact', size: 7 },
+  { label: 'Normal', size: 8.5 },
+  { label: 'Large', size: 10 },
+  { label: 'XL', size: 11.5 },
+];
+
+export function clampMarksheetFontSize(value?: number | null): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return MARKSHEET_FONT_SIZE_DEFAULT;
+  const clamped = Math.max(MARKSHEET_FONT_SIZE_MIN, Math.min(MARKSHEET_FONT_SIZE_MAX, num));
+  return Math.round(clamped * 2) / 2;
+}
+
+export interface MarksheetFontScale {
+  bodyFontSize: number;
+  headFontSize: number;
+  uplineFontSize: number;
+  sectionTitleFontSize: number;
+  breakdownFontSize: number;
+  noteFontSize: number;
+  scale: number;
+}
+
+export function computeMarksheetFontScale(fontSize?: number | null): MarksheetFontScale {
+  const bodyFontSize = clampMarksheetFontSize(fontSize);
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+  return {
+    bodyFontSize,
+    headFontSize: round1(Math.max(5.8, Math.min(12.5, bodyFontSize - 0.5))),
+    uplineFontSize: round1(Math.max(5.8, Math.min(12.5, bodyFontSize - 0.5))),
+    sectionTitleFontSize: round1(Math.max(6.8, Math.min(13.5, bodyFontSize + 0.5))),
+    breakdownFontSize: round1(Math.max(6, Math.min(11.5, bodyFontSize - 0.6))),
+    noteFontSize: round1(Math.max(6, Math.min(11.5, bodyFontSize - 0.7))),
+    scale: round1(bodyFontSize / MARKSHEET_FONT_SIZE_DEFAULT),
+  };
+}
+
 export interface MarksheetVerticalLayout {
   headRow1H: number;
   headRow2H: number;
@@ -1034,6 +1076,7 @@ export function computeMarksheetVerticalLayout(params: {
   includePrincipalSignature: boolean;
   hasFooter: boolean;
   sectionHeadingH?: number;
+  fontSize?: number;
 }): MarksheetVerticalLayout {
   const {
     pageH,
@@ -1045,22 +1088,29 @@ export function computeMarksheetVerticalLayout(params: {
     includePrincipalSignature,
     hasFooter,
     sectionHeadingH = 0,
+    fontSize,
   } = params;
 
+  const fonts = computeMarksheetFontScale(fontSize);
   const hasAnySig = includeInvigilatorSignature || includePrincipalSignature;
   const footerReserve = hasFooter ? 36 : 16;
   const sigBlockH = hasAnySig ? 42 : 0;
-  const noteBlockH = includeNote ? 18 : 0;
+  const noteBlockH = includeNote ? Math.max(18, Math.ceil(fonts.noteFontSize * 2.2)) : 0;
   // Minimum 8pt clear safety buffer between table bottom and note/signatures/footer
   const bottomReserve = footerReserve + sigBlockH + noteBlockH + 8;
 
-  const headRow1H = subjectCount >= 8 ? 24 : 21;
-  const headRow2H = 18.5;
+  const headRow1H = Math.max(
+    subjectCount >= 8 ? 24 : 21,
+    Math.ceil(fonts.headFontSize * 2.55)
+  );
+  const headRow2H = Math.max(18.5, Math.ceil(fonts.uplineFontSize * 2.25));
+  const minRowH = Math.max(16, Math.round(fonts.bodyFontSize * 1.95 * 10) / 10);
+  const maxRowH = Math.max(25, minRowH + 4);
   const safeRows = Math.max(1, rowCount);
   const availBodyH = Math.max(80, pageH - startY - sectionHeadingH - headRow1H - headRow2H - bottomReserve);
   const idealRowH = availBodyH / safeRows;
-  // Scale row height gracefully to fit page size cleanly (16pt min for compact A4 print, 25pt max for small sections)
-  const autoRowH = Math.max(16, Math.min(25, idealRowH >= 23 ? 23 : idealRowH));
+  // Scale row height gracefully to fit page size cleanly while never clipping the chosen font size
+  const autoRowH = Math.max(minRowH, Math.min(maxRowH, idealRowH >= 23 && minRowH <= 23 ? 23 : idealRowH));
   const autoCellPadV = autoRowH <= 17.5 ? 2 : autoRowH <= 20 ? 3 : 4.4;
   const estimatedGroupHeight = sectionHeadingH + headRow1H + headRow2H + safeRows * autoRowH;
   const canFitOnSinglePage = startY + estimatedGroupHeight + bottomReserve <= pageH;
@@ -1100,6 +1150,7 @@ export function computeMarksheetBottomPositions(params: {
   includeInvigilatorSignature: boolean;
   includePrincipalSignature: boolean;
   hasFooter: boolean;
+  noteFontSize?: number;
 }): MarksheetBottomPositions {
   const {
     pageH,
@@ -1108,6 +1159,7 @@ export function computeMarksheetBottomPositions(params: {
     includeInvigilatorSignature,
     includePrincipalSignature,
     hasFooter,
+    noteFontSize = 7.6,
   } = params;
 
   const hasAnySig = includeInvigilatorSignature || includePrincipalSignature;
@@ -1115,7 +1167,8 @@ export function computeMarksheetBottomPositions(params: {
   const footerTextY = pageH - 16;
   const bottomLimit = hasFooter ? footerLineY - 10 : pageH - 14;
 
-  const noteHeight = includeNote ? 16 : 0; // gap above + line height
+  const noteGap = Math.max(13, Math.ceil(noteFontSize * 1.65));
+  const noteHeight = includeNote ? noteGap + 6 : 0;
   const sigHeight = hasAnySig ? 40 : 0; // breathing space + line + label baseline
   const required = noteHeight + sigHeight;
 
@@ -1136,7 +1189,7 @@ export function computeMarksheetBottomPositions(params: {
   let cursor = anchorY;
   let noteY: number | null = null;
   if (includeNote) {
-    noteY = cursor + 13;
+    noteY = cursor + noteGap;
     cursor = noteY + 6;
   }
 

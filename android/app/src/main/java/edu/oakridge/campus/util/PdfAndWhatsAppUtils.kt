@@ -539,8 +539,15 @@ object PdfAndWhatsAppUtils {
         includePageNumbers: Boolean = true,
         includeNote: Boolean = true,
         includeInvigilatorSignature: Boolean = true,
-        includePrincipalSignature: Boolean = true
+        includePrincipalSignature: Boolean = true,
+        fontSize: Float = 8.5f
     ): File {
+        val bodyFontPt = fontSize.coerceIn(6f, 13f)
+        val headFontPt = (bodyFontPt - 0.5f).coerceIn(5.8f, 12.5f)
+        val uplineFontPt = (bodyFontPt - 0.5f).coerceIn(5.8f, 12.5f)
+        val sectionTitleFontPt = (bodyFontPt + 0.5f).coerceIn(6.8f, 13.5f)
+        val breakdownFontPt = (bodyFontPt - 0.6f).coerceIn(6f, 11.5f)
+        val noteFontPt = (bodyFontPt - 0.7f).coerceIn(6f, 11.5f)
         val isPro = designMode == "pro"
         val primaryInt = if (isPro) parseHexColor(designSettings.primaryColor, Color.rgb(27, 67, 50)) else Color.rgb(30, 41, 59)
         val secondaryInt = if (isPro) parseHexColor(designSettings.secondaryColor, Color.rgb(45, 106, 79)) else Color.rgb(71, 85, 105)
@@ -792,25 +799,26 @@ object PdfAndWhatsAppUtils {
             headingLabel: String,
             detailLabel: String
         ): Float {
-            val barH = 19f
+            val barH = maxOf(19f, sectionTitleFontPt * 2.1f)
             canvas.drawRect(marginX, topY, pageW - marginX, topY + barH, sectionBarFill)
             canvas.drawRect(marginX, topY, pageW - marginX, topY + barH, gridPaint)
             if (isPro) {
                 canvas.drawRect(marginX, topY, marginX + 3.5f, topY + barH, Paint().apply { color = accentInt })
             }
-            val titleP = Paint().apply { color = primaryInt; textSize = 8.4f; isFakeBoldText = true; isAntiAlias = true }
-            val detailP = Paint().apply { color = mutedInt; textSize = 7.4f; isAntiAlias = true }
+            val titleP = Paint().apply { color = primaryInt; textSize = sectionTitleFontPt; isFakeBoldText = true; isAntiAlias = true }
+            val detailP = Paint().apply { color = mutedInt; textSize = noteFontPt; isAntiAlias = true }
             val detailW = detailP.measureText(detailLabel)
+            val baseY = topY + (barH + sectionTitleFontPt * 0.72f) / 2f
             canvas.drawText(
                 fitText(headingLabel, maxOf(60f, availW - detailW - 22f), titleP),
                 marginX + 9f,
-                topY + 12.5f,
+                baseY,
                 titleP
             )
             canvas.drawText(
                 detailLabel,
                 pageW - marginX - detailW - 8f,
-                topY + 12.5f,
+                baseY,
                 detailP
             )
             return topY + barH + 5f
@@ -819,8 +827,9 @@ object PdfAndWhatsAppUtils {
         fun drawBreakdownPanel(canvas: android.graphics.Canvas, topY: Float): Float {
             if (!includeSubjectBreakdown || sectionBreakdowns.size <= 1) return topY
             val selectedKeys = selectedSubjects.map { it.trim().lowercase(Locale.US) }.toSet()
-            val lineH = 11.5f
-            val measureP = Paint(bodyTextPaint).apply { textSize = 7.6f }
+            val lineH = maxOf(10.5f, breakdownFontPt * 1.48f)
+            val titleFontPt = maxOf(6.8f, breakdownFontPt - 0.1f)
+            val measureP = Paint(bodyTextPaint).apply { textSize = breakdownFontPt }
             val wrappedRows = sectionBreakdowns.flatMap { br ->
                 val subsStr = br.subjects
                     .filter { it.trim().lowercase(Locale.US) in selectedKeys }
@@ -828,16 +837,18 @@ object PdfAndWhatsAppUtils {
                     .ifBlank { "None" }
                 wrapTextLines("Sec ${br.sectionLabel} (${br.studentCount}): $subsStr", availW - 18f, measureP)
             }
-            val boxH = 20f + wrappedRows.size * lineH
+            val titleBaseOffset = maxOf(11.5f, titleFontPt * 1.6f)
+            val firstRowOffset = titleBaseOffset + maxOf(10.5f, breakdownFontPt * 1.45f)
+            val boxH = firstRowOffset + maxOf(0, wrappedRows.size - 1) * lineH + 8f
             canvas.drawRect(marginX, topY, pageW - marginX, topY + boxH, Paint().apply { color = tintInt })
             canvas.drawRect(marginX, topY, pageW - marginX, topY + boxH, gridPaint)
             if (isPro) {
                 canvas.drawRect(marginX, topY, marginX + 3.5f, topY + boxH, Paint().apply { color = secondaryInt })
             }
-            val bTitle = Paint().apply { color = primaryInt; textSize = 7.4f; isFakeBoldText = true; isAntiAlias = true }
-            canvas.drawText("SUBJECT BREAKDOWN BY SECTION", marginX + 8f, topY + 11.5f, bTitle)
+            val bTitle = Paint().apply { color = primaryInt; textSize = titleFontPt; isFakeBoldText = true; isAntiAlias = true }
+            canvas.drawText("SUBJECT BREAKDOWN BY SECTION", marginX + 8f, topY + titleBaseOffset, bTitle)
             wrappedRows.forEachIndexed { idx, rowTxt ->
-                canvas.drawText(rowTxt, marginX + 8f, topY + 23f + idx * lineH, measureP)
+                canvas.drawText(rowTxt, marginX + 8f, topY + firstRowOffset + idx * lineH, measureP)
             }
             return topY + boxH + 8f
         }
@@ -877,10 +888,10 @@ object PdfAndWhatsAppUtils {
             val subPool = maxOf(60f, availW - rollW - admW - secW - nameW - totalW - remarksW)
             val eachSubW = if (groupSubjects.isNotEmpty()) subPool / groupSubjects.size else subPool
 
-            headTextPaint.textSize = if (groupSubjects.size >= 8) 7.1f else 7.9f
-            uplineTextPaint.textSize = if (groupSubjects.size >= 8) 7.1f else 7.8f
-            bodyTextPaint.textSize = if (groupSubjects.size >= 8) 7.6f else 8.3f
-            boldBodyPaint.textSize = if (groupSubjects.size >= 8) 7.6f else 8.3f
+            headTextPaint.textSize = headFontPt
+            uplineTextPaint.textSize = uplineFontPt
+            bodyTextPaint.textSize = bodyFontPt
+            boldBodyPaint.textSize = bodyFontPt
 
             data class ColDef(val label: String, val upline: String, val width: Float, val key: String, val kind: String)
             val cols = mutableListOf<ColDef>()
@@ -916,20 +927,23 @@ object PdfAndWhatsAppUtils {
 
             val hasAnySig = includeInvigilatorSignature || includePrincipalSignature
             val footerReserve = 34f
-            val noteBlockH = if (includeNote) 18f else 0f
+            val noteGap = maxOf(13f, noteFontPt * 1.65f)
+            val noteBlockH = if (includeNote) noteGap + 6f else 0f
             val sigBlockH = if (hasAnySig) 42f else 0f
             val bottomReserve = footerReserve + noteBlockH + sigBlockH + 8f
-            val headH = if (groupSubjects.size >= 8) 23f else 21f
-            val uplineH = 19f
+            val headH = maxOf(if (groupSubjects.size >= 8) 23f else 21f, headFontPt * 2.55f)
+            val uplineH = maxOf(19f, uplineFontPt * 2.25f)
+            val minRowH = maxOf(16f, bodyFontPt * 1.95f)
+            val maxRowH = maxOf(25f, minRowH + 4f)
             val estHeaderTop = if (isPro) 82f else 78f
-            val estSectionBarH = 24f
+            val estSectionBarH = maxOf(24f, sectionTitleFontPt * 2.1f + 5f)
             val estBreakdown = if (showBreakdown && includeSubjectBreakdown && sectionBreakdowns.size > 1) {
-                26f + sectionBreakdowns.size * 12f
+                26f + sectionBreakdowns.size * maxOf(12f, breakdownFontPt * 1.5f)
             } else 0f
             val estAvailBody = maxOf(100f, pageH - (estHeaderTop + estSectionBarH + estBreakdown + headH + uplineH) - bottomReserve)
             val totalRowCount = maxOf(1, rowEntries.size)
             val idealRowH = estAvailBody / totalRowCount
-            val rowH = idealRowH.coerceIn(16f, if (idealRowH >= 23f) 23f else 25f)
+            val rowH = idealRowH.coerceIn(minRowH, if (idealRowH >= 23f && minRowH <= 23f) 23f else maxRowH)
             val footerLineY = pageH - 28f
             val bottomLimit = footerLineY - 8f
 
@@ -1035,7 +1049,7 @@ object PdfAndWhatsAppUtils {
                 // Draw footer block on the last page of this group with strict non-overlapping Y coordinates
                 val isLastPageOfGroup = rowCursor >= rowEntries.size
                 if (isLastPageOfGroup && (includeNote || hasAnySig)) {
-                    val requiredBottom = (if (includeNote) 18f else 0f) + (if (hasAnySig) 40f else 0f)
+                    val requiredBottom = (if (includeNote) noteGap + 6f else 0f) + (if (hasAnySig) 40f else 0f)
                     if (y + requiredBottom > bottomLimit) {
                         drawFooter(canvas, pageNum)
                         pdf.finishPage(page)
@@ -1048,12 +1062,13 @@ object PdfAndWhatsAppUtils {
 
                     var cursor = y
                     if (includeNote) {
-                        val noteY = cursor + 13f
+                        val notePaint = Paint(mutedPaint).apply { textSize = noteFontPt }
+                        val noteY = cursor + noteGap
                         canvas.drawText(
-                            fitText("Note: Write obtained marks clearly in each box (or \"AB\" for Absent).", availW, mutedPaint),
+                            fitText("Note: Write obtained marks clearly in each box (or \"AB\" for Absent).", availW, notePaint),
                             marginX,
                             noteY,
-                            mutedPaint
+                            notePaint
                         )
                         cursor = noteY + 6f
                     }

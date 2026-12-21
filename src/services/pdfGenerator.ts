@@ -30,6 +30,7 @@ import {
   buildMarksheetSubtitle,
   buildSectionBreakdownLines,
   computeMarksheetBottomPositions,
+  computeMarksheetFontScale,
   computeMarksheetVerticalLayout,
   getSectionExtraBlankCount,
   getShortSectionLabel,
@@ -2031,6 +2032,7 @@ export interface EmptyMarkSheetPdfOptions {
   extraBlankRows: number;
   extraBlankRowsBySection?: Record<string, number>;
   designMode: 'standard' | 'pro';
+  fontSize?: number;
 }
 
 export async function resolveInstituteLogoDataUrl(
@@ -2357,6 +2359,7 @@ function drawSectionBreakdownPanel(params: {
   isSimple: boolean;
   y: number;
   marginX: number;
+  breakdownFontSize?: number;
   lines: Array<{
     sectionLabel: string;
     className: string;
@@ -2364,17 +2367,18 @@ function drawSectionBreakdownPanel(params: {
     studentCount: number;
   }>;
 }): number {
-  const { doc, theme, isSimple, y, marginX, lines } = params;
+  const { doc, theme, isSimple, y, marginX, breakdownFontSize = 7.8, lines } = params;
   if (lines.length === 0) return y;
   const pageW = doc.internal.pageSize.getWidth();
   const availW = pageW - marginX * 2;
-  const lineH = 11.5;
+  const lineH = Math.max(10.5, Math.round(breakdownFontSize * 1.48 * 10) / 10);
+  const titleFontSize = Math.max(6.8, Math.round((breakdownFontSize - 0.1) * 10) / 10);
 
   // Measure wrapped text height BEFORE drawing border so lines never collide or overflow the box!
   const measured = lines.map((line) => {
     const prefix = `Sec ${line.sectionLabel} (${line.studentCount} students): `;
     doc.setFont(theme.font, 'bold');
-    doc.setFontSize(7.8);
+    doc.setFontSize(breakdownFontSize);
     const prefixW = doc.getTextWidth(prefix);
     doc.setFont(theme.font, 'normal');
     const subText = line.subjects.length > 0 ? line.subjects.join(', ') : 'No subjects selected';
@@ -2384,7 +2388,8 @@ function drawSectionBreakdownPanel(params: {
   });
 
   const totalTextLines = measured.reduce((sum, m) => sum + Math.max(1, m.wrapped.length), 0);
-  const boxH = 22 + totalTextLines * lineH + 6;
+  const headerTop = Math.max(13, Math.ceil(titleFontSize * 1.7));
+  const boxH = headerTop + 9 + totalTextLines * lineH + 5;
 
   if (isSimple) {
     doc.setFillColor(248, 250, 252);
@@ -2403,12 +2408,12 @@ function drawSectionBreakdownPanel(params: {
   }
 
   doc.setFont(theme.font, 'bold');
-  doc.setFontSize(7.6);
-  doc.text('SUBJECT BREAKDOWN BY SECTION', marginX + 10, y + 13);
+  doc.setFontSize(titleFontSize);
+  doc.text('SUBJECT BREAKDOWN BY SECTION', marginX + 10, y + headerTop);
 
-  doc.setFontSize(7.8);
+  doc.setFontSize(breakdownFontSize);
   doc.setTextColor(...INK_RGB);
-  let rowY = y + 25;
+  let rowY = y + headerTop + Math.max(11, Math.ceil(breakdownFontSize * 1.45));
   measured.forEach((m) => {
     doc.setFont(theme.font, 'bold');
     doc.text(m.prefix, marginX + 10, rowY);
@@ -2431,11 +2436,25 @@ function drawSectionGroupHeading(params: {
   label: string;
   subjectCount: number;
   studentCount: number;
+  titleFontSize?: number;
+  detailFontSize?: number;
 }): number {
-  const { doc, theme, isSimple, y, marginX, label, subjectCount, studentCount } = params;
+  const {
+    doc,
+    theme,
+    isSimple,
+    y,
+    marginX,
+    label,
+    subjectCount,
+    studentCount,
+    titleFontSize = 8.8,
+    detailFontSize = 7.6,
+  } = params;
   const pageW = doc.internal.pageSize.getWidth();
   const availW = pageW - marginX * 2;
-  const barH = 18;
+  const barH = Math.max(18, Math.ceil(titleFontSize * 2.05));
+  const baselineY = y + (barH + titleFontSize * 0.7) / 2;
 
   if (isSimple) {
     doc.setFillColor(241, 245, 249);
@@ -2454,16 +2473,16 @@ function drawSectionGroupHeading(params: {
   }
 
   doc.setFont(theme.font, 'bold');
-  doc.setFontSize(8.8);
-  doc.text(label, marginX + 9, y + 12.2, { maxWidth: availW - 150 });
+  doc.setFontSize(titleFontSize);
+  doc.text(label, marginX + 9, baselineY, { maxWidth: availW - 150 });
 
   doc.setFont(theme.font, 'normal');
-  doc.setFontSize(7.6);
+  doc.setFontSize(detailFontSize);
   doc.setTextColor(...MUTED_RGB);
   doc.text(
     `${subjectCount} Subject(s)  ·  ${studentCount} Student(s)`,
     pageW - marginX - 8,
-    y + 12,
+    baselineY,
     { align: 'right' }
   );
 
@@ -2497,6 +2516,7 @@ export function exportEmptyMarkSheetPdf(params: {
   const includePrincipalSignature = options.includePrincipalSignature ?? true;
   const hasAnySignature = includeInvigilatorSignature || includePrincipalSignature;
   const hasFooter = true; // institute footer line; page no & date are independently controlled
+  const fontScale = computeMarksheetFontScale(options.fontSize);
 
   const isSimple = options.designMode === 'standard';
   const effectiveOverride: Partial<PdfDesignSettings> = isSimple
@@ -2651,6 +2671,7 @@ export function exportEmptyMarkSheetPdf(params: {
         isSimple,
         y,
         marginX,
+        breakdownFontSize: fontScale.breakdownFontSize,
         lines: breakdownLines,
       });
     }
@@ -2666,6 +2687,7 @@ export function exportEmptyMarkSheetPdf(params: {
       includeInvigilatorSignature,
       includePrincipalSignature,
       hasFooter,
+      noteFontSize: fontScale.noteFontSize,
     });
 
     if (!includeNote && !hasAnySignature) return;
@@ -2676,7 +2698,7 @@ export function exportEmptyMarkSheetPdf(params: {
 
     if (includeNote && pos.noteY !== null) {
       doc.setFont(theme.font, 'normal');
-      doc.setFontSize(7.6);
+      doc.setFontSize(fontScale.noteFontSize);
       doc.setTextColor(...MUTED_RGB);
       doc.text(
         'Note: Write obtained marks clearly in each box (or "AB" for Absent).',
@@ -2737,6 +2759,8 @@ export function exportEmptyMarkSheetPdf(params: {
       label: groupLabel,
       subjectCount: groupSubjects.length,
       studentCount: groupStudents.length,
+      titleFontSize: fontScale.sectionTitleFontSize,
+      detailFontSize: fontScale.noteFontSize,
     });
 
     const fixedCols: string[] = ['Roll'];
@@ -2792,9 +2816,9 @@ export function exportEmptyMarkSheetPdf(params: {
       includeInvigilatorSignature,
       includePrincipalSignature,
       hasFooter,
+      fontSize: fontScale.bodyFontSize,
     });
 
-    const totalCols = headRow1.length;
     const rollW = 32;
     const secW = showSectionColumn ? 30 : 0;
     const admW = options.includeAdmissionNo ? 58 : 0;
@@ -2804,8 +2828,8 @@ export function exportEmptyMarkSheetPdf(params: {
     const remainingForSubs = Math.max(60, availW - rollW - secW - admW - nameW - totalW - remarksW);
     const eachSubW = groupSubjects.length > 0 ? remainingForSubs / groupSubjects.length : remainingForSubs;
 
-    const autoFontSize = groupSubjects.length >= 9 || totalCols >= 11 ? 7.2 : totalCols >= 9 ? 7.7 : 8.2;
-    const autoHeadFontSize = groupSubjects.length >= 8 ? 7.0 : 7.7;
+    const autoFontSize = fontScale.bodyFontSize;
+    const autoHeadFontSize = fontScale.headFontSize;
 
     const columnStyles: UserOptions['columnStyles'] = {
       0: { cellWidth: rollW, halign: 'center', fontStyle: 'bold' },
@@ -2882,7 +2906,7 @@ export function exportEmptyMarkSheetPdf(params: {
           data.cell.styles.fillColor = isSimple ? [255, 255, 255] : theme.tint;
           data.cell.styles.textColor = isSimple ? [30, 41, 59] : theme.primary;
           data.cell.styles.fontStyle = 'bold';
-          data.cell.styles.fontSize = groupSubjects.length >= 8 ? 7.1 : 7.7;
+          data.cell.styles.fontSize = fontScale.uplineFontSize;
           data.cell.styles.minCellHeight = metrics.headRow2H;
           data.cell.styles.halign = 'center';
           data.cell.styles.valign = 'middle';
@@ -2936,7 +2960,8 @@ export function exportEmptyMarkSheetPdf(params: {
       includeInvigilatorSignature,
       includePrincipalSignature,
       hasFooter,
-      sectionHeadingH: 23,
+      sectionHeadingH: Math.max(23, Math.ceil(fontScale.sectionTitleFontSize * 2.05) + 5),
+      fontSize: fontScale.bodyFontSize,
     });
 
     const canPackInline =
