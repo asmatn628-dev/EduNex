@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -34,14 +34,18 @@ import {
   exportStudentReportCardPdf,
 } from '../services/pdfGenerator';
 import { downloadCsv } from '../utils/csv';
+import {
+  DEFAULT_SECTION_SUBJECTS,
+  getAllSectionSubjects,
+  getEffectiveSectionSubjects,
+  normalizeSubjectList,
+} from '../utils/sectionSubjects';
 
 interface GradesAndHomeworkModuleProps {
   bundle: InstituteBundle;
   effectiveRole: UserRole;
   token: string | null;
   focusedStudentId?: string;
-  preselectedTestSubject?: string | null;
-  onClearPreselectedTestSubject?: () => void;
   onSaveGrade: (grade: Partial<GradeRecord>) => void;
   onSaveBatchGrades?: (entries: Array<Partial<GradeRecord>>) => void;
   onDeleteGrade: (id: string) => void;
@@ -59,8 +63,6 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   effectiveRole,
   token,
   focusedStudentId,
-  preselectedTestSubject,
-  onClearPreselectedTestSubject,
   onSaveGrade,
   onSaveBatchGrades,
   onDeleteGrade,
@@ -80,66 +82,43 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [page, setPage] = useState(1);
   const pageSize = 10;
 
-  // Managed subjects list (combines bundle.subjects, class subjects, and existing grades)
-  const availableSubjects = useMemo(() => {
-    const names = new Set<string>();
-    for (const s of bundle.subjects || []) {
-      if (s.status === 'active') names.add(s.name);
-    }
-    for (const c of bundle.classes) {
-      for (const s of c.subjects || []) {
-        if (s.trim()) names.add(s.trim());
-      }
-    }
-    for (const g of bundle.grades) {
-      if (g.subject.trim()) names.add(g.subject.trim());
-    }
-    return Array.from(names).sort();
-  }, [bundle.subjects, bundle.classes, bundle.grades]);
+  // Section-configured subjects across the institute + logged assessments/homework
+  const availableSubjects = useMemo(
+    () =>
+      getAllSectionSubjects(bundle.classes, [
+        ...bundle.grades.map((g) => g.subject),
+        ...bundle.homework.map((h) => h.subject),
+      ]),
+    [bundle.classes, bundle.grades, bundle.homework]
+  );
 
-  const subjectLookup = useMemo(() => {
-    const map = new Map<string, { passingScore: number; maxScore: number }>();
-    for (const s of bundle.subjects || []) {
-      map.set(s.name.trim().toLowerCase(), {
-        passingScore: s.passingScore || 60,
-        maxScore: s.maxScore || 100,
-      });
-    }
-    return map;
-  }, [bundle.subjects]);
+  const filterSubjectOptions = useMemo(() => {
+    if (selectedClassId === 'all') return availableSubjects;
+    const targetCls = bundle.classes.find((c) => c.id === selectedClassId);
+    if (!targetCls) return availableSubjects;
+    const loggedInSection = [
+      ...bundle.grades.filter((g) => g.classId === selectedClassId).map((g) => g.subject),
+      ...bundle.homework.filter((h) => h.classId === selectedClassId).map((h) => h.subject),
+    ];
+    return normalizeSubjectList([...getEffectiveSectionSubjects(targetCls), ...loggedInSection]);
+  }, [selectedClassId, bundle.classes, bundle.grades, bundle.homework, availableSubjects]);
 
   const getScopedSubjectsForClass = (classId?: string): string[] => {
+    if (!classId || classId === 'all') return availableSubjects;
     const targetCls = bundle.classes.find((c) => c.id === classId);
     if (!targetCls) return availableSubjects;
-    const prioritized: string[] = [];
-    const seen = new Set<string>();
-    const addName = (raw: string) => {
-      const trimmed = raw.trim();
-      const key = trimmed.toLowerCase();
-      if (!trimmed || seen.has(key)) return;
-      seen.add(key);
-      prioritized.push(trimmed);
-    };
-    for (const s of bundle.subjects || []) {
-      if (s.status !== 'active') continue;
-      const sameGrade =
-        Boolean(targetCls.gradeLevel) &&
-        Boolean(s.gradeLevel) &&
-        s.gradeLevel!.trim().toLowerCase() === targetCls.gradeLevel.trim().toLowerCase();
-      if (s.classIds.includes(targetCls.id) || sameGrade) {
-        addName(s.name);
-      }
-    }
-    for (const s of targetCls.subjects || []) addName(s);
-    for (const s of availableSubjects) addName(s);
-    return prioritized;
+    return getEffectiveSectionSubjects(targetCls);
   };
 
   // Grade entry modal state
   const [showAddGrade, setShowAddGrade] = useState(false);
   const [editingGradeId, setEditingGradeId] = useState<string | null>(null);
   const [gStudentId, setGStudentId] = useState(bundle.students[0]?.id || '');
-  const [gSubject, setGSubject] = useState(availableSubjects[0] || '');
+  const [gSubject, setGSubject] = useState(
+    () =>
+      getScopedSubjectsForClass(bundle.students[0]?.classId)[0] ||
+      DEFAULT_SECTION_SUBJECTS[0]
+  );
   const [gAssessment, setGAssessment] = useState('');
   const [gType, setGType] = useState<AssessmentType>('test');
   const [gTerm, setGTerm] = useState('Term 3');
@@ -150,7 +129,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   // Class Test Batch Builder state
   const [showClassTestForm, setShowClassTestForm] = useState(false);
   const [testClassId, setTestClassId] = useState(bundle.classes[0]?.id || '');
-  const [testSubject, setTestSubject] = useState(availableSubjects[0] || '');
+  const [testSubject, setTestSubject] = useState(
+    () =>
+      getScopedSubjectsForClass(bundle.classes[0]?.id)[0] ||
+      DEFAULT_SECTION_SUBJECTS[0]
+  );
   const [testTitle, setTestTitle] = useState('');
   const [testType, setTestType] = useState<AssessmentType>('test');
   const [testTerm, setTestTerm] = useState('Term 3');
@@ -160,29 +143,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [testRemarks, setTestRemarks] = useState<Record<string, string>>({});
   const [testNotice, setTestNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (preselectedTestSubject) {
-      setSubTab('testing');
-      setShowClassTestForm(true);
-      setTestSubject(preselectedTestSubject);
-      setSelectedSubjectFilter(preselectedTestSubject);
-      const meta = subjectLookup.get(preselectedTestSubject.trim().toLowerCase());
-      if (meta) setTestMaxScore(String(meta.maxScore));
-      const matchingSub = (bundle.subjects || []).find(
-        (s) => s.name.trim().toLowerCase() === preselectedTestSubject.trim().toLowerCase()
-      );
-      if (matchingSub && matchingSub.classIds.length > 0) {
-        setTestClassId(matchingSub.classIds[0]);
-      }
-      onClearPreselectedTestSubject?.();
-    }
-  }, [preselectedTestSubject, bundle.subjects, subjectLookup, onClearPreselectedTestSubject]);
-
   // Homework creation / edit modal state (with R2 attachment)
   const [showAddHw, setShowAddHw] = useState(false);
   const [editingHwId, setEditingHwId] = useState<string | null>(null);
   const [hwClassId, setHwClassId] = useState(bundle.classes[0]?.id || '');
-  const [hwSubject, setHwSubject] = useState(availableSubjects[0] || '');
+  const [hwSubject, setHwSubject] = useState(
+    () =>
+      getScopedSubjectsForClass(bundle.classes[0]?.id)[0] ||
+      DEFAULT_SECTION_SUBJECTS[0]
+  );
   const [hwTitle, setHwTitle] = useState('');
   const [hwDesc, setHwDesc] = useState('');
   const [hwDueDate, setHwDueDate] = useState(new Date().toISOString().slice(0, 10));
@@ -192,30 +161,42 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [hwUploadError, setHwUploadError] = useState<string | null>(null);
 
   const selectedGradeStudent = bundle.students.find((s) => s.id === gStudentId);
-  const gradeSubjectOptions = useMemo(
-    () => getScopedSubjectsForClass(selectedGradeStudent?.classId),
+  const editingGrade = editingGradeId
+    ? bundle.grades.find((g) => g.id === editingGradeId)
+    : undefined;
+  const gradeSubjectOptions = useMemo(() => {
+    const scoped = getScopedSubjectsForClass(selectedGradeStudent?.classId);
+    return editingGrade?.subject
+      ? normalizeSubjectList([...scoped, editingGrade.subject])
+      : scoped;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedGradeStudent?.classId, bundle.subjects, bundle.classes, availableSubjects]
-  );
+  }, [selectedGradeStudent?.classId, editingGrade?.subject, bundle.classes, availableSubjects]);
+
   const testSubjectOptions = useMemo(
     () => getScopedSubjectsForClass(testClassId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [testClassId, bundle.subjects, bundle.classes, availableSubjects]
+    [testClassId, bundle.classes, availableSubjects]
   );
-  const hwSubjectOptions = useMemo(
-    () => getScopedSubjectsForClass(hwClassId),
+
+  const editingHw = editingHwId
+    ? bundle.homework.find((h) => h.id === editingHwId)
+    : undefined;
+  const hwSubjectOptions = useMemo(() => {
+    const scoped = getScopedSubjectsForClass(hwClassId);
+    return editingHw?.subject ? normalizeSubjectList([...scoped, editingHw.subject]) : scoped;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [hwClassId, bundle.subjects, bundle.classes, availableSubjects]
-  );
+  }, [hwClassId, editingHw?.subject, bundle.classes, availableSubjects]);
 
   const openCreateGradeModal = () => {
     const defaultStu =
       bundle.students.find((s) => selectedClassId === 'all' || s.classId === selectedClassId) ||
       bundle.students[0];
     const scopedSubs = getScopedSubjectsForClass(defaultStu?.classId);
-    const defaultSub =
-      (selectedSubjectFilter !== 'all' ? selectedSubjectFilter : '') || scopedSubs[0] || '';
-    const meta = defaultSub ? subjectLookup.get(defaultSub.trim().toLowerCase()) : undefined;
+    const matchedFilter =
+      selectedSubjectFilter !== 'all'
+        ? scopedSubs.find((s) => s.toLowerCase() === selectedSubjectFilter.toLowerCase())
+        : undefined;
+    const defaultSub = matchedFilter || scopedSubs[0] || DEFAULT_SECTION_SUBJECTS[0];
     setEditingGradeId(null);
     setGStudentId(defaultStu?.id || '');
     setGSubject(defaultSub);
@@ -223,7 +204,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     setGType('test');
     setGTerm(selectedTerm === 'all' ? 'Term 3' : selectedTerm);
     setGScore('90');
-    setGMaxScore(String(meta?.maxScore || 100));
+    setGMaxScore('100');
     setGRemarks('');
     setShowAddGrade(true);
   };
@@ -244,15 +225,17 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const openCreateClassTestModal = () => {
     const clsId = selectedClassId !== 'all' ? selectedClassId : bundle.classes[0]?.id || '';
     const scopedSubs = getScopedSubjectsForClass(clsId);
-    const sub =
-      (selectedSubjectFilter !== 'all' ? selectedSubjectFilter : '') || scopedSubs[0] || '';
-    const meta = sub ? subjectLookup.get(sub.trim().toLowerCase()) : undefined;
+    const matchedFilter =
+      selectedSubjectFilter !== 'all'
+        ? scopedSubs.find((s) => s.toLowerCase() === selectedSubjectFilter.toLowerCase())
+        : undefined;
+    const sub = matchedFilter || scopedSubs[0] || DEFAULT_SECTION_SUBJECTS[0];
     setTestClassId(clsId);
     setTestSubject(sub);
     setTestTitle('');
     setTestType('test');
     setTestTerm(selectedTerm === 'all' ? 'Term 3' : selectedTerm);
-    setTestMaxScore(String(meta?.maxScore || 100));
+    setTestMaxScore('100');
     setTestDate(new Date().toISOString().slice(0, 10));
     setTestScores({});
     setTestRemarks({});
@@ -262,9 +245,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const openCreateHwModal = () => {
     const clsId = selectedClassId !== 'all' ? selectedClassId : bundle.classes[0]?.id || '';
     const scopedSubs = getScopedSubjectsForClass(clsId);
+    const matchedFilter =
+      selectedSubjectFilter !== 'all'
+        ? scopedSubs.find((s) => s.toLowerCase() === selectedSubjectFilter.toLowerCase())
+        : undefined;
     setEditingHwId(null);
     setHwClassId(clsId);
-    setHwSubject(scopedSubs[0] || '');
+    setHwSubject(matchedFilter || scopedSubs[0] || DEFAULT_SECTION_SUBJECTS[0]);
     setHwTitle('');
     setHwDesc('');
     setHwDueDate(new Date().toISOString().slice(0, 10));
@@ -321,8 +308,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     [bundle.students, testClassId]
   );
 
-  const activeTestPassingScore =
-    subjectLookup.get(testSubject.trim().toLowerCase())?.passingScore ?? 60;
+  const activeTestPassingScore = 60;
 
   const batchTestSummary = useMemo(() => {
     const maxNum = Math.max(1, Number(testMaxScore || 100));
@@ -641,7 +627,17 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             <select
               value={selectedClassId}
               onChange={(e) => {
-                setSelectedClassId(e.target.value);
+                const nextClsId = e.target.value;
+                setSelectedClassId(nextClsId);
+                if (nextClsId !== 'all' && selectedSubjectFilter !== 'all') {
+                  const nextCls = bundle.classes.find((c) => c.id === nextClsId);
+                  const nextSubs = nextCls
+                    ? getEffectiveSectionSubjects(nextCls)
+                    : availableSubjects;
+                  if (!nextSubs.some((s) => s.toLowerCase() === selectedSubjectFilter.toLowerCase())) {
+                    setSelectedSubjectFilter('all');
+                  }
+                }
                 setPage(1);
               }}
               className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
@@ -678,7 +674,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
           >
             <option value="all">All Subjects</option>
-            {availableSubjects.map((subName) => (
+            {filterSubjectOptions.map((subName) => (
               <option key={subName} value={subName}>
                 {subName}
               </option>
@@ -828,10 +824,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   setGStudentId(nextId);
                   const nextStu = bundle.students.find((s) => s.id === nextId);
                   const nextSubs = getScopedSubjectsForClass(nextStu?.classId);
-                  if (nextSubs.length > 0 && !nextSubs.includes(gSubject)) {
+                  if (
+                    nextSubs.length > 0 &&
+                    !nextSubs.some((s) => s.toLowerCase() === gSubject.toLowerCase())
+                  ) {
                     setGSubject(nextSubs[0]);
-                    const meta = subjectLookup.get(nextSubs[0].trim().toLowerCase());
-                    if (meta && !editingGradeId) setGMaxScore(String(meta.maxScore));
                   }
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
@@ -848,12 +845,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               {gradeSubjectOptions.length > 0 ? (
                 <select
                   value={gSubject}
-                  onChange={(e) => {
-                    const nextSub = e.target.value;
-                    setGSubject(nextSub);
-                    const meta = subjectLookup.get(nextSub.trim().toLowerCase());
-                    if (meta) setGMaxScore(String(meta.maxScore));
-                  }}
+                  onChange={(e) => setGSubject(e.target.value)}
                   className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                 >
                   {gradeSubjectOptions.map((subName) => (
@@ -1251,10 +1243,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       const nextId = e.target.value;
                       setTestClassId(nextId);
                       const nextSubs = getScopedSubjectsForClass(nextId);
-                      if (nextSubs.length > 0 && !nextSubs.includes(testSubject)) {
+                      if (
+                        nextSubs.length > 0 &&
+                        !nextSubs.some((s) => s.toLowerCase() === testSubject.toLowerCase())
+                      ) {
                         setTestSubject(nextSubs[0]);
-                        const meta = subjectLookup.get(nextSubs[0].trim().toLowerCase());
-                        if (meta) setTestMaxScore(String(meta.maxScore));
                       }
                     }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
@@ -1271,12 +1264,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   {testSubjectOptions.length > 0 ? (
                     <select
                       value={testSubject}
-                      onChange={(e) => {
-                        const nextSub = e.target.value;
-                        setTestSubject(nextSub);
-                        const meta = subjectLookup.get(nextSub.trim().toLowerCase());
-                        if (meta) setTestMaxScore(String(meta.maxScore));
-                      }}
+                      onChange={(e) => setTestSubject(e.target.value)}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                     >
                       {testSubjectOptions.map((subName) => (
@@ -1603,7 +1591,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       const nextId = e.target.value;
                       setHwClassId(nextId);
                       const nextSubs = getScopedSubjectsForClass(nextId);
-                      if (nextSubs.length > 0 && !nextSubs.includes(hwSubject)) {
+                      if (
+                        nextSubs.length > 0 &&
+                        !nextSubs.some((s) => s.toLowerCase() === hwSubject.toLowerCase())
+                      ) {
                         setHwSubject(nextSubs[0]);
                       }
                     }}

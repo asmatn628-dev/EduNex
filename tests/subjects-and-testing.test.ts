@@ -7,6 +7,12 @@ import { applyOptimisticMutation } from '../src/services/offlineSync.ts';
 import type { InstituteBundle, PendingSyncMutation } from '../src/types/school.ts';
 import { coalesceMutationQueue, compactRecord, packTable, unpackTable } from '../src/utils/compact.ts';
 import { computeLetterAndGpa, computeStudentGpaSummary } from '../src/utils/grading.ts';
+import {
+  DEFAULT_SECTION_SUBJECTS,
+  getAllSectionSubjects,
+  getEffectiveSectionSubjects,
+  normalizeSubjectList,
+} from '../src/utils/sectionSubjects.ts';
 
 function makeMutation(
   type: PendingSyncMutation['type'],
@@ -826,6 +832,112 @@ describe('Role-scoped bundles & optimistic client updates', () => {
     assert.ok(optCls?.subjects.includes('Physics'));
     assert.ok(optCls?.subjects.includes('Chemistry'));
     assert.ok(optimisticAfter.subjects.find((s) => s.id === 'sub-phy')?.classIds.includes('cls-10a'));
+  });
+
+  it('prefills Urdu and English for sections and scopes section subject edits independently', () => {
+    assert.deepEqual([...DEFAULT_SECTION_SUBJECTS], ['Urdu', 'English']);
+    assert.deepEqual(getEffectiveSectionSubjects(undefined), ['Urdu', 'English']);
+    assert.deepEqual(getEffectiveSectionSubjects({ subjects: [] }), ['Urdu', 'English']);
+    assert.deepEqual(getEffectiveSectionSubjects({ subjects: ['Urdu', 'urdu', 'Physics'] }), [
+      'Urdu',
+      'Physics',
+    ]);
+    assert.deepEqual(normalizeSubjectList([' English ', 'english', 'Mathematics']), [
+      'English',
+      'Mathematics',
+    ]);
+    assert.deepEqual(
+      getAllSectionSubjects([{ subjects: [] }, { subjects: ['Urdu', 'Physics'] }], ['urdu']),
+      ['Urdu', 'English', 'Physics']
+    );
+
+    const { bucket, admin, teacher, store } = createFixtures();
+
+    // Update Section A with Urdu, English, Physics (with duplicate case) without affecting Section B
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-10a',
+        gradeLevel: 'Grade 10',
+        section: 'A',
+        subjects: ['Urdu', 'English', 'Physics', 'physics'],
+      })
+    );
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-10b',
+        gradeLevel: 'Grade 10',
+        section: 'B',
+        subjects: ['Urdu', 'English', 'Biology'],
+      })
+    );
+
+    const secA = bucket.classes.find((c) => c.id === 'cls-10a');
+    const secB = bucket.classes.find((c) => c.id === 'cls-10b');
+    assert.deepEqual(secA?.subjects, ['Urdu', 'English', 'Physics']);
+    assert.deepEqual(secB?.subjects, ['Urdu', 'English', 'Biology']);
+
+    // Removing Urdu from Section A keeps it intact on Section B
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-10a',
+        gradeLevel: 'Grade 10',
+        section: 'A',
+        subjects: ['English', 'Physics'],
+      })
+    );
+    assert.deepEqual(getEffectiveSectionSubjects(bucket.classes.find((c) => c.id === 'cls-10a')), [
+      'English',
+      'Physics',
+    ]);
+    assert.deepEqual(getEffectiveSectionSubjects(bucket.classes.find((c) => c.id === 'cls-10b')), [
+      'Urdu',
+      'English',
+      'Biology',
+    ]);
+
+    // Mirror optimistic section edit and batch class test grading using section subjects
+    const initialBundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    const updatedBundle = applyOptimisticMutation(
+      initialBundle,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-10a',
+        gradeLevel: 'Grade 10',
+        section: 'A',
+        subjects: ['Urdu', 'English', 'Chemistry', 'CHEMISTRY'],
+      }),
+      admin.displayName
+    );
+    assert.deepEqual(
+      updatedBundle.classes.find((c) => c.id === 'cls-10a')?.subjects,
+      ['Urdu', 'English', 'Chemistry']
+    );
+
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('UPSERT_BATCH_GRADES', {
+        entries: [
+          {
+            id: 'grd-urdu-1',
+            studentId: 'stu-1',
+            classId: 'cls-10a',
+            subject: 'Urdu',
+            assessmentName: 'Section Test 1',
+            assessmentType: 'test',
+            term: 'Term 3',
+            score: 88,
+            maxScore: 100,
+          },
+        ],
+      })
+    );
+    assert.equal(bucket.grades.find((g) => g.id === 'grd-urdu-1')?.subject, 'Urdu');
   });
 });
 

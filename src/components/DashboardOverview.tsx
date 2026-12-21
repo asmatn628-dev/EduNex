@@ -21,6 +21,7 @@ import {
   formatCurrency,
 } from '../utils/grading';
 import { exportStudentReportCardPdf } from '../services/pdfGenerator';
+import { getAllSectionSubjects } from '../utils/sectionSubjects';
 import { AvatarBox } from './AvatarBox';
 
 interface DashboardOverviewProps {
@@ -229,16 +230,6 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <Wallet className="w-3.5 h-3.5 text-[#1B4332]" />
               <span>{effectiveRole === 'admin' ? 'Fee Ledger' : 'Analytics'}</span>
             </button>
-            {effectiveRole === 'admin' && (
-              <button
-                type="button"
-                onClick={() => onNavigate('subjects')}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-[#1B4332]" />
-                <span>Subjects</span>
-              </button>
-            )}
           </>
         ) : (
           <>
@@ -283,7 +274,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <button
             type="button"
-            onClick={() => onNavigate(effectiveRole === 'admin' ? 'manage' : 'subjects')}
+            onClick={() => onNavigate(effectiveRole === 'admin' ? 'manage' : 'grades')}
             className="group text-left bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive"
           >
             <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">
@@ -294,7 +285,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               {bundle.students.length}
             </div>
             <div className="mt-1 text-xs text-[#526071]">
-              Across {bundle.classes.length} sections · {(bundle.subjects || []).filter((s) => s.status === 'active').length} subjects
+              Across {bundle.classes.length} sections · {getAllSectionSubjects(bundle.classes).length} subjects
             </div>
           </button>
 

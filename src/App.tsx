@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
-  BookMarked,
   BookOpen,
   Building2,
   CalendarDays,
@@ -36,7 +35,6 @@ import { InstituteSettingsModule } from './components/InstituteSettingsModule';
 import { PayrollModule } from './components/PayrollModule';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StudentCardsModule } from './components/StudentCardsModule';
-import { SubjectsModule } from './components/SubjectsModule';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth } from './firebase';
 import {
@@ -66,7 +64,6 @@ import type {
 type NavTab =
   | 'overview'
   | 'manage'
-  | 'subjects'
   | 'attendance'
   | 'grades'
   | 'analytics'
@@ -79,7 +76,6 @@ type NavTab =
 const VALID_TABS: NavTab[] = [
   'overview',
   'manage',
-  'subjects',
   'attendance',
   'grades',
   'analytics',
@@ -119,7 +115,6 @@ export default function App() {
     () => initialSession?.authMode ?? 'server'
   );
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
-  const [preselectedTestSubject, setPreselectedTestSubject] = useState<string | null>(null);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
@@ -641,7 +636,7 @@ export default function App() {
             variant: 'delete',
             title: 'Delete Class & Section?',
             description:
-              'Removing this class will delete its timetable slots and unlink it from any subjects. Are you sure you want to continue?',
+              'Removing this class will delete its timetable slots. Are you sure you want to continue?',
             confirmLabel: 'Delete Class',
           };
         case 'DELETE_STUDENT':
@@ -657,16 +652,8 @@ export default function App() {
             variant: 'delete',
             title: 'Remove Faculty Member?',
             description:
-              'Removing this teacher will unassign them from classes, subjects, and scheduled timetable periods.',
+              'Removing this teacher will unassign them from classes and scheduled timetable periods.',
             confirmLabel: 'Delete Faculty',
-          };
-        case 'DELETE_SUBJECT':
-          return {
-            variant: 'delete',
-            title: 'Delete Subject?',
-            description:
-              'This subject will be removed from the campus catalog and unassigned from linked classes and teachers.',
-            confirmLabel: 'Delete Subject',
           };
         case 'DELETE_GRADE':
           return {
@@ -698,15 +685,6 @@ export default function App() {
               ? `Save changes for class "${label}"?`
               : 'Save this class section record?',
             confirmLabel: 'Save Class',
-          };
-        case 'UPSERT_SUBJECT':
-          return {
-            variant: 'save',
-            title: 'Save Subject?',
-            description: label
-              ? `Save subject "${label}" and its class/faculty assignments?`
-              : 'Save changes to this subject?',
-            confirmLabel: 'Save Subject',
           };
         case 'UPSERT_STUDENT':
           return {
@@ -1025,13 +1003,6 @@ export default function App() {
       label: 'Student Cards',
       group: 'Records & Academics',
       icon: CreditCard,
-      roles: ['admin', 'teacher', 'parent', 'student'],
-    },
-    {
-      id: 'subjects',
-      label: 'Subjects',
-      group: 'Records & Academics',
-      icon: BookMarked,
       roles: ['admin', 'teacher', 'parent', 'student'],
     },
     {
@@ -1359,35 +1330,16 @@ export default function App() {
                 token={token}
                 onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls, 'Class saved.')}
                 onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id }, 'Class removed.')}
-                onSaveSubject={(sub) => enqueueMutation('UPSERT_SUBJECT', sub, 'Subject saved.')}
-                onDeleteSubject={(id) => enqueueMutation('DELETE_SUBJECT', { id }, 'Subject deleted.')}
                 onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student saved.')}
                 onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id }, 'Student removed.')}
                 onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.')}
                 onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.')}
-                onOpenTestForSubject={(subjectName) => {
-                  setPreselectedTestSubject(subjectName);
-                  setActiveTab('grades');
-                }}
                 onBundleUpdated={(nextBundle) => {
                   bundleRef.current = nextBundle;
                   setBundle(nextBundle);
                   saveCachedBundle(user.instituteId, user.id, nextBundle);
                 }}
                 onOpenChangePassword={() => setShowChangePasswordModal(true)}
-              />
-            )}
-
-            {activeTab === 'subjects' && (
-              <SubjectsModule
-                bundle={bundle}
-                effectiveRole={effectiveRole}
-                onSaveSubject={(sub) => enqueueMutation('UPSERT_SUBJECT', sub, 'Subject saved.')}
-                onDeleteSubject={(id) => enqueueMutation('DELETE_SUBJECT', { id }, 'Subject deleted.')}
-                onOpenTestForSubject={(subjectName) => {
-                  setPreselectedTestSubject(subjectName);
-                  setActiveTab('grades');
-                }}
               />
             )}
 
@@ -1424,8 +1376,6 @@ export default function App() {
                 effectiveRole={effectiveRole}
                 token={token}
                 focusedStudentId={focusedStudentId}
-                preselectedTestSubject={preselectedTestSubject}
-                onClearPreselectedTestSubject={() => setPreselectedTestSubject(null)}
                 onSaveGrade={(g) => enqueueMutation('UPSERT_GRADE', g, 'Grade recorded.')}
                 onSaveBatchGrades={(entries) =>
                   enqueueMutation(

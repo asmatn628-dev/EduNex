@@ -673,12 +673,17 @@ export function applyInstituteMutation(
           : Array.isArray(rec.subjects)
           ? rec.subjects.map((s) => String(s).trim()).filter(Boolean)
           : existing?.subjects || [];
-        const subjects = Array.from(
-          new Set([
-            ...baseSubjects.map((s) => String(s).trim()).filter(Boolean),
-            ...activeLinkedNames,
-          ])
-        );
+        const subjects: string[] = [];
+        const seenSubjectKeys = new Set<string>();
+        for (const rawSub of [
+          ...baseSubjects.map((s) => String(s).trim()).filter(Boolean),
+          ...activeLinkedNames.map((s) => String(s).trim()).filter(Boolean),
+        ]) {
+          const key = rawSub.toLowerCase();
+          if (seenSubjectKeys.has(key)) continue;
+          seenSubjectKeys.add(key);
+          subjects.push(rawSub);
+        }
         const next: ClassSection = {
           id,
           instituteId: bucket.institute.id,

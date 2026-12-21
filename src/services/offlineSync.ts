@@ -504,6 +504,17 @@ export function applyOptimisticMutation(
         : Array.isArray(rec.subjects)
         ? rec.subjects
         : existing?.subjects || [];
+      const dedupedSubjects: string[] = [];
+      const seenSubjectKeys = new Set<string>();
+      for (const rawSub of [
+        ...baseSubjects.map((s) => String(s).trim()).filter(Boolean),
+        ...activeLinkedNames.map((s) => String(s).trim()).filter(Boolean),
+      ]) {
+        const key = rawSub.toLowerCase();
+        if (seenSubjectKeys.has(key)) continue;
+        seenSubjectKeys.add(key);
+        dedupedSubjects.push(rawSub);
+      }
       const item = {
         id,
         instituteId: bundle.institute.id,
@@ -512,7 +523,7 @@ export function applyOptimisticMutation(
         section,
         classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
         room: String(rec.room ?? existing?.room ?? ''),
-        subjects: Array.from(new Set([...baseSubjects, ...activeLinkedNames])),
+        subjects: dedupedSubjects,
         academicYear: String(rec.academicYear || bundle.institute.academicYear),
       };
       const idx = next.classes.findIndex((c) => c.id === id);

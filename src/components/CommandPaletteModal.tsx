@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { InstituteBundle, UserRole } from '../types/school';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { getEffectiveSectionSubjects } from '../utils/sectionSubjects';
 
 export interface SearchableModule {
   id: string;
@@ -90,18 +91,27 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
-    for (const sub of bundle.subjects || []) {
+    const subjectSectionsMap = new Map<string, { name: string; sections: string[] }>();
+    for (const cls of bundle.classes) {
+      for (const subName of getEffectiveSectionSubjects(cls)) {
+        const key = subName.toLowerCase();
+        const entry = subjectSectionsMap.get(key) || { name: subName, sections: [] };
+        entry.sections.push(cls.name);
+        subjectSectionsMap.set(key, entry);
+      }
+    }
+    for (const [key, entry] of subjectSectionsMap.entries()) {
       if (
         !q ||
-        sub.name.toLowerCase().includes(q) ||
-        sub.code.toLowerCase().includes(q)
+        entry.name.toLowerCase().includes(q) ||
+        entry.sections.some((sec) => sec.toLowerCase().includes(q))
       ) {
         list.push({
-          id: `sub-${sub.id}`,
-          title: `${sub.name} (${sub.code})`,
-          subtitle: `${sub.department} · Pass ${sub.passingScore}%`,
+          id: `sub-${key}`,
+          title: entry.name,
+          subtitle: `Sections: ${entry.sections.join(', ')}`,
           category: 'Subject',
-          targetTab: 'subjects',
+          targetTab: 'grades',
         });
       }
     }

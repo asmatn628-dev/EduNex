@@ -27,6 +27,12 @@ import {
   requestPushPermission,
 } from '../services/notifications';
 import { buildWhatsAppLink } from '../utils/grading';
+import {
+  DEFAULT_SECTION_SUBJECTS,
+  getAllSectionSubjects,
+  getEffectiveSectionSubjects,
+  normalizeSubjectList,
+} from '../utils/sectionSubjects';
 import { FormModal } from './FormModal';
 
 interface CalendarAndNoticesModuleProps {
@@ -93,39 +99,25 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   const [slotStart, setSlotStart] = useState('08:30');
   const [slotEnd, setSlotEnd] = useState('09:15');
   const [slotSubject, setSlotSubject] = useState(
-    bundle.subjects?.[0]?.name || bundle.classes[0]?.subjects?.[0] || ''
+    () =>
+      getEffectiveSectionSubjects(bundle.classes[0])[0] || DEFAULT_SECTION_SUBJECTS[0]
   );
   const [slotTeacherId, setSlotTeacherId] = useState(bundle.teachers[0]?.id || '');
   const [slotRoom, setSlotRoom] = useState(bundle.classes[0]?.room || '');
 
+  const editingSlot = editingSlotId
+    ? (bundle.timetable || []).find((s) => s.id === editingSlotId)
+    : undefined;
+
   const availableSubjectNames = useMemo(() => {
-    const names = new Set<string>();
     const targetCls = bundle.classes.find((c) => c.id === slotClassId);
-    if (targetCls) {
-      for (const s of bundle.subjects || []) {
-        if (s.status !== 'active') continue;
-        const sameGrade =
-          Boolean(targetCls.gradeLevel) &&
-          Boolean(s.gradeLevel) &&
-          s.gradeLevel!.trim().toLowerCase() === targetCls.gradeLevel.trim().toLowerCase();
-        if (s.classIds.includes(targetCls.id) || sameGrade) {
-          names.add(s.name.trim());
-        }
-      }
-      for (const s of targetCls.subjects || []) {
-        if (s.trim()) names.add(s.trim());
-      }
-    }
-    for (const s of bundle.subjects || []) {
-      if (s.status === 'active') names.add(s.name.trim());
-    }
-    for (const c of bundle.classes) {
-      for (const s of c.subjects || []) {
-        if (s.trim()) names.add(s.trim());
-      }
-    }
-    return Array.from(names);
-  }, [bundle.subjects, bundle.classes, slotClassId]);
+    const base = targetCls
+      ? getEffectiveSectionSubjects(targetCls)
+      : getAllSectionSubjects(bundle.classes);
+    return editingSlot?.subject
+      ? normalizeSubjectList([...base, editingSlot.subject])
+      : base;
+  }, [bundle.classes, slotClassId, editingSlot?.subject]);
 
   const year = viewMonth.getUTCFullYear();
   const month = viewMonth.getUTCMonth();
@@ -252,6 +244,9 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   const openCreateSlot = (prefillDay: DayOfWeek = 'Mon') => {
     const targetCls =
       bundle.classes.find((c) => c.id === ttClassId) || bundle.classes[0];
+    const nextSubs = targetCls
+      ? getEffectiveSectionSubjects(targetCls)
+      : getAllSectionSubjects(bundle.classes);
     setEditingSlotId(null);
     setSlotClassId(targetCls?.id || '');
     setSlotDay(prefillDay);
@@ -260,7 +255,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     );
     setSlotStart('08:30');
     setSlotEnd('09:15');
-    setSlotSubject(availableSubjectNames[0] || '');
+    setSlotSubject(nextSubs[0] || DEFAULT_SECTION_SUBJECTS[0]);
     setSlotTeacherId(targetCls?.classTeacherId || bundle.teachers[0]?.id || '');
     setSlotRoom(targetCls?.room || '');
     setShowTtForm(true);
@@ -808,9 +803,16 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setSlotClassId(nextId);
-                      if (!editingSlotId) {
-                        const targetCls = bundle.classes.find((c) => c.id === nextId);
-                        if (targetCls) {
+                      const targetCls = bundle.classes.find((c) => c.id === nextId);
+                      if (targetCls) {
+                        const nextSubs = getEffectiveSectionSubjects(targetCls);
+                        if (
+                          nextSubs.length > 0 &&
+                          !nextSubs.some((s) => s.toLowerCase() === slotSubject.toLowerCase())
+                        ) {
+                          setSlotSubject(nextSubs[0]);
+                        }
+                        if (!editingSlotId) {
                           setSlotRoom(targetCls.room || '');
                           setSlotTeacherId(targetCls.classTeacherId || bundle.teachers[0]?.id || '');
                         }

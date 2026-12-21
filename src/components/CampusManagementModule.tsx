@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  BookMarked,
   BookOpen,
   Building2,
   Check,
@@ -25,39 +24,38 @@ import type {
   InstituteBundle,
   SessionUser,
   StudentRecord,
-  SubjectRecord,
   TeacherProfile,
 } from '../types/school';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { FormModal } from './FormModal';
-import { SubjectsModule } from './SubjectsModule';
 import {
   buildParentTempPassword,
   buildStudentTempPassword,
   buildTeacherTempPassword,
 } from '../utils/credentials';
 import { formatCurrency } from '../utils/grading';
+import {
+  COMMON_SUBJECT_SUGGESTIONS,
+  DEFAULT_SECTION_SUBJECTS,
+  getEffectiveSectionSubjects,
+  normalizeSubjectList,
+} from '../utils/sectionSubjects';
 
 interface CampusManagementModuleProps {
   bundle: InstituteBundle;
   currentUser: SessionUser;
   token: string | null;
-  onSaveClass: (
-    cls: Partial<ClassSection> & { linkSubjectIds?: string[]; syncLinkedSubjects?: boolean }
-  ) => void;
+  onSaveClass: (cls: Partial<ClassSection>) => void;
   onDeleteClass: (id: string) => void;
-  onSaveSubject: (sub: Partial<SubjectRecord>) => void;
-  onDeleteSubject: (id: string) => void;
   onSaveStudent: (stu: Partial<StudentRecord>) => void;
   onDeleteStudent: (id: string) => void;
   onSaveTeacher: (tch: Partial<TeacherProfile>) => void;
   onDeleteTeacher: (id: string) => void;
   onBundleUpdated: (nextBundle: InstituteBundle) => void;
-  onOpenTestForSubject?: (subjectName: string) => void;
   onOpenChangePassword?: () => void;
 }
 
-type MgmtTab = 'classes' | 'subjects' | 'students' | 'teachers' | 'admins';
+type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
 
 export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   bundle,
@@ -65,14 +63,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   token,
   onSaveClass,
   onDeleteClass,
-  onSaveSubject,
-  onDeleteSubject,
   onSaveStudent,
   onDeleteStudent,
   onSaveTeacher,
   onDeleteTeacher,
   onBundleUpdated,
-  onOpenTestForSubject,
   onOpenChangePassword,
 }) => {
   const [tab, setTab] = useState<MgmtTab>('classes');
@@ -82,7 +77,6 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
   // Drilldown state inside Classes tab
   const [selectedClassGroup, setSelectedClassGroup] = useState<string | null>(null);
-  const [classViewMode, setClassViewMode] = useState<'sections' | 'subjects'>('sections');
   const [managingSectionId, setManagingSectionId] = useState<string | null>(null);
 
   // Class & Section form state
@@ -93,16 +87,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [clsName, setClsName] = useState('');
   const [clsRoom, setClsRoom] = useState('');
   const [clsTeacherId, setClsTeacherId] = useState('');
-  const [clsSubjectsText, setClsSubjectsText] = useState('');
-  const [clsLinkSubjectIds, setClsLinkSubjectIds] = useState<string[]>([]);
+  const [clsSubjects, setClsSubjects] = useState<string[]>([...DEFAULT_SECTION_SUBJECTS]);
+  const [clsSubjectInput, setClsSubjectInput] = useState('');
 
   // Section Settings & Subjects Pop-Up state
   const [settingsSection, setSettingsSection] = useState<ClassSection | null>(null);
   const [secSetName, setSecSetName] = useState('');
   const [secSetRoom, setSecSetRoom] = useState('');
   const [secSetTeacherId, setSecSetTeacherId] = useState('');
-  const [secSetSubjectIds, setSecSetSubjectIds] = useState<string[]>([]);
-  const [secSetCustomSubjects, setSecSetCustomSubjects] = useState('');
+  const [secSetSubjects, setSecSetSubjects] = useState<string[]>([...DEFAULT_SECTION_SUBJECTS]);
+  const [secSetSubjectInput, setSecSetSubjectInput] = useState('');
 
   // Student form state
   const [showStudentForm, setShowStudentForm] = useState(false);
@@ -197,8 +191,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setClsName('');
     setClsRoom('');
     setClsTeacherId('');
-    setClsSubjectsText('');
-    setClsLinkSubjectIds([]);
+    setClsSubjects([...DEFAULT_SECTION_SUBJECTS]);
+    setClsSubjectInput('');
     setShowClassForm(true);
   };
 
@@ -209,12 +203,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setClsName(cls.name);
     setClsRoom(cls.room);
     setClsTeacherId(cls.classTeacherId);
-    setClsSubjectsText(cls.subjects.join(', '));
-    setClsLinkSubjectIds(
-      (bundle.subjects || [])
-        .filter((s) => s.classIds.includes(cls.id))
-        .map((s) => s.id)
-    );
+    setClsSubjects(getEffectiveSectionSubjects(cls));
+    setClsSubjectInput('');
     setShowClassForm(true);
   };
 
@@ -223,24 +213,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setSecSetName(cls.name);
     setSecSetRoom(cls.room);
     setSecSetTeacherId(cls.classTeacherId);
-    const linkedSubs = (bundle.subjects || []).filter((s) => s.classIds.includes(cls.id));
-    setSecSetSubjectIds(linkedSubs.map((s) => s.id));
-    const catalogNames = new Set(
-      (bundle.subjects || []).map((s) => s.name.trim().toLowerCase())
-    );
-    const extraManual = cls.subjects.filter(
-      (sName) => !catalogNames.has(sName.trim().toLowerCase())
-    );
-    setSecSetCustomSubjects(extraManual.join(', '));
+    setSecSetSubjects(getEffectiveSectionSubjects(cls));
+    setSecSetSubjectInput('');
   };
 
   const handleSectionSettingsSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!settingsSection) return;
-    const extraManual = secSetCustomSubjects
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const subjects = normalizeSubjectList([
+      ...secSetSubjects,
+      ...secSetSubjectInput.split(','),
+    ]);
     onSaveClass({
       id: settingsSection.id,
       gradeLevel: settingsSection.gradeLevel,
@@ -249,46 +232,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         secSetName.trim() || `${settingsSection.gradeLevel} - Section ${settingsSection.section}`,
       room: secSetRoom.trim(),
       classTeacherId: secSetTeacherId,
-      subjects: extraManual,
-      linkSubjectIds: secSetSubjectIds,
-      syncLinkedSubjects: true,
+      subjects,
       academicYear: settingsSection.academicYear || bundle.institute.academicYear,
     });
     setSettingsSection(null);
   };
 
-  const settingsCandidateSubjects = useMemo(() => {
-    if (!settingsSection) return [];
-    const gradeKey = (settingsSection.gradeLevel || '').trim().toLowerCase();
-    const siblingIds = new Set(
-      bundle.classes
-        .filter((c) => (c.gradeLevel || '').trim().toLowerCase() === gradeKey)
-        .map((c) => c.id)
-    );
-    return (bundle.subjects || []).filter((sub) => {
-      if (sub.status !== 'active') return false;
-      const matchesGrade = (sub.gradeLevel || '').trim().toLowerCase() === gradeKey;
-      const matchesAnySibling = sub.classIds.some((cid) => siblingIds.has(cid));
-      const noGradeSpecified = !(sub.gradeLevel || '').trim();
-      return matchesGrade || matchesAnySibling || noGradeSpecified;
-    });
-  }, [bundle.classes, bundle.subjects, settingsSection]);
-
-  const sameClassSharedSubjects = useMemo(() => {
-    const gradeKey = clsGradeLevel.trim().toLowerCase();
-    if (!gradeKey) return [];
-    const siblingClassIds = new Set(
-      bundle.classes
-        .filter((c) => c.gradeLevel.trim().toLowerCase() === gradeKey)
-        .map((c) => c.id)
-    );
-    return (bundle.subjects || []).filter((sub) => {
-      if (sub.status !== 'active') return false;
-      const matchesGrade = (sub.gradeLevel || '').trim().toLowerCase() === gradeKey;
-      const matchesSibling = sub.classIds.some((cid) => siblingClassIds.has(cid));
-      return matchesGrade || matchesSibling;
-    });
-  }, [bundle.classes, bundle.subjects, clsGradeLevel]);
+  const quickSubjectSuggestions = useMemo(() => {
+    const campusSubjects = bundle.classes.flatMap((c) => c.subjects || []);
+    return normalizeSubjectList([...COMMON_SUBJECT_SUGGESTIONS, ...campusSubjects]);
+  }, [bundle.classes]);
 
   const handleClassSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -296,10 +249,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     const sec = clsSection.trim();
     if (!grade || !sec) return;
     const name = clsName.trim() || `${grade} - Section ${sec}`;
-    const subjects = clsSubjectsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const subjects = normalizeSubjectList([...clsSubjects, ...clsSubjectInput.split(',')]);
 
     onSaveClass({
       id: editingClassId || undefined,
@@ -309,14 +259,132 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       room: clsRoom.trim(),
       classTeacherId: clsTeacherId,
       subjects,
-      ...(editingClassId
-        ? { linkSubjectIds: clsLinkSubjectIds, syncLinkedSubjects: true }
-        : clsLinkSubjectIds.length > 0
-        ? { linkSubjectIds: clsLinkSubjectIds }
-        : {}),
       academicYear: bundle.institute.academicYear,
     });
     setShowClassForm(false);
+  };
+
+  const renderSectionSubjectsEditor = (params: {
+    sectionLabel: string;
+    subjects: string[];
+    onChangeSubjects: React.Dispatch<React.SetStateAction<string[]>>;
+    draftInput: string;
+    onChangeDraftInput: (val: string) => void;
+  }) => {
+    const { sectionLabel, subjects, onChangeSubjects, draftInput, onChangeDraftInput } = params;
+    const addFromDraft = () => {
+      const parts = draftInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parts.length === 0) return;
+      onChangeSubjects((prev) => normalizeSubjectList([...prev, ...parts]));
+      onChangeDraftInput('');
+    };
+    const existingKeys = new Set(subjects.map((s) => s.toLowerCase()));
+    const availableSuggestions = quickSubjectSuggestions.filter(
+      (s) => !existingKeys.has(s.toLowerCase())
+    );
+
+    return (
+      <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-xs font-semibold text-[#1E293B]">
+              Subjects for {sectionLabel} ({subjects.length})
+            </span>
+            <p className="text-[11px] text-[#526071]">
+              Used across Gradebook, Class Tests, Homework, and Timetable for this section only.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onChangeSubjects((prev) =>
+                normalizeSubjectList([...DEFAULT_SECTION_SUBJECTS, ...prev])
+              )
+            }
+            className="text-[11px] font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
+          >
+            Ensure Urdu &amp; English
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {subjects.length === 0 ? (
+            <span className="text-xs text-[#526071]">
+              No subjects added yet. Add subjects below or click Urdu / English.
+            </span>
+          ) : (
+            subjects.map((sub) => (
+              <span
+                key={sub}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1B4332]/25 bg-white px-2.5 py-1 text-xs font-semibold text-[#1E293B]"
+              >
+                <span>{sub}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeSubjects((prev) =>
+                      prev.filter((item) => item.toLowerCase() !== sub.toLowerCase())
+                    )
+                  }
+                  className="text-[#526071] hover:text-red-700 p-0.5 rounded"
+                  aria-label={`Remove ${sub}`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))
+          )}
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={draftInput}
+            onChange={(e) => onChangeDraftInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addFromDraft();
+              }
+            }}
+            placeholder="Add subject (e.g. Mathematics, Islamiat)..."
+            className="flex-1 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+          />
+          <button
+            type="button"
+            onClick={addFromDraft}
+            className="inline-flex items-center gap-1 rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add</span>
+          </button>
+        </div>
+
+        {availableSuggestions.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[#526071]">Quick-add subjects:</div>
+            <div className="flex flex-wrap gap-1.5">
+              {availableSuggestions.map((sug) => (
+                <button
+                  key={sug}
+                  type="button"
+                  onClick={() =>
+                    onChangeSubjects((prev) => normalizeSubjectList([...prev, sug]))
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:border-[#1B4332] hover:text-[#1B4332] px-2.5 py-1 text-xs font-medium text-[#526071] transition-colors"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{sug}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   // --- Student Handlers ---
@@ -661,7 +729,6 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           {(
             [
               { id: 'classes', label: `Classes (${bundle.classes.length})`, icon: BookOpen },
-              { id: 'subjects', label: `Subjects (${(bundle.subjects || []).length})`, icon: BookMarked },
               { id: 'students', label: `Students (${bundle.students.length})`, icon: GraduationCap },
               { id: 'teachers', label: `Teachers (${bundle.teachers.length})`, icon: Users },
               { id: 'admins', label: `Admins (${bundle.admins?.length ?? 1})`, icon: ShieldCheck },
@@ -723,7 +790,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-[#526071]">
-                  Open a Class to view and manage its Sections, Students, Subjects, and Faculty assignments.
+                  Open a Class to manage its Sections, Students, per-section Subjects, and Faculty assignments.
                 </p>
                 <button
                   type="button"
@@ -742,7 +809,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     No classes or sections added yet
                   </p>
                   <p className="text-xs text-[#526071]">
-                    Create your first class and section to enroll students, link subjects, and track attendance.
+                    Create your first class and section to enroll students, customize subjects, and track attendance.
                   </p>
                   <button
                     type="button"
@@ -760,14 +827,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     const totalStudents = bundle.students.filter((s) =>
                       secIds.has(s.classId)
                     ).length;
-                    const gradeKey = gradeLevel.trim().toLowerCase();
-                    const groupSubjects = (bundle.subjects || []).filter((sub) => {
-                      if (sub.status !== 'active') return false;
-                      return (
-                        (sub.gradeLevel || '').trim().toLowerCase() === gradeKey ||
-                        sub.classIds.some((cid) => secIds.has(cid))
-                      );
-                    });
+                    const groupSubjects = normalizeSubjectList(
+                      sections.flatMap((sec) => getEffectiveSectionSubjects(sec))
+                    );
 
                     return (
                       <div
@@ -789,7 +851,6 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               type="button"
                               onClick={() => {
                                 setSelectedClassGroup(gradeLevel);
-                                setClassViewMode('sections');
                                 setManagingSectionId(null);
                               }}
                               className="inline-flex items-center gap-1 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
@@ -852,36 +913,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   <p className="text-xs text-[#526071]">
                     {activeClassGroupObj.sections.length}{' '}
                     {activeClassGroupObj.sections.length === 1 ? 'Section' : 'Sections'} ·
-                    Manage section students, adjust subjects per section, or assign subject teachers.
+                    Manage section students or configure subjects separately in each section&apos;s Settings.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
-                    <button
-                      type="button"
-                      onClick={() => setClassViewMode('sections')}
-                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                        classViewMode === 'sections'
-                          ? 'bg-white text-[#1B4332] shadow-sm'
-                          : 'text-[#526071]'
-                      }`}
-                    >
-                      Sections ({activeClassGroupObj.sections.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setClassViewMode('subjects')}
-                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                        classViewMode === 'subjects'
-                          ? 'bg-white text-[#1B4332] shadow-sm'
-                          : 'text-[#526071]'
-                      }`}
-                    >
-                      Subjects
-                    </button>
-                  </div>
-
                   <button
                     type="button"
                     onClick={() => openCreateClass(activeClassGroupObj.gradeLevel)}
@@ -893,113 +929,95 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
               </div>
 
-              {classViewMode === 'sections' ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {activeClassGroupObj.sections.map((cls) => {
-                    const teacher = bundle.teachers.find((t) => t.id === cls.classTeacherId);
-                    const studentCount = bundle.students.filter(
-                      (s) => s.classId === cls.id
-                    ).length;
-                    const linkedSubjects = (bundle.subjects || []).filter(
-                      (sub) => sub.status === 'active' && sub.classIds.includes(cls.id)
-                    );
-                    const displaySubjects =
-                      linkedSubjects.length > 0
-                        ? linkedSubjects.map((s) => s.name)
-                        : cls.subjects;
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {activeClassGroupObj.sections.map((cls) => {
+                  const teacher = bundle.teachers.find((t) => t.id === cls.classTeacherId);
+                  const studentCount = bundle.students.filter(
+                    (s) => s.classId === cls.id
+                  ).length;
+                  const displaySubjects = getEffectiveSectionSubjects(cls);
 
-                    return (
-                      <div
-                        key={cls.id}
-                        className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col justify-between gap-4"
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="font-mono text-[11px] text-[#1B4332] font-semibold">
-                                {cls.gradeLevel} · Sec {cls.section}
-                              </span>
-                              <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-0.5">
-                                {cls.name}
-                              </h3>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditClass(cls)}
-                                className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
-                                title="Edit section"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onDeleteClass(cls.id);
-                                  setStatusNotice(`Removed section "${cls.name}".`);
-                                }}
-                                className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
-                                title="Delete section"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
+                  return (
+                    <div
+                      key={cls.id}
+                      className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="font-mono text-[11px] text-[#1B4332] font-semibold">
+                              {cls.gradeLevel} · Sec {cls.section}
+                            </span>
+                            <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-0.5">
+                              {cls.name}
+                            </h3>
                           </div>
-
-                          <div className="mt-3 space-y-1.5 text-xs text-[#526071]">
-                            <div>
-                              Room: <strong className="text-[#1E293B]">{cls.room || '—'}</strong> ·{' '}
-                              <strong className="text-[#1E293B]">{studentCount}</strong> students
-                            </div>
-                            <div>
-                              Class Teacher:{' '}
-                              <strong className="text-[#1E293B]">
-                                {teacher?.fullName || 'Not assigned'}
-                              </strong>
-                            </div>
-                            <div className="pt-1 text-[11px] leading-relaxed">
-                              Subjects:{' '}
-                              {displaySubjects.length > 0
-                                ? displaySubjects.join(', ')
-                                : 'None assigned'}
-                            </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditClass(cls)}
+                              className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                              title="Edit section"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteClass(cls.id);
+                                setStatusNotice(`Removed section "${cls.name}".`);
+                              }}
+                              className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                              title="Delete section"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setManagingSectionId(cls.id)}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-2 text-xs font-semibold text-[#FAF8F4]"
-                          >
-                            <Users className="w-3.5 h-3.5" />
-                            <span>Manage Students ({studentCount})</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openSectionSettings(cls)}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B]"
-                            title="Section Settings & Subjects"
-                          >
-                            <Settings className="w-3.5 h-3.5 text-[#1B4332]" />
-                            <span>Settings</span>
-                          </button>
+                        <div className="mt-3 space-y-1.5 text-xs text-[#526071]">
+                          <div>
+                            Room: <strong className="text-[#1E293B]">{cls.room || '—'}</strong> ·{' '}
+                            <strong className="text-[#1E293B]">{studentCount}</strong> students
+                          </div>
+                          <div>
+                            Class Teacher:{' '}
+                            <strong className="text-[#1E293B]">
+                              {teacher?.fullName || 'Not assigned'}
+                            </strong>
+                          </div>
+                          <div className="pt-1 text-[11px] leading-relaxed">
+                            Subjects ({displaySubjects.length}):{' '}
+                            <strong className="text-[#1E293B]">
+                              {displaySubjects.join(', ')}
+                            </strong>
+                          </div>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <SubjectsModule
-                  bundle={bundle}
-                  effectiveRole="admin"
-                  embedded
-                  lockedGradeLevel={activeClassGroupObj.gradeLevel}
-                  onSaveSubject={onSaveSubject}
-                  onDeleteSubject={onDeleteSubject}
-                  onOpenTestForSubject={onOpenTestForSubject}
-                />
-              )}
+
+                      <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setManagingSectionId(cls.id)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-2 text-xs font-semibold text-[#FAF8F4]"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Manage Students ({studentCount})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openSectionSettings(cls)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B]"
+                          title="Section Settings & Subjects"
+                        >
+                          <Settings className="w-3.5 h-3.5 text-[#1B4332]" />
+                          <span>Settings</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -1181,7 +1199,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         open={showClassForm}
         onClose={() => setShowClassForm(false)}
         title={editingClassId ? 'Edit Class & Section' : 'Create New Class & Section'}
-        subtitle="Subjects under the same Class can be shared across multiple Sections."
+        subtitle="Urdu and English are prefilled for each section. Add or edit subjects separately per section."
         size="lg"
       >
         <form onSubmit={handleClassSubmit} className="space-y-4">
@@ -1238,85 +1256,35 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">
-                Class Teacher
-              </label>
-              <select
-                value={clsTeacherId}
-                onChange={(e) => setClsTeacherId(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-              >
-                <option value="">Unassigned</option>
-                {bundle.teachers.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.fullName} ({t.department})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">
-                Additional Subjects (comma separated, optional)
-              </label>
-              <input
-                type="text"
-                value={clsSubjectsText}
-                onChange={(e) => setClsSubjectsText(e.target.value)}
-                placeholder="Mathematics, Physics, English"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-medium text-[#526071] mb-1">
+              Class Teacher
+            </label>
+            <select
+              value={clsTeacherId}
+              onChange={(e) => setClsTeacherId(e.target.value)}
+              className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+            >
+              <option value="">Unassigned</option>
+              {bundle.teachers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.fullName} ({t.department})
+                </option>
+              ))}
+            </select>
           </div>
 
-          {sameClassSharedSubjects.length > 0 && (
-            <div className="rounded-xl border border-[#E5DFD3] bg-white p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#1E293B]">
-                  Optional: Link Shared Subjects in {clsGradeLevel.trim()}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const allIds = sameClassSharedSubjects.map((s) => s.id);
-                    const allPicked = allIds.every((id) => clsLinkSubjectIds.includes(id));
-                    setClsLinkSubjectIds(allPicked ? [] : allIds);
-                  }}
-                  className="text-[11px] font-semibold text-[#1B4332] hover:underline"
-                >
-                  {sameClassSharedSubjects.every((s) => clsLinkSubjectIds.includes(s.id))
-                    ? 'Clear selection'
-                    : 'Select all class subjects'}
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {sameClassSharedSubjects.map((sub) => {
-                  const picked = clsLinkSubjectIds.includes(sub.id);
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() =>
-                        setClsLinkSubjectIds((prev) =>
-                          prev.includes(sub.id)
-                            ? prev.filter((id) => id !== sub.id)
-                            : [...prev, sub.id]
-                        )
-                      }
-                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                        picked
-                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                          : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:text-[#1E293B]'
-                      }`}
-                    >
-                      {sub.name} ({sub.code})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          {renderSectionSubjectsEditor({
+            sectionLabel:
+              clsName.trim() ||
+              (clsGradeLevel && clsSection
+                ? `${clsGradeLevel} - Section ${clsSection}`
+                : 'this section'),
+            subjects: clsSubjects,
+            onChangeSubjects: setClsSubjects,
+            draftInput: clsSubjectInput,
+            onChangeDraftInput: setClsSubjectInput,
+          })}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
             <button
@@ -1341,7 +1309,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         open={Boolean(settingsSection)}
         onClose={() => setSettingsSection(null)}
         title={`Section Settings · ${settingsSection?.name || ''}`}
-        subtitle="Adjust active subjects, room assignment, and class teacher for this section."
+        subtitle="Edit subjects separately for this section, along with room and class teacher."
         size="lg"
       >
         <form onSubmit={handleSectionSettingsSubmit} className="space-y-4">
@@ -1383,87 +1351,13 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#E5DFD3] bg-white p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#1E293B]">
-                Active Subjects for {settingsSection?.name} ({secSetSubjectIds.length} selected)
-              </span>
-              {settingsCandidateSubjects.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const allIds = settingsCandidateSubjects.map((s) => s.id);
-                    const allPicked = allIds.every((id) => secSetSubjectIds.includes(id));
-                    setSecSetSubjectIds(allPicked ? [] : allIds);
-                  }}
-                  className="text-[11px] font-semibold text-[#1B4332] hover:underline"
-                >
-                  {settingsCandidateSubjects.every((s) => secSetSubjectIds.includes(s.id))
-                    ? 'Clear all'
-                    : 'Select all class subjects'}
-                </button>
-              )}
-            </div>
-
-            {settingsCandidateSubjects.length === 0 ? (
-              <p className="text-xs text-[#526071]">
-                No subjects created yet for {settingsSection?.gradeLevel}. Open the Subjects tab under{' '}
-                {settingsSection?.gradeLevel} to add subjects first.
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-                {settingsCandidateSubjects.map((sub) => {
-                  const picked = secSetSubjectIds.includes(sub.id);
-                  const teacherNames = bundle.teachers
-                    .filter((t) => sub.teacherIds.includes(t.id))
-                    .map((t) => t.fullName)
-                    .join(', ');
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() =>
-                        setSecSetSubjectIds((prev) =>
-                          prev.includes(sub.id)
-                            ? prev.filter((id) => id !== sub.id)
-                            : [...prev, sub.id]
-                        )
-                      }
-                      className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-                        picked
-                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                          : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:bg-[#F3EFE6]'
-                      }`}
-                    >
-                      <div className="text-xs font-semibold truncate">
-                        {sub.name} ({sub.code})
-                      </div>
-                      <div
-                        className={`text-[11px] truncate ${
-                          picked ? 'text-[#D4A373]' : 'text-[#526071]'
-                        }`}
-                      >
-                        {teacherNames || 'No teacher assigned'}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-[#526071] mb-1">
-              Additional Subject Tags (comma separated, optional)
-            </label>
-            <input
-              type="text"
-              value={secSetCustomSubjects}
-              onChange={(e) => setSecSetCustomSubjects(e.target.value)}
-              placeholder="Optional extra subject names"
-              className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-            />
-          </div>
+          {renderSectionSubjectsEditor({
+            sectionLabel: settingsSection?.name || 'this section',
+            subjects: secSetSubjects,
+            onChangeSubjects: setSecSetSubjects,
+            draftInput: secSetSubjectInput,
+            onChangeDraftInput: setSecSetSubjectInput,
+          })}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
             <button
@@ -1482,18 +1376,6 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           </div>
         </form>
       </FormModal>
-
-      {/* TAB 1B: SUBJECTS */}
-      {tab === 'subjects' && (
-        <SubjectsModule
-          bundle={bundle}
-          effectiveRole="admin"
-          embedded
-          onSaveSubject={onSaveSubject}
-          onDeleteSubject={onDeleteSubject}
-          onOpenTestForSubject={onOpenTestForSubject}
-        />
-      )}
 
       {/* TAB 2: STUDENTS & PARENTS */}
       {tab === 'students' && (
