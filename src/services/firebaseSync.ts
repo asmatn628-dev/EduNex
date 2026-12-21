@@ -38,6 +38,7 @@ import type {
   UserRole,
 } from '../types/school';
 import { compactRecord } from '../utils/compact';
+import { computeRollNoShifts, getNextSectionRollNo } from '../utils/rollNo';
 import { computeLetterAndGpa } from '../utils/grading';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -749,6 +750,76 @@ export async function syncMutationToFirestore(
       case 'UPSERT_STUDENT': {
         const rec = p as unknown as Partial<StudentRecord>;
         const id = rec.id || `stu-${Date.now()}`;
+        const targetClassId = String(rec.classId || '');
+        if (targetClassId) {
+          const sectionSnap = await getDocs(
+            query(
+              collection(db, `${base}/students`),
+              where('classId', '==', targetClassId),
+              limit(500)
+            )
+          );
+          const sectionStudents = sectionSnap.docs.map((d) => {
+            const data = d.data() as Partial<StudentRecord>;
+            return {
+              id: d.id,
+              classId: String(data.classId || targetClassId),
+              rollNo: String(data.rollNo || ''),
+            };
+          });
+          const existingDoc = sectionStudents.find((s) => s.id === id);
+          const requestedRoll = String(rec.rollNo ?? '').trim();
+          const resolvedRollNo =
+            requestedRoll ||
+            (existingDoc?.rollNo
+              ? existingDoc.rollNo
+              : getNextSectionRollNo({
+                  students: sectionStudents,
+                  classId: targetClassId,
+                  excludeStudentId: existingDoc ? id : undefined,
+                }));
+          const rollShifts = computeRollNoShifts({
+            students: sectionStudents,
+            classId: targetClassId,
+            targetRollNo: resolvedRollNo,
+            excludeStudentId: existingDoc ? id : undefined,
+          });
+          if (rollShifts.length > 0) {
+            const batch = writeBatch(db);
+            for (const shift of rollShifts) {
+              batch.set(
+                doc(db, `${base}/students`, shift.studentId),
+                { rollNo: shift.nextRollNo },
+                { merge: true }
+              );
+            }
+            batch.set(
+              doc(db, `${base}/students`, id),
+              compactRecord({
+                ...rec,
+                rollNo: resolvedRollNo,
+                bloodGroup: rec.bloodGroup || 'Not Set',
+                id,
+                instituteId,
+              }),
+              { merge: true }
+            );
+            await batch.commit();
+            break;
+          }
+          await setDoc(
+            doc(db, `${base}/students`, id),
+            compactRecord({
+              ...rec,
+              rollNo: resolvedRollNo,
+              bloodGroup: rec.bloodGroup || 'Not Set',
+              id,
+              instituteId,
+            }),
+            { merge: true }
+          );
+          break;
+        }
         await setDoc(
           doc(db, `${base}/students`, id),
           compactRecord({

@@ -22,6 +22,7 @@ import type {
 } from '../src/types/school.ts';
 import { compactRecord } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
+import { computeRollNoShifts, getNextSectionRollNo } from '../src/utils/rollNo.ts';
 import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
@@ -925,6 +926,30 @@ export function applyInstituteMutation(
         const id = rec.id || `stu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
         const existing = bucket.students.find((s) => s.id === id);
         const cls = bucket.classes.find((c) => c.id === rec.classId);
+        const targetClassId = String(rec.classId);
+        const requestedRoll = String(rec.rollNo ?? '').trim();
+        const resolvedRollNo =
+          requestedRoll ||
+          (existing && existing.classId === targetClassId && existing.rollNo
+            ? existing.rollNo
+            : getNextSectionRollNo({
+                students: bucket.students,
+                classId: targetClassId,
+                excludeStudentId: existing ? id : undefined,
+              }));
+        const rollShifts = computeRollNoShifts({
+          students: bucket.students,
+          classId: targetClassId,
+          targetRollNo: resolvedRollNo,
+          excludeStudentId: existing ? id : undefined,
+        });
+        if (rollShifts.length > 0) {
+          const shiftMap = new Map(rollShifts.map((item) => [item.studentId, item.nextRollNo]));
+          bucket.students = bucket.students.map((s) => {
+            const shifted = shiftMap.get(s.id);
+            return shifted ? { ...s, rollNo: shifted } : s;
+          });
+        }
         const next = compactRecord(
           {
             id,
@@ -933,9 +958,9 @@ export function applyInstituteMutation(
               rec.admissionNo || existing?.admissionNo || `ADM-${Date.now().toString().slice(-4)}`
             ),
             fullName: String(rec.fullName).trim().slice(0, 100),
-            classId: String(rec.classId),
+            classId: targetClassId,
             section: String(rec.section || cls?.section || existing?.section || 'A'),
-            rollNo: String(rec.rollNo || existing?.rollNo || '01').trim(),
+            rollNo: resolvedRollNo,
             phone: String(rec.phone ?? existing?.phone ?? '').trim(),
             guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
             guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),

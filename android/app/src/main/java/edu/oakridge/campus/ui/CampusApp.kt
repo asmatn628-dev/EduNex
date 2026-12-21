@@ -58,6 +58,10 @@ import androidx.compose.ui.window.DialogProperties
 import edu.oakridge.campus.BuildConfig
 import edu.oakridge.campus.data.CampusRepository
 import edu.oakridge.campus.data.UnauthorizedException
+import edu.oakridge.campus.data.computeRollNoShifts
+import edu.oakridge.campus.data.getNextSectionRollNo
+import edu.oakridge.campus.data.sortStudentsByClassAndRoll
+import edu.oakridge.campus.data.sortStudentsByRollNo
 import edu.oakridge.campus.model.*
 import edu.oakridge.campus.ui.theme.*
 import edu.oakridge.campus.util.PdfAndWhatsAppUtils
@@ -326,6 +330,20 @@ fun CampusApp() {
     var auth by remember { mutableStateOf(initialAuth) }
     var bundle by remember { mutableStateOf(initialBundle) }
     var activeTab by remember { mutableIntStateOf(repo.loadSavedTab()) }
+    var tabHistory by remember { mutableStateOf<List<Int>>(emptyList()) }
+    fun navigateToTab(nextTab: Int, resetHistory: Boolean = false) {
+        if (resetHistory) {
+            tabHistory = emptyList()
+            activeTab = nextTab
+            repo.saveTab(nextTab)
+            return
+        }
+        if (nextTab == activeTab) return
+        val updated = if (tabHistory.lastOrNull() == activeTab) tabHistory else tabHistory + activeTab
+        tabHistory = updated.takeLast(20)
+        activeTab = nextTab
+        repo.saveTab(nextTab)
+    }
     var pendingCount by remember {
         mutableIntStateOf(
             initialAuth?.let { repo.getPendingCount(it.user.instituteId, it.user.id) } ?: 0
@@ -1139,6 +1157,7 @@ fun CampusApp() {
     var stuGradeDraft by remember { mutableStateOf("") }
     var stuClassIdDraft by remember { mutableStateOf("") }
     var stuRollDraft by remember { mutableStateOf("01") }
+    var stuRollAutoFilled by remember { mutableStateOf(false) }
     var stuBloodGroupDraft by remember { mutableStateOf("Not Set") }
     var stuPhoneDraft by remember { mutableStateOf("") }
     var stuGuardianNameDraft by remember { mutableStateOf("") }
@@ -1266,6 +1285,7 @@ fun CampusApp() {
             stuGradeDraft = cls?.gradeLevel.orEmpty()
             stuClassIdDraft = stu.classId
             stuRollDraft = stu.rollNo
+            stuRollAutoFilled = false
             stuBloodGroupDraft = stu.bloodGroup.ifBlank { "Not Set" }
             stuPhoneDraft = stu.phone
             stuGuardianNameDraft = stu.guardianName
@@ -1287,12 +1307,8 @@ fun CampusApp() {
             stuNameDraft = ""
             stuGradeDraft = targetCls?.gradeLevel.orEmpty()
             stuClassIdDraft = targetCls?.id.orEmpty()
-            val rollCount = if (targetCls != null) {
-                currentBundle.students.count { it.classId == targetCls.id }
-            } else {
-                currentBundle.students.size
-            }
-            stuRollDraft = (rollCount + 1).toString().padStart(2, '0')
+            stuRollDraft = targetCls?.let { getNextSectionRollNo(currentBundle.students, it.id) } ?: "01"
+            stuRollAutoFilled = targetCls != null
             stuBloodGroupDraft = "Not Set"
             stuPhoneDraft = ""
             stuGuardianNameDraft = ""
@@ -2416,6 +2432,12 @@ fun CampusApp() {
                                         }
                                         val nextSecId = if (matching.size == 1) matching.first().id else ""
                                         stuClassIdDraft = nextSecId
+                                        if (editingStudentId == null && (stuRollAutoFilled || stuRollDraft.isBlank())) {
+                                            stuRollDraft = if (nextSecId.isNotBlank()) {
+                                                getNextSectionRollNo(currentBundle.students, nextSecId)
+                                            } else "01"
+                                            stuRollAutoFilled = nextSecId.isNotBlank()
+                                        }
                                         if (editingStudentId == null || stuFeeAutoFilled || stuMonthlyFeeDraft.isBlank()) {
                                             val prefilled = getPreviousStudentFee(nextSecId, editingStudentId)
                                             stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
@@ -2486,6 +2508,10 @@ fun CampusApp() {
                                         sectionDropdownExpanded = false
                                         stuClassIdDraft = sec.id
                                         stuPresetSectionId = null
+                                        if (editingStudentId == null && (stuRollAutoFilled || stuRollDraft.isBlank())) {
+                                            stuRollDraft = getNextSectionRollNo(currentBundle.students, sec.id)
+                                            stuRollAutoFilled = true
+                                        }
                                         if (editingStudentId == null || stuFeeAutoFilled || stuMonthlyFeeDraft.isBlank()) {
                                             val prefilled = getPreviousStudentFee(sec.id, editingStudentId)
                                             stuMonthlyFeeDraft = prefilled?.toInt()?.toString().orEmpty()
@@ -2510,10 +2536,30 @@ fun CampusApp() {
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val stuRollShifts = if (stuClassIdDraft.isNotBlank() && stuRollDraft.isNotBlank()) {
+                            computeRollNoShifts(currentBundle.students, stuClassIdDraft, stuRollDraft, editingStudentId)
+                        } else emptyList()
                         OutlinedTextField(
                             value = stuRollDraft,
-                            onValueChange = { stuRollDraft = it },
+                            onValueChange = {
+                                stuRollDraft = it
+                                stuRollAutoFilled = false
+                            },
                             label = { Text("Roll No") },
+                            supportingText = when {
+                                stuRollShifts.isNotEmpty() -> {
+                                    {
+                                        Text(
+                                            "Roll ${stuRollDraft.trim()} exists — shifts ${stuRollShifts.size} student(s) by +1",
+                                            color = Color(0xFFB45309)
+                                        )
+                                    }
+                                }
+                                stuRollAutoFilled && stuClassIdDraft.isNotBlank() -> {
+                                    { Text("Auto-prefilled: last roll + 1", color = ForestGreen) }
+                                }
+                                else -> null
+                            },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -2552,7 +2598,7 @@ fun CampusApp() {
                     OutlinedTextField(
                         value = stuPhoneDraft,
                         onValueChange = { stuPhoneDraft = it },
-                        label = { Text("Student Phone Number (Optional)") },
+                        label = { Text("Student Phone Number (Optional for login)") },
                         placeholder = { Text("03001234567") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -2598,7 +2644,9 @@ fun CampusApp() {
                             "fullName" to stuNameDraft.trim(),
                             "classId" to stuClassIdDraft,
                             "section" to (pickedCls?.section ?: "A"),
-                            "rollNo" to stuRollDraft.trim().ifBlank { "01" },
+                            "rollNo" to stuRollDraft.trim().ifBlank {
+                                getNextSectionRollNo(currentBundle.students, stuClassIdDraft, editingStudentId)
+                            },
                             "bloodGroup" to stuBloodGroupDraft.ifBlank { "Not Set" },
                             "phone" to stuPhoneDraft.trim(),
                             "guardianName" to stuGuardianNameDraft.trim().ifBlank { "Parent" },
@@ -3251,17 +3299,27 @@ fun CampusApp() {
         overviewTeacherId == null &&
         !showPendingSyncDialog
 
-    BackHandler(enabled = noMainOverlayOpen && activeTab != 0) {
+    fun goBackFromMain() {
         when {
             activeTab == 4 && managingSectionId != null -> managingSectionId = null
             activeTab == 4 && openedClassGrade != null -> openedClassGrade = null
             activeTab == 4 && isAdmin && campusSubTab != 0 -> campusSubTab = 0
             activeTab == 3 && moreSubTab != 0 -> moreSubTab = 0
-            else -> {
+            tabHistory.isNotEmpty() -> {
+                val prev = tabHistory.last()
+                tabHistory = tabHistory.dropLast(1)
+                activeTab = prev
+                repo.saveTab(prev)
+            }
+            activeTab != 0 -> {
                 activeTab = 0
                 repo.saveTab(0)
             }
         }
+    }
+
+    BackHandler(enabled = noMainOverlayOpen && (tabHistory.isNotEmpty() || activeTab != 0)) {
+        goBackFromMain()
     }
 
     if (showPendingSyncDialog) {
@@ -3500,6 +3558,16 @@ fun CampusApp() {
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    val canGoBack = tabHistory.isNotEmpty() || activeTab != 0 ||
+                        (activeTab == 4 && (managingSectionId != null || openedClassGrade != null || (isAdmin && campusSubTab != 0))) ||
+                        (activeTab == 3 && moreSubTab != 0)
+                    if (canGoBack) {
+                        IconButton(onClick = { goBackFromMain() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to previous", tint = SlateInk)
+                        }
+                    }
+                },
                 title = {
                     Column {
                         val isAdminRole = role.equals("admin", ignoreCase = true)
@@ -3566,10 +3634,7 @@ fun CampusApp() {
                 ).forEach { (idx, label, icon) ->
                     NavigationBarItem(
                         selected = activeTab == idx,
-                        onClick = {
-                            activeTab = idx
-                            repo.saveTab(idx)
-                        },
+                        onClick = { navigateToTab(idx) },
                         icon = { Icon(icon, contentDescription = label) },
                         label = { Text(label) }
                     )
@@ -3619,54 +3684,43 @@ fun CampusApp() {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
-                                        onClick = {
-                                            activeTab = 1
-                                            repo.saveTab(1)
-                                        },
+                                        onClick = { navigateToTab(1) },
                                         colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
                                     ) {
                                         Text(if (canTeachOrAdmin) "Daily Roll Call" else "Attendance", color = WarmCream)
                                     }
-                                    OutlinedButton(onClick = {
-                                        activeTab = 2
-                                        repo.saveTab(2)
-                                    }) {
+                                    OutlinedButton(onClick = { navigateToTab(2) }) {
                                         Text("Students")
                                     }
                                     OutlinedButton(onClick = {
-                                        activeTab = 4
                                         campusSubTab = 0
-                                        repo.saveTab(4)
+                                        navigateToTab(4)
                                     }) {
                                         Text("Classes")
                                     }
                                     if (isAdmin) {
                                         OutlinedButton(onClick = {
-                                            activeTab = 4
                                             campusSubTab = 2
-                                            repo.saveTab(4)
+                                            navigateToTab(4)
                                         }) {
                                             Text("Teachers")
                                         }
                                     }
                                     OutlinedButton(onClick = {
-                                        activeTab = 3
                                         moreSubTab = 3
-                                        repo.saveTab(3)
+                                        navigateToTab(3)
                                     }) {
                                         Text("Grades & HW")
                                     }
                                     OutlinedButton(onClick = {
-                                        activeTab = 3
                                         moreSubTab = 0
-                                        repo.saveTab(3)
+                                        navigateToTab(3)
                                     }) {
                                         Text("Timetable")
                                     }
                                     OutlinedButton(onClick = {
-                                        activeTab = 3
                                         moreSubTab = 2
-                                        repo.saveTab(3)
+                                        navigateToTab(3)
                                     }) {
                                         Text("Fees")
                                     }
@@ -3816,7 +3870,7 @@ fun CampusApp() {
                             Text("Export Attendance PDF ($today)")
                         }
                     }
-                    items(currentBundle.students) { student ->
+                    items(sortStudentsByClassAndRoll(currentBundle.students, currentBundle.classes)) { student ->
                         val att = currentBundle.attendance.find { it.studentId == student.id && it.date == today }
                         val prevAtt = currentBundle.attendance
                             .filter { it.studentId == student.id && it.date < today }
@@ -3955,7 +4009,7 @@ fun CampusApp() {
                             Text("No students enrolled yet.", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
                         }
                     } else {
-                        items(currentBundle.students) { stu ->
+                        items(sortStudentsByClassAndRoll(currentBundle.students, currentBundle.classes)) { stu ->
                             val cls = currentBundle.classes.find { it.id == stu.classId }
                             val stuPwSet = isPasswordAlreadySet(currentBundle, "student:${stu.id}")
                             val parPwSet = isPasswordAlreadySet(currentBundle, "parent:${stu.id}")
@@ -4537,7 +4591,7 @@ fun CampusApp() {
                                     // LEVEL 3: MANAGE STUDENTS INSIDE SECTION
                                     val targetSec = currentBundle.classes.find { it.id == secId }
                                     if (targetSec != null) {
-                                        val sectionStudents = currentBundle.students.filter { it.classId == targetSec.id }
+                                        val sectionStudents = sortStudentsByRollNo(currentBundle.students.filter { it.classId == targetSec.id })
                                         item {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 IconButton(onClick = { managingSectionId = null }) {
@@ -4776,7 +4830,7 @@ fun CampusApp() {
                                             Text("+ Add Student", color = WarmCream)
                                         }
                                     }
-                                    items(currentBundle.students) { stu ->
+                                    items(sortStudentsByClassAndRoll(currentBundle.students, currentBundle.classes)) { stu ->
                                         val cls = currentBundle.classes.find { it.id == stu.classId }
                                         val stuPwSet = isPasswordAlreadySet(currentBundle, "student:${stu.id}")
                                         val parPwSet = isPasswordAlreadySet(currentBundle, "parent:${stu.id}")

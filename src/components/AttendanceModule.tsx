@@ -31,6 +31,7 @@ import {
 import { downloadCsv } from '../utils/csv';
 import { exportAttendanceReportPdf } from '../services/pdfGenerator';
 import { getHolidayForDate } from '../utils/holidays';
+import { sortStudentsByRollNo } from '../utils/rollNo';
 import type { PdfDesignSettings } from '../types/pdfTheme';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
@@ -135,27 +136,29 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   }, [canEdit, bundle.students, user?.studentId, user?.linkedStudentIds]);
 
   const filteredStudents = useMemo(() => {
-    return scopedBaseStudents.filter((s) => {
-      if (canEdit && selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
-      if (
-        search.trim() &&
-        !s.fullName.toLowerCase().includes(search.toLowerCase()) &&
-        !s.admissionNo.toLowerCase().includes(search.toLowerCase())
-      ) {
-        return false;
-      }
-      if (statusFilter !== 'all') {
-        const rec = bundle.attendance.find(
-          (a) => a.studentId === s.id && a.date === selectedDate
-        );
-        if (statusFilter === 'unmarked') {
-          if (rec) return false;
-        } else if (rec?.status !== statusFilter) {
+    return scopedBaseStudents
+      .filter((s) => {
+        if (canEdit && selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
+        if (
+          search.trim() &&
+          !s.fullName.toLowerCase().includes(search.toLowerCase()) &&
+          !s.admissionNo.toLowerCase().includes(search.toLowerCase())
+        ) {
           return false;
         }
-      }
-      return true;
-    });
+        if (statusFilter !== 'all') {
+          const rec = bundle.attendance.find(
+            (a) => a.studentId === s.id && a.date === selectedDate
+          );
+          if (statusFilter === 'unmarked') {
+            if (rec) return false;
+          } else if (rec?.status !== statusFilter) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort(sortStudentsByRollNo);
   }, [scopedBaseStudents, canEdit, selectedClassId, search, statusFilter, bundle.attendance, selectedDate]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));

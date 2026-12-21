@@ -19,6 +19,7 @@ import type {
 } from '../types/school';
 import { coalesceMutationQueue, compactRecord } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
+import { computeRollNoShifts, getNextSectionRollNo } from '../utils/rollNo';
 import { normalizeSubjectList } from '../utils/sectionSubjects';
 
 const SESSION_KEY = 'edunex_session_v1';
@@ -708,6 +709,31 @@ export function applyOptimisticMutation(
       const rec = p as unknown as StudentRecord;
       const id = rec.id || `stu-${Date.now()}`;
       const idx = next.students.findIndex((s) => s.id === id);
+      const prev = idx >= 0 ? next.students[idx] : undefined;
+      const targetClassId = String(rec.classId || prev?.classId || '');
+      const requestedRoll = String(rec.rollNo ?? '').trim();
+      const resolvedRollNo =
+        requestedRoll ||
+        (prev && prev.classId === targetClassId && prev.rollNo
+          ? prev.rollNo
+          : getNextSectionRollNo({
+              students: next.students,
+              classId: targetClassId,
+              excludeStudentId: prev ? id : undefined,
+            }));
+      const rollShifts = computeRollNoShifts({
+        students: next.students,
+        classId: targetClassId,
+        targetRollNo: resolvedRollNo,
+        excludeStudentId: prev ? id : undefined,
+      });
+      if (rollShifts.length > 0) {
+        const shiftMap = new Map(rollShifts.map((item) => [item.studentId, item.nextRollNo]));
+        next.students = next.students.map((s) => {
+          const shifted = shiftMap.get(s.id);
+          return shifted ? { ...s, rollNo: shifted } : s;
+        });
+      }
       const nextPhotoUrl =
         rec.photoUrl !== undefined ? String(rec.photoUrl).trim() || undefined : undefined;
       const nextPhotoKey =
@@ -718,11 +744,12 @@ export function applyOptimisticMutation(
             ? Math.round(Number(rec.monthlyFee))
             : undefined
           : undefined;
-      if (idx >= 0) {
-        const prev = next.students[idx];
+      if (prev) {
         next.students[idx] = {
           ...prev,
           ...rec,
+          classId: targetClassId,
+          rollNo: resolvedRollNo,
           photoUrl: rec.photoUrl !== undefined ? nextPhotoUrl : prev.photoUrl,
           photoKey: rec.photoKey !== undefined ? nextPhotoKey : prev.photoKey,
           monthlyFee: rec.monthlyFee !== undefined ? nextMonthlyFee : prev.monthlyFee,
@@ -732,6 +759,8 @@ export function applyOptimisticMutation(
       } else {
         next.students.push({
           ...rec,
+          classId: targetClassId,
+          rollNo: resolvedRollNo,
           photoUrl: nextPhotoUrl,
           photoKey: nextPhotoKey,
           monthlyFee: nextMonthlyFee,

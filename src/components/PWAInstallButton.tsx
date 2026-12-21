@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, MonitorSmartphone, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -11,15 +11,6 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(showInstallGuide);
   useBodyScrollLock(mounted);
   useSystemBack(showInstallGuide, () => setShowInstallGuide(false), 65);
-
-  useEffect(() => {
-    if (!showInstallGuide) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowInstallGuide(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showInstallGuide]);
 
   if (isInstalled) {
     return null;

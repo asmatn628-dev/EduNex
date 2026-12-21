@@ -42,6 +42,12 @@ import {
   normalizeBloodGroup,
   DEFAULT_BLOOD_GROUP,
 } from '../utils/bloodGroups';
+import {
+  computeRollNoShifts,
+  getNextSectionRollNo,
+  sortStudentsByClassAndRoll,
+  sortStudentsByRollNo,
+} from '../utils/rollNo';
 import { getPreviousStudentFee } from '../utils/studentFee';
 import {
   EARLY_YEARS_CLASS_OPTIONS,
@@ -168,6 +174,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuGradeLevel, setStuGradeLevel] = useState('');
   const [stuClassId, setStuClassId] = useState('');
   const [stuRollNo, setStuRollNo] = useState('01');
+  const [stuRollAutoFilled, setStuRollAutoFilled] = useState(false);
   const [stuPhone, setStuPhone] = useState('');
   const [stuGuardianName, setStuGuardianName] = useState('');
   const [stuGuardianPhone, setStuGuardianPhone] = useState('');
@@ -552,10 +559,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuAdmissionNo('');
     setStuGradeLevel(targetCls?.gradeLevel || '');
     setStuClassId(targetCls?.id || '');
-    const countInTarget = targetCls
-      ? bundle.students.filter((s) => s.classId === targetCls.id).length
-      : bundle.students.length;
-    setStuRollNo(String(countInTarget + 1).padStart(2, '0'));
+    const nextRoll = targetCls
+      ? getNextSectionRollNo({ students: bundle.students, classId: targetCls.id })
+      : '01';
+    setStuRollNo(nextRoll);
+    setStuRollAutoFilled(Boolean(targetCls));
     setStuPhone('');
     setStuGuardianName('');
     setStuGuardianPhone('');
@@ -586,6 +594,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuGradeLevel(stuCls?.gradeLevel || '');
     setStuClassId(stu.classId);
     setStuRollNo(stu.rollNo);
+    setStuRollAutoFilled(false);
     setStuPhone(stu.phone || '');
     setStuGuardianName(stu.guardianName);
     setStuGuardianPhone(stu.guardianPhone);
@@ -632,6 +641,25 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       )
     : '';
 
+  const stuRollShifts = useMemo(() => {
+    if (!stuClassId || !stuRollNo.trim()) return [];
+    return computeRollNoShifts({
+      students: bundle.students,
+      classId: stuClassId,
+      targetRollNo: stuRollNo,
+      excludeStudentId: editingStudentId,
+    });
+  }, [bundle.students, stuClassId, stuRollNo, editingStudentId]);
+
+  const stuNextRollHint = useMemo(() => {
+    if (!stuClassId) return '01';
+    return getNextSectionRollNo({
+      students: bundle.students,
+      classId: stuClassId,
+      excludeStudentId: editingStudentId,
+    });
+  }, [bundle.students, stuClassId, editingStudentId]);
+
   const handleStudentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stuFullName.trim() || !stuClassId) return;
@@ -642,7 +670,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       admissionNo: stuAdmissionNo.trim() || undefined,
       classId: stuClassId,
       section: cls?.section || 'A',
-      rollNo: stuRollNo.trim() || '01',
+      rollNo: stuRollNo.trim() || stuNextRollHint,
       phone: stuPhone.trim(),
       guardianName: stuGuardianName.trim() || 'Parent',
       guardianPhone: stuGuardianPhone.trim(),
@@ -877,20 +905,23 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   };
 
   const filteredStudents = useMemo(() => {
-    return bundle.students.filter((s) => {
-      if (stuFilterClassId !== 'all' && s.classId !== stuFilterClassId) return false;
-      if (
-        stuSearch.trim() &&
-        !s.fullName.toLowerCase().includes(stuSearch.toLowerCase()) &&
-        !s.admissionNo.toLowerCase().includes(stuSearch.toLowerCase()) &&
-        !(s.phone || '').includes(stuSearch) &&
-        !(s.guardianPhone || '').includes(stuSearch)
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [bundle.students, stuFilterClassId, stuSearch]);
+    const classNameMap = new Map(bundle.classes.map((c) => [c.id, c.name || c.gradeLevel]));
+    return bundle.students
+      .filter((s) => {
+        if (stuFilterClassId !== 'all' && s.classId !== stuFilterClassId) return false;
+        if (
+          stuSearch.trim() &&
+          !s.fullName.toLowerCase().includes(stuSearch.toLowerCase()) &&
+          !s.admissionNo.toLowerCase().includes(stuSearch.toLowerCase()) &&
+          !(s.phone || '').includes(stuSearch) &&
+          !(s.guardianPhone || '').includes(stuSearch)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => sortStudentsByClassAndRoll(a, b, classNameMap));
+  }, [bundle.classes, bundle.students, stuFilterClassId, stuSearch]);
 
   const filteredTeachers = useMemo(() => {
     const q = tchSearch.trim().toLowerCase();
@@ -1355,6 +1386,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                       ) : (
                         bundle.students
                           .filter((s) => s.classId === managingSection.id)
+                          .sort(sortStudentsByRollNo)
                           .map((stu) => {
                             const stuStatus = bundle.credentialStatuses?.[`student:${stu.id}`];
                             const stuTemp = buildStudentTempPassword(
@@ -2886,6 +2918,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     : [];
                   const nextClassId = matchingSecs.length === 1 ? matchingSecs[0].id : '';
                   setStuClassId(nextClassId);
+                  if (!editingStudentId && (stuRollAutoFilled || !stuRollNo.trim())) {
+                    setStuRollNo(
+                      nextClassId
+                        ? getNextSectionRollNo({
+                            students: bundle.students,
+                            classId: nextClassId,
+                          })
+                        : '01'
+                    );
+                    setStuRollAutoFilled(Boolean(nextClassId));
+                  }
                   if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
                     const prefilled = nextClassId
                       ? getPreviousStudentFee({
@@ -2931,6 +2974,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   }
                   setStuClassId(val);
                   setStuPresetSectionId(null);
+                  if (!editingStudentId && (stuRollAutoFilled || !stuRollNo.trim())) {
+                    setStuRollNo(
+                      val
+                        ? getNextSectionRollNo({
+                            students: bundle.students,
+                            classId: val,
+                          })
+                        : '01'
+                    );
+                    setStuRollAutoFilled(Boolean(val));
+                  }
                   if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
                     const prefilled = val
                       ? getPreviousStudentFee({
@@ -2984,17 +3038,35 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 type="text"
                 required
                 value={stuRollNo}
-                onChange={(e) => setStuRollNo(e.target.value)}
-                placeholder="01"
+                onChange={(e) => {
+                  setStuRollNo(e.target.value);
+                  setStuRollAutoFilled(false);
+                }}
+                placeholder={stuNextRollHint}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
+              {stuRollShifts.length > 0 ? (
+                <p className="mt-1 text-[11px] font-medium text-amber-700 leading-snug">
+                  Roll {stuRollNo.trim()} is used — saving shifts {stuRollShifts.length}{' '}
+                  {stuRollShifts.length === 1 ? 'student' : 'students'} by +1 (
+                  {stuRollShifts[0].previousRollNo}→{stuRollShifts[0].nextRollNo}
+                  {stuRollShifts.length > 1
+                    ? ` … ${stuRollShifts[stuRollShifts.length - 1].previousRollNo}→${stuRollShifts[stuRollShifts.length - 1].nextRollNo}`
+                    : ''}
+                  ).
+                </p>
+              ) : stuRollAutoFilled && stuClassId ? (
+                <p className="mt-1 text-[11px] text-[#1B4332]">
+                  Auto-prefilled: last roll + 1
+                </p>
+              ) : null}
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Student Phone Number (Optional)
+                Student Phone Number (Optional for login)
               </label>
               <input
                 type="text"

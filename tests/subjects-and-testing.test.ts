@@ -1885,3 +1885,160 @@ describe('Sunday default holidays, calendar holidays, and timetable period helpe
   });
 });
 
+describe('Section Roll No prefill, +1 shifting & sorting', () => {
+  it('prefills last roll + 1 per section and shifts existing students +1 on collision', async () => {
+    const {
+      computeRollNoShifts,
+      getNextSectionRollNo,
+      sortStudentsByRollNo,
+    } = await import('../src/utils/rollNo.ts');
+
+    const { bucket, admin, store } = createFixtures();
+    // Replace students with 30 students in cls-10a (01..30) and 2 students in cls-10b (01, 09)
+    bucket.students = Array.from({ length: 30 }, (_, i) => ({
+      id: `s-${i + 1}`,
+      instituteId: bucket.institute.id,
+      admissionNo: `ADM-${String(i + 1).padStart(3, '0')}`,
+      fullName: `Student ${i + 1}`,
+      classId: 'cls-10a',
+      section: 'A',
+      rollNo: String(i + 1).padStart(2, '0'),
+      guardianName: 'Parent',
+      guardianEmail: '',
+      guardianPhone: '',
+      bloodGroup: 'Not Set',
+      dob: '2010-01-01',
+      address: '',
+      status: 'active' as const,
+    }));
+    bucket.students.push(
+      {
+        id: 'sb-1',
+        instituteId: bucket.institute.id,
+        admissionNo: 'ADM-B01',
+        fullName: 'Beta One',
+        classId: 'cls-10b',
+        section: 'B',
+        rollNo: '01',
+        guardianName: 'Parent',
+        guardianEmail: '',
+        guardianPhone: '',
+        bloodGroup: 'Not Set',
+        dob: '2010-01-01',
+        address: '',
+        status: 'active',
+      },
+      {
+        id: 'sb-9',
+        instituteId: bucket.institute.id,
+        admissionNo: 'ADM-B09',
+        fullName: 'Beta Nine',
+        classId: 'cls-10b',
+        section: 'B',
+        rollNo: '09',
+        guardianName: 'Parent',
+        guardianEmail: '',
+        guardianPhone: '',
+        bloodGroup: 'Not Set',
+        dob: '2010-01-01',
+        address: '',
+        status: 'active',
+      }
+    );
+
+    // Prefill uses last roll + 1 per section (NOT count + 1)
+    assert.equal(getNextSectionRollNo({ students: bucket.students, classId: 'cls-10a' }), '31');
+    assert.equal(getNextSectionRollNo({ students: bucket.students, classId: 'cls-10b' }), '10');
+    assert.equal(getNextSectionRollNo({ students: bucket.students, classId: 'cls-empty' }), '01');
+
+    // Preview inserting a new student at roll 20 into 01..30 -> shifts 20..30 (11 students)
+    const preview = computeRollNoShifts({
+      students: bucket.students,
+      classId: 'cls-10a',
+      targetRollNo: '20',
+    });
+    assert.equal(preview.length, 11);
+    assert.equal(preview[0].previousRollNo, '20');
+    assert.equal(preview[0].nextRollNo, '21');
+    assert.equal(preview[10].previousRollNo, '30');
+    assert.equal(preview[10].nextRollNo, '31');
+
+    // Mirror optimistic client reducer BEFORE mutating server bucket
+    const initialBundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    const optimisticAfter = applyOptimisticMutation(
+      initialBundle,
+      makeMutation('UPSERT_STUDENT', {
+        id: 's-new-20',
+        fullName: 'Inserted At Twenty',
+        classId: 'cls-10a',
+        section: 'A',
+        rollNo: '20',
+      }),
+      admin.id
+    );
+    assert.equal(optimisticAfter.students.find((s) => s.id === 's-new-20')?.rollNo, '20');
+    assert.equal(optimisticAfter.students.find((s) => s.id === 's-20')?.rollNo, '21');
+    assert.equal(optimisticAfter.students.find((s) => s.id === 's-21')?.rollNo, '22');
+    assert.equal(optimisticAfter.students.find((s) => s.id === 's-30')?.rollNo, '31');
+    assert.equal(optimisticAfter.students.find((s) => s.id === 'sb-9')?.rollNo, '09'); // untouched
+
+    // Server mutation produces identical sorted roll numbers
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 's-new-20',
+        fullName: 'Inserted At Twenty',
+        classId: 'cls-10a',
+        section: 'A',
+        rollNo: '20',
+      })
+    );
+    const sorted10a = bucket.students
+      .filter((s) => s.classId === 'cls-10a')
+      .sort(sortStudentsByRollNo);
+    assert.equal(sorted10a.length, 31);
+    assert.equal(sorted10a[18].id, 's-19');
+    assert.equal(sorted10a[18].rollNo, '19');
+    assert.equal(sorted10a[19].id, 's-new-20');
+    assert.equal(sorted10a[19].rollNo, '20');
+    assert.equal(sorted10a[20].id, 's-20');
+    assert.equal(sorted10a[20].rollNo, '21');
+    assert.equal(sorted10a[30].id, 's-30');
+    assert.equal(sorted10a[30].rollNo, '31');
+
+    // Editing an existing student with unchanged roll 20 causes zero shifts
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 's-new-20',
+        fullName: 'Inserted At Twenty Edited',
+        classId: 'cls-10a',
+        rollNo: '20',
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 's-20')?.rollNo, '21');
+    assert.equal(bucket.students.find((s) => s.id === 's-30')?.rollNo, '31');
+
+    // Moving existing student from roll 25 -> roll 20 shifts 20..24 up to 21..25 without bumping 26..31
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 's-24', // currently roll 25 after previous shift
+        fullName: 'Moved To Twenty',
+        classId: 'cls-10a',
+        rollNo: '20',
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 's-24')?.rollNo, '20');
+    assert.equal(bucket.students.find((s) => s.id === 's-new-20')?.rollNo, '21');
+    assert.equal(bucket.students.find((s) => s.id === 's-20')?.rollNo, '22');
+    assert.equal(bucket.students.find((s) => s.id === 's-23')?.rollNo, '25');
+    assert.equal(bucket.students.find((s) => s.id === 's-25')?.rollNo, '26'); // unchanged
+    assert.equal(bucket.students.find((s) => s.id === 's-30')?.rollNo, '31'); // unchanged
+  });
+});
+
+

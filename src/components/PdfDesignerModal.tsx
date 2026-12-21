@@ -46,7 +46,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
 }) => {
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(isOpen, 180);
   useBodyScrollLock(isOpen);
-  useSystemBack(isOpen, onClose);
+  useSystemBack(isOpen, onClose, 68);
 
   const [draft, setDraft] = useState<PdfDesignSettings>(settings);
 

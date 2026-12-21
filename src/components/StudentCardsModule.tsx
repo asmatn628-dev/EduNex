@@ -8,6 +8,11 @@ import {
   normalizeBloodGroup,
 } from '../utils/bloodGroups';
 import { getOrderedClassLabels } from '../utils/classLevels';
+import {
+  computeRollNoShifts,
+  getNextSectionRollNo,
+  sortStudentsByClassAndRoll,
+} from '../utils/rollNo';
 import { getPreviousStudentFee } from '../utils/studentFee';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
@@ -56,6 +61,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [gradeLevelFilter, setGradeLevelFilter] = useState(bundle.classes[0]?.gradeLevel || '');
   const [classId, setClassId] = useState(bundle.classes[0]?.id || '');
   const [rollNo, setRollNo] = useState('01');
+  const [rollAutoFilled, setRollAutoFilled] = useState(false);
   const [studentPhone, setStudentPhone] = useState('');
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
@@ -84,17 +90,39 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const activeClass = bundle.classes.find((c) => c.id === activeStudent?.classId);
 
   const filteredStudents = useMemo(() => {
+    const classNameMap = new Map(bundle.classes.map((c) => [c.id, c.name || c.gradeLevel]));
     const q = studentSearch.trim().toLowerCase();
-    if (!q) return bundle.students;
-    return bundle.students.filter((s) => {
-      const cls = bundle.classes.find((c) => c.id === s.classId);
-      return (
-        s.fullName.toLowerCase().includes(q) ||
-        s.admissionNo.toLowerCase().includes(q) ||
-        (cls?.name || '').toLowerCase().includes(q)
-      );
-    });
+    const list = !q
+      ? [...bundle.students]
+      : bundle.students.filter((s) => {
+          const cls = bundle.classes.find((c) => c.id === s.classId);
+          return (
+            s.fullName.toLowerCase().includes(q) ||
+            s.admissionNo.toLowerCase().includes(q) ||
+            (cls?.name || '').toLowerCase().includes(q)
+          );
+        });
+    return list.sort((a, b) => sortStudentsByClassAndRoll(a, b, classNameMap));
   }, [bundle.students, bundle.classes, studentSearch]);
+
+  const rollShifts = useMemo(() => {
+    if (!classId || !rollNo.trim()) return [];
+    return computeRollNoShifts({
+      students: bundle.students,
+      classId,
+      targetRollNo: rollNo,
+      excludeStudentId: editingStudentId,
+    });
+  }, [bundle.students, classId, rollNo, editingStudentId]);
+
+  const nextRollHint = useMemo(() => {
+    if (!classId) return '01';
+    return getNextSectionRollNo({
+      students: bundle.students,
+      classId,
+      excludeStudentId: editingStudentId,
+    });
+  }, [bundle.students, classId, editingStudentId]);
 
   const compressFallbackPhoto = async (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -164,15 +192,20 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const openCreateStudentModal = () => {
     setEditingStudentId(null);
     setFullName('');
+    const defaultClassId = bundle.classes[0]?.id || '';
     setGradeLevelFilter(bundle.classes[0]?.gradeLevel || '');
-    setClassId(bundle.classes[0]?.id || '');
-    setRollNo(String(bundle.students.length + 1).padStart(2, '0'));
+    setClassId(defaultClassId);
+    setRollNo(
+      defaultClassId
+        ? getNextSectionRollNo({ students: bundle.students, classId: defaultClassId })
+        : '01'
+    );
+    setRollAutoFilled(Boolean(defaultClassId));
     setStudentPhone('');
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
     setBloodGroup(DEFAULT_BLOOD_GROUP);
-    const defaultClassId = bundle.classes[0]?.id || '';
     const prefilled = defaultClassId
       ? getPreviousStudentFee({
           students: bundle.students,
@@ -194,6 +227,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGradeLevelFilter(stuCls?.gradeLevel || bundle.classes[0]?.gradeLevel || '');
     setClassId(stu.classId);
     setRollNo(stu.rollNo);
+    setRollAutoFilled(false);
     setStudentPhone(stu.phone || '');
     setGuardianName(stu.guardianName || '');
     setGuardianPhone(stu.guardianPhone || '');
@@ -227,7 +261,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       fullName: fullName.trim(),
       classId,
       section: cls?.section || 'A',
-      rollNo: rollNo.trim() || '01',
+      rollNo: rollNo.trim() || nextRollHint,
       phone: studentPhone.trim(),
       guardianName: guardianName.trim() || 'Parent / Guardian',
       guardianPhone: guardianPhone.trim(),
@@ -239,7 +273,12 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       status: 'active',
     });
     setFullName('');
-    setRollNo(String(bundle.students.length + 2).padStart(2, '0'));
+    setRollNo(
+      classId
+        ? getNextSectionRollNo({ students: bundle.students, classId })
+        : '01'
+    );
+    setRollAutoFilled(Boolean(classId));
     setStudentPhone('');
     setGuardianName('');
     setGuardianPhone('');
@@ -340,6 +379,14 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                   );
                   const nextClassId = matches.length === 1 ? matches[0].id : matches[0]?.id || '';
                   setClassId(nextClassId);
+                  if (!editingStudentId && (rollAutoFilled || !rollNo.trim())) {
+                    setRollNo(
+                      nextClassId
+                        ? getNextSectionRollNo({ students: bundle.students, classId: nextClassId })
+                        : '01'
+                    );
+                    setRollAutoFilled(Boolean(nextClassId));
+                  }
                   if (!editingStudentId || feeAutoFilled || !monthlyFee.trim()) {
                     const prefilled = nextClassId
                       ? getPreviousStudentFee({
@@ -381,6 +428,14 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                     return;
                   }
                   setClassId(val);
+                  if (!editingStudentId && (rollAutoFilled || !rollNo.trim())) {
+                    setRollNo(
+                      val
+                        ? getNextSectionRollNo({ students: bundle.students, classId: val })
+                        : '01'
+                    );
+                    setRollAutoFilled(Boolean(val));
+                  }
                   if (!editingStudentId || feeAutoFilled || !monthlyFee.trim()) {
                     const prefilled = val
                       ? getPreviousStudentFee({
@@ -415,14 +470,32 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                 type="text"
                 required
                 value={rollNo}
-                onChange={(e) => setRollNo(e.target.value)}
-                placeholder="01"
+                onChange={(e) => {
+                  setRollNo(e.target.value);
+                  setRollAutoFilled(false);
+                }}
+                placeholder={nextRollHint}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
               />
+              {rollShifts.length > 0 ? (
+                <p className="mt-1 text-[11px] font-medium text-amber-700 leading-snug">
+                  Roll {rollNo.trim()} is used — saving shifts {rollShifts.length}{' '}
+                  {rollShifts.length === 1 ? 'student' : 'students'} by +1 (
+                  {rollShifts[0].previousRollNo}→{rollShifts[0].nextRollNo}
+                  {rollShifts.length > 1
+                    ? ` … ${rollShifts[rollShifts.length - 1].previousRollNo}→${rollShifts[rollShifts.length - 1].nextRollNo}`
+                    : ''}
+                  ).
+                </p>
+              ) : rollAutoFilled && classId ? (
+                <p className="mt-1 text-[11px] text-[#1B4332]">
+                  Auto-prefilled: last roll + 1
+                </p>
+              ) : null}
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Student Phone Number (Optional)
+                Student Phone Number (Optional for login)
               </label>
               <input
                 type="text"

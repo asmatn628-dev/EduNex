@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Save, Trash2, X } from 'lucide-react';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
@@ -32,18 +32,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
 }) => {
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
   useBodyScrollLock(mounted);
-  useSystemBack(open && !loading, onCancel, 70);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, loading, onCancel]);
+  useSystemBack(open && !loading, onCancel, 75);
 
   if (!mounted || typeof document === 'undefined') return null;
 

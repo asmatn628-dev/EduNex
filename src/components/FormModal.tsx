@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
@@ -34,17 +34,6 @@ export const FormModal: React.FC<FormModalProps> = ({
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(visible);
   useBodyScrollLock(mounted);
   useSystemBack(visible, onClose, 60);
-
-  useEffect(() => {
-    if (!visible) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [visible, onClose]);
 
   if (!mounted || typeof document === 'undefined') return null;
 

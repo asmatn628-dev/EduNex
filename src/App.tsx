@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BarChart3,
   BookOpen,
   Building2,
@@ -53,7 +54,7 @@ import {
 } from './services/firebaseSync';
 import { useAnimatedPresence, useBodyScrollLock } from './hooks/useAnimatedPresence';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { useSystemBack } from './hooks/useSystemBack';
+import { dispatchTopSystemBack, useSystemBack } from './hooks/useSystemBack';
 import {
   applyOptimisticMutation,
   clearSavedSession,
@@ -124,6 +125,7 @@ export default function App() {
     const savedTab = initialSession?.activeTab as NavTab | undefined;
     return savedTab && VALID_TABS.includes(savedTab) ? savedTab : 'overview';
   });
+  const [tabHistory, setTabHistory] = useState<NavTab[]>([]);
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -170,26 +172,45 @@ export default function App() {
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
   useBodyScrollLock(mobileMenuOpen);
 
+  const navigateToTab = useCallback((nextTab: NavTab, options?: { resetHistory?: boolean }) => {
+    if (options?.resetHistory) {
+      setTabHistory([]);
+      setActiveTab(nextTab);
+      return;
+    }
+    const current = activeTabRef.current;
+    if (nextTab === current) return;
+    setTabHistory((prev) => {
+      const cleaned = prev[prev.length - 1] === current ? prev : [...prev, current];
+      return cleaned.slice(-20);
+    });
+    setActiveTab(nextTab);
+  }, []);
+
+  const goBackTab = useCallback(() => {
+    setTabHistory((prev) => {
+      if (prev.length === 0) {
+        setActiveTab('overview');
+        return prev;
+      }
+      const next = prev[prev.length - 1];
+      setActiveTab(next);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
   useSystemBack(
-    Boolean(token && user && !user.mustChangePassword && activeTab !== 'overview'),
-    () => setActiveTab('overview'),
+    Boolean(token && user && !user.mustChangePassword && (tabHistory.length > 0 || activeTab !== 'overview')),
+    goBackTab,
     10
   );
+  useSystemBack(pendingPopoverOpen, () => setPendingPopoverOpen(false), 48);
   useSystemBack(mobileMenuOpen, () => setMobileMenuOpen(false), 50);
   useSystemBack(
     showChangePasswordModal && !user?.mustChangePassword,
     () => setShowChangePasswordModal(false),
     55
   );
-
-  useEffect(() => {
-    if (!mobileMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileMenuOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileMenuOpen]);
 
   const attemptSilentGoogleRecovery = useCallback(async (preferredInstituteId?: string) => {
     try {
@@ -606,7 +627,7 @@ export default function App() {
     tokenRef.current = payload.token;
     setUser(payload.user);
     setPreviewRole(null);
-    setActiveTab('overview');
+    navigateToTab('overview', { resetHistory: true });
     saveSavedSession({
       token: payload.token,
       user: payload.user,
@@ -1202,7 +1223,7 @@ export default function App() {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setActiveTab(item.id)}
+                      onClick={() => navigateToTab(item.id)}
                       aria-current={active ? 'page' : undefined}
                       className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap min-h-[40px] ${
                         active
@@ -1246,7 +1267,7 @@ export default function App() {
               onChange={(e) => {
                 const nextRole = e.target.value as UserRole;
                 setPreviewRole(nextRole === 'admin' ? null : nextRole);
-                setActiveTab('overview');
+                navigateToTab('overview', { resetHistory: true });
               }}
               className="w-full rounded-lg border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-xs font-medium"
             >
@@ -1300,7 +1321,22 @@ export default function App() {
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
         {/* Top Bar (Compact 56px) */}
         <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5DFD3] px-4 lg:px-8 flex items-center justify-between gap-3 no-print">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {(tabHistory.length > 0 || activeTab !== 'overview') && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!dispatchTopSystemBack()) {
+                    goBackTab();
+                  }
+                }}
+                className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-[#1E293B] transition-colors"
+                title="Back to previous"
+                aria-label="Back to previous"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             {effectiveRole !== 'admin' ? (
               <div className="flex items-center gap-2 min-w-0">
                 <AvatarBox
@@ -1492,7 +1528,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setPreviewRole(null);
-                setActiveTab('overview');
+                navigateToTab('overview', { resetHistory: true });
               }}
               className="font-semibold underline hover:text-emerald-200 whitespace-nowrap"
             >
@@ -1536,7 +1572,7 @@ export default function App() {
                 user={user}
                 effectiveRole={effectiveRole}
                 token={token}
-                onNavigate={(tab) => setActiveTab(tab as NavTab)}
+                onNavigate={(tab) => navigateToTab(tab as NavTab)}
                 onToggleHomework={(homeworkId, studentId, status, note) =>
                   enqueueMutation(
                     'TOGGLE_HOMEWORK_SUBMISSION',
@@ -1814,7 +1850,7 @@ export default function App() {
         effectiveRole={effectiveRole}
         modules={visibleNav.map((n) => ({ id: n.id, label: n.label }))}
         onClose={() => setSearchModalOpen(false)}
-        onSelectModule={(tabId) => setActiveTab(tabId as NavTab)}
+        onSelectModule={(tabId) => navigateToTab(tabId as NavTab)}
         onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
         onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
       />
@@ -1827,16 +1863,16 @@ export default function App() {
         token={token}
         onClose={() => setOverviewTarget(null)}
         onEditStudent={() => {
-          setActiveTab('students');
+          navigateToTab('students');
           showToast('Open the student edit button in Students to modify details.');
         }}
         onDeleteStudent={(stu) => enqueueMutation('DELETE_STUDENT', { id: stu.id }, 'Student removed.')}
         onEditTeacher={() => {
-          setActiveTab('teachers');
+          navigateToTab('teachers');
           showToast('Open the teacher edit button in Teachers to modify details.');
         }}
         onDeleteTeacher={(tch) => enqueueMutation('DELETE_TEACHER', { id: tch.id }, 'Faculty removed.')}
-        onNavigate={(tabId) => setActiveTab(tabId as NavTab)}
+        onNavigate={(tabId) => navigateToTab(tabId as NavTab)}
         onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
         onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
         onShowToast={showToast}
@@ -1907,7 +1943,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => {
-                setActiveTab(item.id);
+                navigateToTab(item.id);
                 setMobileMenuOpen(false);
               }}
               className={`relative flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
@@ -1978,7 +2014,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setActiveTab(item.id);
+                      navigateToTab(item.id);
                       setMobileMenuOpen(false);
                     }}
                     className={`flex items-center justify-between gap-2 rounded-xl border p-3.5 text-xs font-semibold min-h-[48px] ${
@@ -2015,7 +2051,7 @@ export default function App() {
                   onChange={(e) => {
                     const nextRole = e.target.value as UserRole;
                     setPreviewRole(nextRole === 'admin' ? null : nextRole);
-                    setActiveTab('overview');
+                    navigateToTab('overview', { resetHistory: true });
                     setMobileMenuOpen(false);
                   }}
                   className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2.5 text-sm font-medium"

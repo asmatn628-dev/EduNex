@@ -44,6 +44,8 @@ import {
   buildTeacherTempPassword,
   extractClassToken,
 } from '../utils/credentials';
+import { useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useSystemBack } from '../hooks/useSystemBack';
 import { AvatarBox } from './AvatarBox';
 
 export type OverviewTarget =
@@ -92,6 +94,9 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
   const [activeTab, setActiveTab] = useState<'overview' | 'info' | 'activity'>('overview');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState<string | null>(null);
+
+  useBodyScrollLock(Boolean(target));
+  useSystemBack(Boolean(target), onClose, 52);
 
   const student =
     target?.kind === 'student'
