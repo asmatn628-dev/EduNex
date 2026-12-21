@@ -44,6 +44,8 @@ export interface PdfDesignSettings {
   customHeaderTagline: string;
   customFooterText: string;
   headerBadgeText: string;
+  showStudentPositions: boolean;
+  highlightFailedRed: boolean;
 }
 
 export const PDF_COLOR_PALETTES: ReadonlyArray<PdfColorPalette> = [
@@ -182,6 +184,8 @@ export const DEFAULT_PDF_DESIGN: PdfDesignSettings = {
   customHeaderTagline: '',
   customFooterText: '',
   headerBadgeText: 'OFFICIAL',
+  showStudentPositions: true,
+  highlightFailedRed: true,
 };
 
 const STORAGE_KEY = 'edunex_pdf_design_settings_v1';
@@ -296,6 +300,14 @@ export function sanitizePdfDesignSettings(
       typeof input.headerBadgeText === 'string'
         ? input.headerBadgeText.slice(0, 24)
         : DEFAULT_PDF_DESIGN.headerBadgeText,
+    showStudentPositions:
+      typeof input.showStudentPositions === 'boolean'
+        ? input.showStudentPositions
+        : DEFAULT_PDF_DESIGN.showStudentPositions,
+    highlightFailedRed:
+      typeof input.highlightFailedRed === 'boolean'
+        ? input.highlightFailedRed
+        : DEFAULT_PDF_DESIGN.highlightFailedRed,
   };
 }
 
@@ -317,6 +329,8 @@ export function resolveEffectivePdfDesign(
       headerBadgeText: '',
       customHeaderTagline: '',
       customFooterText: '',
+      showStudentPositions: false,
+      highlightFailedRed: false,
     };
   }
   return source;

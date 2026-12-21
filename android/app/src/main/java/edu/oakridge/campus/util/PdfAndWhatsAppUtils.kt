@@ -16,13 +16,46 @@ import edu.oakridge.campus.model.ClassSection
 import edu.oakridge.campus.model.FeeInvoice
 import edu.oakridge.campus.model.GradeRecord
 import edu.oakridge.campus.model.Institute
+import edu.oakridge.campus.model.PdfDesignSettings
 import edu.oakridge.campus.model.StudentRecord
+import edu.oakridge.campus.model.computeStudentPositionsByPct
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 
 object PdfAndWhatsAppUtils {
+
+    private fun parseHexColor(hex: String, fallback: Int): Int {
+        return try {
+            Color.parseColor(hex.trim())
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun drawMultiColorRibbon(
+        canvas: android.graphics.Canvas,
+        y: Float,
+        width: Float,
+        height: Float,
+        design: PdfDesignSettings
+    ) {
+        if (!design.isPro || !design.multiColorRibbon) return
+        val third = width / 3f
+        val p1 = Paint().apply { color = parseHexColor(design.primaryColor, Color.rgb(27, 67, 50)) }
+        val p2 = Paint().apply { color = parseHexColor(design.secondaryColor, Color.rgb(45, 106, 79)) }
+        val p3 = Paint().apply { color = parseHexColor(design.accentColor, Color.rgb(217, 119, 6)) }
+        canvas.drawRect(0f, y, third + 0.5f, y + height, p1)
+        canvas.drawRect(third, y, third * 2f + 0.5f, y + height, p2)
+        canvas.drawRect(third * 2f, y, width, y + height, p3)
+    }
+
+    private fun isFailingGrade(percentage: Double, letterGrade: String, passingScore: Double = 60.0): Boolean {
+        val clean = letterGrade.trim().uppercase(Locale.US)
+        if (clean == "F" || clean == "FAIL") return true
+        return percentage < passingScore
+    }
 
     fun openWhatsAppNotification(context: Context, phone: String, message: String) {
         val digits = phone.filter { it.isDigit() }
@@ -79,16 +112,30 @@ object PdfAndWhatsAppUtils {
         context: Context,
         institute: Institute,
         student: StudentRecord,
-        grades: List<GradeRecord>
+        grades: List<GradeRecord>,
+        designSettings: PdfDesignSettings = PdfDesignSettings(),
+        positionLabel: String? = null,
+        passingScore: Double = 60.0
     ): File {
         val pdf = PdfDocument()
         val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
         val page = pdf.startPage(pageInfo)
         val canvas = page.canvas
 
-        val headerPaint = Paint().apply { color = Color.rgb(27, 67, 50) }
+        val isPro = designSettings.isPro
+        val showPositions = designSettings.effectiveShowPositions
+        val highlightRed = designSettings.effectiveHighlightFailedRed
+        val primaryInt = if (isPro) parseHexColor(designSettings.primaryColor, Color.rgb(27, 67, 50)) else Color.rgb(27, 67, 50)
+        val accentInt = if (isPro) parseHexColor(designSettings.accentColor, Color.rgb(217, 119, 6)) else Color.rgb(217, 119, 6)
+        val headerTextInt = if (isPro) parseHexColor(designSettings.headerTextColor, Color.rgb(250, 248, 244)) else Color.rgb(250, 248, 244)
+        val failTextInt = Color.rgb(185, 28, 28)
+        val failBgPaint = Paint().apply { color = Color.rgb(254, 242, 242) }
+        val top1BgPaint = Paint().apply { color = Color.rgb(254, 243, 199) }
+        val top1TextInt = Color.rgb(146, 64, 14)
+
+        val headerPaint = Paint().apply { color = primaryInt }
         val titlePaint = Paint().apply {
-            color = Color.rgb(250, 248, 244)
+            color = headerTextInt
             textSize = 18f
             isFakeBoldText = true
         }
@@ -101,8 +148,18 @@ object PdfAndWhatsAppUtils {
             textSize = 12f
             isFakeBoldText = true
         }
+        val failBodyPaint = Paint().apply {
+            color = failTextInt
+            textSize = 11f
+        }
+        val failBoldPaint = Paint().apply {
+            color = failTextInt
+            textSize = 11f
+            isFakeBoldText = true
+        }
 
         canvas.drawRect(0f, 0f, 595f, 84f, headerPaint)
+        drawMultiColorRibbon(canvas, 84f, 595f, 5f, designSettings)
         canvas.drawText(institute.name, 36f, 38f, titlePaint)
         titlePaint.textSize = 11f
         titlePaint.isFakeBoldText = false
@@ -119,14 +176,37 @@ object PdfAndWhatsAppUtils {
 
         val avgPct = if (grades.isNotEmpty()) grades.map { it.percentage }.average() else 0.0
         val avgGpa = if (grades.isNotEmpty()) grades.map { it.gpaPoints }.average() else 0.0
+        val overallFail = grades.isNotEmpty() && isFailingGrade(avgPct, if (avgPct < passingScore) "F" else "P", passingScore)
+        val summaryPaint = if (highlightRed && overallFail) {
+            Paint().apply { color = failTextInt; textSize = 12f; isFakeBoldText = true }
+        } else {
+            boldPaint
+        }
         canvas.drawText(
             "Cumulative Average: ${String.format(Locale.US, "%.1f", avgPct)}%   |   GPA: ${String.format(Locale.US, "%.2f", avgGpa)} / 4.00",
             36f,
             162f,
-            boldPaint
+            summaryPaint
         )
 
-        var y = 204f
+        var headerEndY = 204f
+        if (showPositions && !positionLabel.isNullOrBlank()) {
+            val isTop1 = positionLabel == "1st"
+            val badgePaint = if (isTop1) top1BgPaint else Paint().apply { color = Color.rgb(243, 239, 230) }
+            val badgeStroke = Paint().apply { color = accentInt; style = Paint.Style.STROKE; strokeWidth = 1f }
+            val badgeRect = RectF(36f, 174f, 176f, 196f)
+            canvas.drawRoundRect(badgeRect, 6f, 6f, badgePaint)
+            canvas.drawRoundRect(badgeRect, 6f, 6f, badgeStroke)
+            val badgeTextPaint = Paint().apply {
+                color = if (isTop1) top1TextInt else primaryInt
+                textSize = 10.5f
+                isFakeBoldText = true
+            }
+            canvas.drawText("Position: $positionLabel", 48f, 189f, badgeTextPaint)
+            headerEndY = 222f
+        }
+
+        var y = headerEndY
         canvas.drawText("Subject", 36f, y, boldPaint)
         canvas.drawText("Assessment", 170f, y, boldPaint)
         canvas.drawText("Score", 360f, y, boldPaint)
@@ -135,17 +215,114 @@ object PdfAndWhatsAppUtils {
         y += 20f
 
         for (g in grades.take(22)) {
-            canvas.drawText(g.subject.take(20), 36f, y, bodyPaint)
-            canvas.drawText(g.assessmentName.take(28), 170f, y, bodyPaint)
-            canvas.drawText("${g.score.toInt()}/${g.maxScore.toInt()} (${g.percentage.toInt()}%)", 360f, y, bodyPaint)
-            canvas.drawText(g.letterGrade, 445f, y, boldPaint)
-            canvas.drawText(String.format(Locale.US, "%.1f", g.gpaPoints), 510f, y, bodyPaint)
+            val rowFail = highlightRed && isFailingGrade(g.percentage, g.letterGrade, passingScore)
+            if (rowFail) {
+                canvas.drawRect(30f, y - 13f, 565f, y + 6f, failBgPaint)
+            }
+            val rowPaint = if (rowFail) failBodyPaint else bodyPaint
+            val rowBold = if (rowFail) failBoldPaint else boldPaint
+            canvas.drawText(g.subject.take(20), 36f, y, rowPaint)
+            canvas.drawText(g.assessmentName.take(28), 170f, y, rowPaint)
+            canvas.drawText("${g.score.toInt()}/${g.maxScore.toInt()} (${g.percentage.toInt()}%)", 360f, y, rowPaint)
+            canvas.drawText(g.letterGrade, 445f, y, rowBold)
+            canvas.drawText(String.format(Locale.US, "%.1f", g.gpaPoints), 510f, y, rowPaint)
             y += 22f
         }
 
         pdf.finishPage(page)
         val safeAdmission = student.admissionNo.ifBlank { student.id }.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val outFile = File(context.cacheDir, "${safeAdmission}_Report_Card.pdf")
+        FileOutputStream(outFile).use { pdf.writeTo(it) }
+        pdf.close()
+        return outFile
+    }
+
+    fun exportSectionResultPdf(
+        context: Context,
+        institute: Institute,
+        classSection: ClassSection,
+        students: List<StudentRecord>,
+        grades: List<GradeRecord>,
+        designSettings: PdfDesignSettings = PdfDesignSettings(),
+        passingScore: Double = 60.0
+    ): File {
+        val pdf = PdfDocument()
+        val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+        val page = pdf.startPage(pageInfo)
+        val canvas = page.canvas
+
+        val isPro = designSettings.isPro
+        val showPositions = designSettings.effectiveShowPositions
+        val highlightRed = designSettings.effectiveHighlightFailedRed
+        val primaryInt = if (isPro) parseHexColor(designSettings.primaryColor, Color.rgb(27, 67, 50)) else Color.rgb(27, 67, 50)
+        val headerTextInt = if (isPro) parseHexColor(designSettings.headerTextColor, Color.rgb(250, 248, 244)) else Color.rgb(250, 248, 244)
+        val failTextInt = Color.rgb(185, 28, 28)
+        val failBgPaint = Paint().apply { color = Color.rgb(254, 242, 242) }
+        val top1BgPaint = Paint().apply { color = Color.rgb(254, 243, 199) }
+        val top1TextInt = Color.rgb(146, 64, 14)
+
+        val headerPaint = Paint().apply { color = primaryInt }
+        val titlePaint = Paint().apply { color = headerTextInt; textSize = 18f; isFakeBoldText = true }
+        val bodyPaint = Paint().apply { color = Color.rgb(30, 41, 59); textSize = 10.5f }
+        val boldPaint = Paint().apply { color = Color.rgb(30, 41, 59); textSize = 10.5f; isFakeBoldText = true }
+        val failBodyPaint = Paint().apply { color = failTextInt; textSize = 10.5f }
+        val failBoldPaint = Paint().apply { color = failTextInt; textSize = 10.5f; isFakeBoldText = true }
+
+        canvas.drawRect(0f, 0f, 595f, 82f, headerPaint)
+        drawMultiColorRibbon(canvas, 82f, 595f, 5f, designSettings)
+        canvas.drawText(institute.name, 36f, 36f, titlePaint)
+        titlePaint.textSize = 11f
+        titlePaint.isFakeBoldText = false
+        canvas.drawText("RESULT SHEET · ${classSection.name}", 36f, 60f, titlePaint)
+
+        data class SummaryRow(val student: StudentRecord, val count: Int, val avgPct: Double, val avgGpa: Double)
+        val rows = students.map { stu ->
+            val sg = grades.filter { it.studentId == stu.id }
+            SummaryRow(
+                student = stu,
+                count = sg.size,
+                avgPct = if (sg.isNotEmpty()) Math.round(sg.map { it.percentage }.average() * 10.0) / 10.0 else 0.0,
+                avgGpa = if (sg.isNotEmpty()) Math.round(sg.map { it.gpaPoints }.average() * 100.0) / 100.0 else 0.0
+            )
+        }
+        val pctMap = rows.filter { it.count > 0 }.associate { it.student.id to it.avgPct }
+        val positions = if (showPositions) computeStudentPositionsByPct(pctMap) else emptyMap()
+        val ordered = if (showPositions) {
+            rows.sortedWith(compareByDescending<SummaryRow> { it.count > 0 }.thenByDescending { it.avgPct })
+        } else rows
+
+        var y = 116f
+        if (showPositions) canvas.drawText("Pos", 36f, y, boldPaint)
+        canvas.drawText("Roll", if (showPositions) 78f else 36f, y, boldPaint)
+        canvas.drawText("Student Name", if (showPositions) 122f else 84f, y, boldPaint)
+        canvas.drawText("Avg %", 355f, y, boldPaint)
+        canvas.drawText("GPA", 425f, y, boldPaint)
+        canvas.drawText("Status", 495f, y, boldPaint)
+        y += 20f
+
+        for (r in ordered.take(28)) {
+            val pos = positions[r.student.id] ?: "—"
+            val rowFail = highlightRed && r.count > 0 && isFailingGrade(r.avgPct, if (r.avgPct < passingScore) "F" else "P", passingScore)
+            if (rowFail) {
+                canvas.drawRect(30f, y - 13f, 565f, y + 6f, failBgPaint)
+            } else if (showPositions && pos == "1st") {
+                canvas.drawRect(30f, y - 13f, 565f, y + 6f, top1BgPaint)
+            }
+            val rowPaint = if (rowFail) failBodyPaint else bodyPaint
+            val rowBold = if (rowFail) failBoldPaint else if (showPositions && pos == "1st") Paint().apply { color = top1TextInt; textSize = 10.5f; isFakeBoldText = true } else boldPaint
+            if (showPositions) canvas.drawText(pos, 36f, y, rowBold)
+            canvas.drawText(r.student.rollNo.ifBlank { "—" }.take(6), if (showPositions) 78f else 36f, y, rowPaint)
+            canvas.drawText(r.student.fullName.take(28), if (showPositions) 122f else 84f, y, rowPaint)
+            canvas.drawText(if (r.count > 0) "${r.avgPct}%" else "—", 355f, y, rowBold)
+            canvas.drawText(if (r.count > 0) String.format(Locale.US, "%.2f", r.avgGpa) else "—", 425f, y, rowPaint)
+            val status = if (r.count == 0) "—" else if (r.avgPct < passingScore) "FAIL" else "PASS"
+            canvas.drawText(status, 495f, y, rowBold)
+            y += 22f
+        }
+
+        pdf.finishPage(page)
+        val safeName = classSection.name.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val outFile = File(context.cacheDir, "${safeName}_Result_Sheet.pdf")
         FileOutputStream(outFile).use { pdf.writeTo(it) }
         pdf.close()
         return outFile

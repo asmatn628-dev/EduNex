@@ -69,6 +69,8 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
             headerBadgeText: '',
             customHeaderTagline: '',
             customFooterText: '',
+            showStudentPositions: false,
+            highlightFailedRed: false,
           },
     [draft]
   );
@@ -392,6 +394,65 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                   placeholder="Confidential academic record — verified by campus office"
                   className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
                 />
+              </div>
+            </div>
+
+            {/* Results & Ranking (Optional Pro) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[#1E293B]">
+                  Student Results & Ranking
+                </label>
+                <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                  <Sparkles className="w-2.5 h-2.5" />
+                  Pro Optional
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <label className="flex items-start gap-2.5 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2.5 cursor-pointer hover:border-[#1B4332]/50">
+                  <input
+                    type="checkbox"
+                    checked={draft.showStudentPositions}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        mode: 'pro',
+                        showStudentPositions: e.target.checked,
+                      }))
+                    }
+                    className="accent-[#1B4332] mt-0.5"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#1E293B]">
+                      Show 1st, 2nd, 3rd Positions
+                    </div>
+                    <div className="text-[10.5px] text-[#526071] leading-snug">
+                      Rank students by % on result sheets, section reports & report cards
+                    </div>
+                  </div>
+                </label>
+                <label className="flex items-start gap-2.5 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2.5 cursor-pointer hover:border-red-300">
+                  <input
+                    type="checkbox"
+                    checked={draft.highlightFailedRed}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        mode: 'pro',
+                        highlightFailedRed: e.target.checked,
+                      }))
+                    }
+                    className="accent-red-700 mt-0.5"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#1E293B]">
+                      Highlight Failed Students in Red
+                    </div>
+                    <div className="text-[10.5px] text-[#526071] leading-snug">
+                      Color failing rows and grades red on exported PDFs
+                    </div>
+                  </div>
+                </label>
               </div>
             </div>
 
@@ -830,6 +891,85 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Results & Position Ranking Live Preview */}
+                {effective.mode === 'pro' &&
+                  (effective.showStudentPositions || effective.highlightFailedRed) && (
+                    <div className="rounded-lg border border-[#E5DFD3] bg-white overflow-hidden">
+                      <div
+                        className="px-2.5 py-1.5 flex items-center justify-between text-[7.5px] font-bold uppercase tracking-wide"
+                        style={{
+                          backgroundColor: effective.primaryColor,
+                          color: effective.headerTextColor,
+                        }}
+                      >
+                        <span>
+                          {effective.showStudentPositions ? 'Pos · ' : ''}Result Preview
+                        </span>
+                        <span>% · Status</span>
+                      </div>
+                      <div className="divide-y divide-[#E2E8F0] text-[7.5px]">
+                        {[
+                          { pos: '1st', name: 'Ayaan Tariq', pct: '94%', status: 'PASS', fail: false },
+                          { pos: '2nd', name: 'Sara Siddiqui', pct: '88%', status: 'PASS', fail: false },
+                          { pos: '3rd', name: 'Hamza Ali', pct: '82%', status: 'PASS', fail: false },
+                          { pos: '4th', name: 'Zainab Noor', pct: '42%', status: 'FAIL', fail: true },
+                        ].map((row, idx) => {
+                          const redRow = row.fail && effective.highlightFailedRed;
+                          const isTop = !row.fail && effective.showStudentPositions && idx < 3;
+                          return (
+                            <div
+                              key={row.name}
+                              className="px-2.5 py-1 flex items-center justify-between gap-2"
+                              style={{
+                                backgroundColor: redRow
+                                  ? '#FEF2F2'
+                                  : isTop && idx === 0
+                                    ? '#FFFBEB'
+                                    : effective.stripedRows && idx % 2 === 1
+                                      ? effective.tintColor
+                                      : '#FFFFFF',
+                                color: redRow ? '#B91C1C' : '#1E293B',
+                              }}
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {effective.showStudentPositions && (
+                                  <span
+                                    className="font-mono font-bold px-1 py-0.5 rounded text-[6.5px] shrink-0"
+                                    style={{
+                                      backgroundColor: redRow
+                                        ? '#FEE2E2'
+                                        : isTop
+                                          ? idx === 0
+                                            ? '#FEF3C7'
+                                            : '#F1F5F9'
+                                          : 'transparent',
+                                      color: redRow
+                                        ? '#B91C1C'
+                                        : isTop && idx === 0
+                                          ? '#92400E'
+                                          : effective.primaryColor,
+                                    }}
+                                  >
+                                    {row.pos}
+                                  </span>
+                                )}
+                                <span className={`truncate ${redRow || isTop ? 'font-semibold' : ''}`}>
+                                  {row.name}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 font-mono shrink-0">
+                                <span className={redRow ? 'font-bold' : ''}>{row.pct}</span>
+                                <span className={`font-bold text-[6.5px] ${redRow ? 'text-[#B91C1C]' : 'text-[#1B4332]'}`}>
+                                  {row.status}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
               </div>
 
               {/* Footer */}

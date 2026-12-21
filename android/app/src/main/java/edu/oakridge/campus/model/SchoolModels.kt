@@ -374,3 +374,52 @@ data class PendingSyncMutation(
     val payload: Map<String, Any?>,
     val queuedAt: String
 )
+
+data class PdfDesignSettings(
+    val mode: String = "standard", // "standard" | "pro"
+    val paletteId: String = "forest-gold",
+    val primaryColor: String = "#1B4332",
+    val secondaryColor: String = "#2D6A4F",
+    val accentColor: String = "#D97706",
+    val tintColor: String = "#F3EFE6",
+    val headerTextColor: String = "#FAF8F4",
+    val multiColorRibbon: Boolean = true,
+    val showStudentPositions: Boolean = true,
+    val highlightFailedRed: Boolean = true
+) {
+    val isPro: Boolean get() = mode == "pro"
+    val effectiveShowPositions: Boolean get() = isPro && showStudentPositions
+    val effectiveHighlightFailedRed: Boolean get() = isPro && highlightFailedRed
+}
+
+fun formatOrdinalPosition(rank: Int): String {
+    if (rank <= 0) return "—"
+    val mod100 = rank % 100
+    if (mod100 in 11..13) return "${rank}th"
+    return when (rank % 10) {
+        1 -> "${rank}st"
+        2 -> "${rank}nd"
+        3 -> "${rank}rd"
+        else -> "${rank}th"
+    }
+}
+
+fun computeStudentPositionsByPct(
+    percentagesByStudentId: Map<String, Double>
+): Map<String, String> {
+    val sorted = percentagesByStudentId.entries
+        .map { it.key to (Math.round(it.value * 10.0) / 10.0) }
+        .sortedByDescending { it.second }
+    val out = mutableMapOf<String, String>()
+    var currentRank = 0
+    var lastPct: Double? = null
+    sorted.forEachIndexed { idx, (id, pct) ->
+        if (lastPct == null || pct != lastPct) {
+            currentRank = idx + 1
+            lastPct = pct
+        }
+        out[id] = formatOrdinalPosition(currentRank)
+    }
+    return out
+}
+

@@ -22,10 +22,17 @@ import { computeRollSlipLayoutGeometry } from '../utils/rollSlipLayout';
 import { getGuardianRelationLabel } from '../utils/studentIdentity';
 import { sortStudentsByRollNo } from '../utils/rollNo';
 import type { ResolvedClassTest } from '../utils/classTests';
+import { computeStudentPositions, isFailingResult } from '../utils/pdfRanking';
 
 const WHITE_RGB: RgbTuple = [255, 255, 255];
 const INK_RGB: RgbTuple = [30, 41, 59];
 const MUTED_RGB: RgbTuple = [82, 96, 113];
+const FAIL_TEXT_RGB: RgbTuple = [185, 28, 28];
+const FAIL_ROW_BG_RGB: RgbTuple = [254, 242, 242];
+const TOP_1_BG_RGB: RgbTuple = [254, 243, 199];
+const TOP_1_TEXT_RGB: RgbTuple = [146, 64, 14];
+const TOP_2_BG_RGB: RgbTuple = [241, 245, 249];
+const TOP_3_BG_RGB: RgbTuple = [255, 237, 213];
 
 interface PdfThemePalette {
   settings: PdfDesignSettings;
@@ -494,6 +501,8 @@ export function exportStudentReportCardPdf(params: {
   attendanceRate: number;
   termLabel: string;
   photoDataUrl?: string;
+  positionLabel?: string;
+  passingScore?: number;
   designOverride?: Partial<PdfDesignSettings> | null;
 }): void {
   const {
@@ -504,11 +513,22 @@ export function exportStudentReportCardPdf(params: {
     attendanceRate,
     termLabel,
     photoDataUrl,
+    positionLabel,
+    passingScore = 60,
     designOverride,
   } = params;
   const theme = getTheme(designOverride);
+  const showPositions = theme.isPro && theme.settings.showStudentPositions;
+  const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const summary = computeStudentGpaSummary(grades);
+  const isOverallFail =
+    grades.length > 0 &&
+    isFailingResult({
+      percentage: summary.averagePercentage,
+      letterGrade: summary.letterGrade,
+      passingScore,
+    });
 
   let y = drawHeader({
     doc,
@@ -522,13 +542,14 @@ export function exportStudentReportCardPdf(params: {
   });
 
   // Student info card
+  const cardH = showPositions && positionLabel ? 88 : 76;
   doc.setFillColor(...theme.tint);
   doc.setDrawColor(...theme.border);
   doc.setLineWidth(theme.isPro ? 0.8 : 0);
-  doc.roundedRect(40, y, 515, 76, 6, 6, theme.isPro ? 'FD' : 'F');
+  doc.roundedRect(40, y, 515, cardH, 6, 6, theme.isPro ? 'FD' : 'F');
   if (theme.isPro) {
-    doc.setFillColor(...theme.accent);
-    doc.rect(40, y, 5, 76, 'F');
+    doc.setFillColor(...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.accent));
+    doc.rect(40, y, 5, cardH, 'F');
   }
 
   let infoX = 56;
@@ -550,15 +571,30 @@ export function exportStudentReportCardPdf(params: {
   doc.text(`Admission No: ${student.admissionNo}`, infoX, y + 41);
   doc.text(`Class & Section: ${classSection?.name || student.section}`, infoX, y + 59);
 
-  doc.setTextColor(...(theme.isPro ? theme.primary : INK_RGB));
+  doc.setTextColor(...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.isPro ? theme.primary : INK_RGB));
   doc.setFont(theme.font, 'bold');
   doc.text(`Cumulative GPA: ${summary.gpa.toFixed(2)} / 4.00`, 356, y + 23);
-  doc.setTextColor(...INK_RGB);
+  doc.setTextColor(...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : INK_RGB));
   doc.setFont(theme.font, 'normal');
   doc.text(`Average Score: ${summary.averagePercentage}% (${summary.letterGrade})`, 356, y + 41);
+  doc.setTextColor(...INK_RGB);
   doc.text(`Attendance Rate: ${attendanceRate}%`, 356, y + 59);
 
-  y += 94;
+  if (showPositions && positionLabel) {
+    const isTop1 = positionLabel === '1st';
+    const badgeBg = isTop1 ? TOP_1_BG_RGB : theme.tint;
+    const badgeText = isTop1 ? TOP_1_TEXT_RGB : theme.primary;
+    doc.setFillColor(...badgeBg);
+    doc.setDrawColor(...theme.accent);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(356, y + 66, 126, 16, 4, 4, 'FD');
+    doc.setTextColor(...badgeText);
+    doc.setFont(theme.font, 'bold');
+    doc.setFontSize(8.5);
+    doc.text(`Position: ${positionLabel}`, 364, y + 77);
+  }
+
+  y += cardH + 18;
 
   autoTable(doc, {
     startY: y,
@@ -574,14 +610,29 @@ export function exportStudentReportCardPdf(params: {
       g.remarks || '—',
     ]),
     ...getAutoTableTheme(theme, 8.8, 6.5),
+    didParseCell: (data) => {
+      if (data.section !== 'body' || !highlightRed) return;
+      const g = grades[data.row.index];
+      if (!g) return;
+      if (isFailingResult({ percentage: g.percentage, letterGrade: g.letterGrade, passingScore })) {
+        data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
+        data.cell.styles.textColor = FAIL_TEXT_RGB;
+        if (data.column.index === 4 || data.column.index === 5) {
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
+    },
     margin: { left: 40, right: 40, bottom: 44 },
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 420;
   doc.setFontSize(10);
-  doc.setTextColor(...(theme.isPro ? theme.primary : INK_RGB));
+  doc.setTextColor(
+    ...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.isPro ? theme.primary : INK_RGB)
+  );
   doc.setFont(theme.font, 'bold');
-  doc.text(`Academic Standing: ${summary.standing}`, 40, finalY + 28);
+  const posSuffix = showPositions && positionLabel ? `   ·   Position: ${positionLabel}` : '';
+  doc.text(`Academic Standing: ${summary.standing}${posSuffix}`, 40, finalY + 28);
 
   drawSignatures(doc, theme, finalY + 86, 40);
   applyFootersToAllPages(doc, theme, institute, 40);
@@ -592,6 +643,7 @@ export function exportStudentReportCardPdf(params: {
 export function exportGradebookPdf(params: {
   institute: Institute;
   filterLabel: string;
+  passingScore?: number;
   rows: Array<{
     studentName: string;
     classLabel: string;
@@ -605,8 +657,16 @@ export function exportGradebookPdf(params: {
   }>;
   designOverride?: Partial<PdfDesignSettings> | null;
 }): void {
-  const { institute, filterLabel, rows, designOverride } = params;
+  const { institute, filterLabel, rows, passingScore = 60, designOverride } = params;
   const theme = getTheme(designOverride);
+  const showPositions = theme.isPro && theme.settings.showStudentPositions;
+  const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
+  const orderedRows = showPositions
+    ? [...rows].sort((a, b) => b.percentage - a.percentage)
+    : rows;
+  const positions = showPositions
+    ? computeStudentPositions(orderedRows, (r) => r.percentage)
+    : null;
   const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
 
   let y = drawHeader({
@@ -621,7 +681,9 @@ export function exportGradebookPdf(params: {
   if (theme.isPro && rows.length > 0) {
     const avgPct =
       Math.round((rows.reduce((a, r) => a + r.percentage, 0) / rows.length) * 10) / 10;
-    const passCount = rows.filter((r) => r.percentage >= 60).length;
+    const passCount = rows.filter(
+      (r) => !isFailingResult({ percentage: r.percentage, letterGrade: r.letterGrade, passingScore })
+    ).length;
     y = drawSummaryCards(doc, theme, y, 36, [
       { label: 'Total Records', value: String(rows.length), tone: 'primary' },
       { label: 'Average Score', value: `${avgPct}%`, tone: 'secondary' },
@@ -635,19 +697,57 @@ export function exportGradebookPdf(params: {
 
   autoTable(doc, {
     startY: y,
-    head: [['Student', 'Class / Section', 'Subject', 'Assessment', 'Term', 'Score', '%', 'Grade', 'Remarks']],
-    body: rows.map((r) => [
-      r.studentName,
-      r.classLabel,
-      r.subject,
-      r.assessmentName,
-      r.term,
-      r.scoreText,
-      `${r.percentage}%`,
-      r.letterGrade,
-      r.remarks || '—',
-    ]),
+    head: [
+      showPositions
+        ? ['Pos', 'Student', 'Class / Section', 'Subject', 'Assessment', 'Term', 'Score', '%', 'Grade', 'Remarks']
+        : ['Student', 'Class / Section', 'Subject', 'Assessment', 'Term', 'Score', '%', 'Grade', 'Remarks'],
+    ],
+    body: orderedRows.map((r) => {
+      const pos = positions?.get(r);
+      const base = [
+        r.studentName,
+        r.classLabel,
+        r.subject,
+        r.assessmentName,
+        r.term,
+        r.scoreText,
+        `${r.percentage}%`,
+        r.letterGrade,
+        r.remarks || '—',
+      ];
+      return showPositions ? [pos?.ordinal || '—', ...base] : base;
+    }),
     ...getAutoTableTheme(theme, 8.5, 6),
+    didParseCell: (data) => {
+      if (data.section !== 'body') return;
+      const r = orderedRows[data.row.index];
+      if (!r) return;
+      const fail =
+        highlightRed &&
+        isFailingResult({ percentage: r.percentage, letterGrade: r.letterGrade, passingScore });
+      if (fail) {
+        data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
+        data.cell.styles.textColor = FAIL_TEXT_RGB;
+        if (data.column.index === (showPositions ? 7 : 6) || data.column.index === (showPositions ? 8 : 7)) {
+          data.cell.styles.fontStyle = 'bold';
+        }
+        return;
+      }
+      if (showPositions && data.column.index === 0) {
+        const pos = positions?.get(r);
+        if (pos?.rank === 1) {
+          data.cell.styles.fillColor = TOP_1_BG_RGB;
+          data.cell.styles.textColor = TOP_1_TEXT_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (pos?.rank === 2) {
+          data.cell.styles.fillColor = TOP_2_BG_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (pos?.rank === 3) {
+          data.cell.styles.fillColor = TOP_3_BG_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
+    },
     margin: { left: 36, right: 36, bottom: 44 },
   });
 
@@ -659,6 +759,7 @@ export function exportSectionTestReportPdf(params: {
   institute: Institute;
   classSection: ClassSection;
   term: string;
+  passingScore?: number;
   rows: Array<{
     admissionNo: string;
     studentName: string;
@@ -670,8 +771,25 @@ export function exportSectionTestReportPdf(params: {
   }>;
   designOverride?: Partial<PdfDesignSettings> | null;
 }): void {
-  const { institute, classSection, term, rows, designOverride } = params;
+  const { institute, classSection, term, rows, passingScore = 60, designOverride } = params;
   const theme = getTheme(designOverride);
+  const showPositions = theme.isPro && theme.settings.showStudentPositions;
+  const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
+  const orderedRows = showPositions
+    ? [...rows].sort((a, b) => {
+        if ((a.assessmentsCount > 0) !== (b.assessmentsCount > 0)) {
+          return a.assessmentsCount > 0 ? -1 : 1;
+        }
+        return b.averagePct - a.averagePct;
+      })
+    : rows;
+  const positions = showPositions
+    ? computeStudentPositions(
+        orderedRows,
+        (r) => r.averagePct,
+        (r) => r.assessmentsCount > 0
+      )
+    : null;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
 
   let y = drawHeader({
@@ -687,15 +805,20 @@ export function exportSectionTestReportPdf(params: {
     rows.length > 0
       ? Math.round((rows.reduce((a, r) => a + r.averagePct, 0) / rows.length) * 10) / 10
       : 0;
-  const passCount = rows.filter((r) => r.averagePct >= 60).length;
+  const passCount = rows.filter(
+    (r) =>
+      r.assessmentsCount > 0 &&
+      !isFailingResult({ percentage: r.averagePct, letterGrade: r.letterGrade, passingScore })
+  ).length;
+  const evaluatedCount = rows.filter((r) => r.assessmentsCount > 0).length;
 
   if (theme.isPro) {
     y = drawSummaryCards(doc, theme, y, 40, [
-      { label: 'Evaluated', value: String(rows.length), tone: 'primary' },
+      { label: 'Evaluated', value: String(evaluatedCount || rows.length), tone: 'primary' },
       { label: 'Section Average', value: `${avgClass}%`, tone: 'secondary' },
       {
         label: 'Pass Rate',
-        value: `${rows.length ? Math.round((passCount / rows.length) * 100) : 0}%`,
+        value: `${evaluatedCount ? Math.round((passCount / evaluatedCount) * 100) : 0}%`,
         tone: 'accent',
       },
     ]);
@@ -705,7 +828,7 @@ export function exportSectionTestReportPdf(params: {
     doc.setFontSize(10);
     doc.text(
       `Students Evaluated: ${rows.length}   |   Section Average: ${avgClass}%   |   Pass Rate: ${
-        rows.length ? Math.round((passCount / rows.length) * 100) : 0
+        evaluatedCount ? Math.round((passCount / evaluatedCount) * 100) : 0
       }%`,
       40,
       y + 4
@@ -715,17 +838,56 @@ export function exportSectionTestReportPdf(params: {
 
   autoTable(doc, {
     startY: y,
-    head: [['Admission No', 'Student Name', 'Tests Logged', 'Average %', 'Letter Grade', 'GPA', 'Standing']],
-    body: rows.map((r) => [
-      r.admissionNo,
-      r.studentName,
-      String(r.assessmentsCount),
-      `${r.averagePct}%`,
-      r.letterGrade,
-      r.gpa.toFixed(2),
-      r.status,
-    ]),
+    head: [
+      showPositions
+        ? ['Position', 'Admission No', 'Student Name', 'Tests Logged', 'Average %', 'Grade', 'GPA', 'Standing']
+        : ['Admission No', 'Student Name', 'Tests Logged', 'Average %', 'Letter Grade', 'GPA', 'Standing'],
+    ],
+    body: orderedRows.map((r) => {
+      const pos = positions?.get(r);
+      const base = [
+        r.admissionNo,
+        r.studentName,
+        String(r.assessmentsCount),
+        `${r.averagePct}%`,
+        r.letterGrade,
+        r.gpa.toFixed(2),
+        r.status,
+      ];
+      return showPositions ? [pos?.ordinal || '—', ...base] : base;
+    }),
     ...getAutoTableTheme(theme, 9, 6.5),
+    didParseCell: (data) => {
+      if (data.section !== 'body') return;
+      const r = orderedRows[data.row.index];
+      if (!r) return;
+      const fail =
+        highlightRed &&
+        r.assessmentsCount > 0 &&
+        isFailingResult({ percentage: r.averagePct, letterGrade: r.letterGrade, passingScore });
+      if (fail) {
+        data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
+        data.cell.styles.textColor = FAIL_TEXT_RGB;
+        if (data.column.index === (showPositions ? 4 : 3) || data.column.index === (showPositions ? 5 : 4)) {
+          data.cell.styles.fontStyle = 'bold';
+        }
+        return;
+      }
+      if (showPositions && data.column.index === 0) {
+        const pos = positions?.get(r);
+        if (pos?.rank === 1) {
+          data.cell.styles.fillColor = TOP_1_BG_RGB;
+          data.cell.styles.textColor = TOP_1_TEXT_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (pos?.rank === 2) {
+          data.cell.styles.fillColor = TOP_2_BG_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (pos?.rank === 3) {
+          data.cell.styles.fillColor = TOP_3_BG_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
+    },
     margin: { left: 40, right: 40, bottom: 44 },
   });
 
@@ -1709,9 +1871,18 @@ export function exportClassTestMarksheetPdf(params: {
     y += 22;
   }
 
+  const showPositions = theme.isPro && theme.settings.showStudentPositions;
+  const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
+  const orderedRows = showPositions
+    ? [...test.studentRows].sort((a, b) => b.percentage - a.percentage)
+    : test.studentRows;
+  const positions = showPositions
+    ? computeStudentPositions(orderedRows, (r) => r.percentage)
+    : null;
+
   const head = [
     [
-      'Rank',
+      showPositions ? 'Position' : 'Rank',
       'Roll',
       'Student Name',
       ...test.subjects.map((s) => `${s.subject} (/${s.maxScore})`),
@@ -1722,8 +1893,8 @@ export function exportClassTestMarksheetPdf(params: {
     ],
   ];
 
-  const body = test.studentRows.map((row, idx) => [
-    String(idx + 1),
+  const body = orderedRows.map((row, idx) => [
+    showPositions ? positions?.get(row)?.ordinal || String(idx + 1) : String(idx + 1),
     row.student.rollNo || '—',
     row.student.fullName,
     ...test.subjects.map((cfg) => {
@@ -1733,7 +1904,7 @@ export function exportClassTestMarksheetPdf(params: {
     `${row.obtained}/${row.maxMarks}`,
     `${row.percentage}%`,
     row.letterGrade,
-    row.passed ? 'PASS' : 'NEEDS HELP',
+    row.passed ? 'PASS' : 'FAIL',
   ]);
 
   autoTable(doc, {
@@ -1741,6 +1912,43 @@ export function exportClassTestMarksheetPdf(params: {
     head,
     body,
     ...getAutoTableTheme(theme, 8.5, 6),
+    didParseCell: (data) => {
+      if (data.section !== 'body') return;
+      const row = orderedRows[data.row.index];
+      if (!row) return;
+      const fail =
+        highlightRed &&
+        isFailingResult({
+          percentage: row.percentage,
+          letterGrade: row.letterGrade,
+          passed: row.passed,
+          passingScore: test.passingScore,
+        });
+      if (fail) {
+        data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
+        data.cell.styles.textColor = FAIL_TEXT_RGB;
+        const standingIdx = 3 + test.subjects.length + 3;
+        const pctIdx = 3 + test.subjects.length + 1;
+        if (data.column.index === pctIdx || data.column.index === standingIdx) {
+          data.cell.styles.fontStyle = 'bold';
+        }
+        return;
+      }
+      if (showPositions && data.column.index === 0) {
+        const pos = positions?.get(row);
+        if (pos?.rank === 1) {
+          data.cell.styles.fillColor = TOP_1_BG_RGB;
+          data.cell.styles.textColor = TOP_1_TEXT_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (pos?.rank === 2) {
+          data.cell.styles.fillColor = TOP_2_BG_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (pos?.rank === 3) {
+          data.cell.styles.fillColor = TOP_3_BG_RGB;
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
+    },
     margin: { left: marginX, right: marginX, bottom: 44 },
   });
 

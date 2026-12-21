@@ -45,6 +45,8 @@ import {
   resolveStudentPhotoDataUrl,
 } from '../services/pdfGenerator';
 import { PdfExportButton } from './PdfExportButton';
+import { usePdfDesign } from '../context/PdfDesignContext';
+import { computeStudentPositions } from '../utils/pdfRanking';
 import { downloadCsv } from '../utils/csv';
 import { getOrderedClassLabels } from '../utils/classLevels';
 import {
@@ -1197,6 +1199,20 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     });
   }, [bundle.students, bundle.grades, effectiveClassId, selectedTerm, selectedSubjectFilter, searchQuery]);
 
+  const { settings: pdfDesignSettings } = usePdfDesign();
+  const sectionPositionsByStudentId = useMemo(() => {
+    const posMap = computeStudentPositions(
+      sectionTestingRows,
+      (r) => r.averagePct,
+      (r) => r.assessmentsCount > 0
+    );
+    const byId = new Map<string, string>();
+    posMap.forEach((pos, row) => {
+      if (pos) byId.set(row.student.id, pos.ordinal);
+    });
+    return byId;
+  }, [sectionTestingRows]);
+
   const handleExportTestingCsv = () => {
     downloadCsv(
       `${bundle.institute.code.toLowerCase()}-testing-standings`,
@@ -1471,9 +1487,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </button>
           )}
           {subTab === 'grades' && activeClassObj && (
-            <button
-              type="button"
-              onClick={() =>
+            <PdfExportButton
+              label="Section PDF"
+              designerTitle={`Section Report — ${activeClassObj.name}`}
+              instituteName={bundle.institute.name}
+              onExport={(designOverride) =>
                 exportSectionTestReportPdf({
                   institute: bundle.institute,
                   classSection: activeClassObj,
@@ -1484,13 +1502,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       ? 'All Terms'
                       : selectedTerm,
                   rows: sectionTestingRows,
+                  designOverride,
                 })
               }
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>Section PDF</span>
-            </button>
+            />
           )}
           {subTab === 'grades' && canEdit && (
             <button
@@ -2260,6 +2275,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                               attendanceRate: att.rate,
                               termLabel: selectedTerm === 'all' ? 'Cumulative' : selectedTerm,
                               photoDataUrl,
+                              positionLabel: sectionPositionsByStudentId.get(stu.id),
+                              designOverride: pdfDesignSettings,
                             });
                           }}
                           className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-white border border-[#E5DFD3] hover:border-[#1B4332] px-3 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[38px]"
@@ -3260,28 +3277,21 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                               <ChevronDown className="w-3.5 h-3.5" />
                             )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
+                          <PdfExportButton
+                            compact
+                            label={test.gradedStudentsCount === 0 ? 'Blank Sheet PDF' : 'Result PDF'}
+                            designerTitle={`${test.title} — ${test.className}`}
+                            instituteName={bundle.institute.name}
+                            onExport={(designOverride) =>
                               exportClassTestMarksheetPdf({
                                 institute: bundle.institute,
                                 test,
                                 sectionStudents: sectionRoster,
                                 blankSheet: test.gradedStudentsCount === 0,
+                                designOverride,
                               })
                             }
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
-                            title={
-                              test.gradedStudentsCount === 0
-                                ? 'Download Blank Marksheet PDF'
-                                : 'Download Test Result Sheet PDF'
-                            }
-                          >
-                            <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
-                            <span>
-                              {test.gradedStudentsCount === 0 ? 'Blank Sheet PDF' : 'Result PDF'}
-                            </span>
-                          </button>
+                          />
                           <button
                             type="button"
                             onClick={() => handleExportSingleTestCsv(test)}

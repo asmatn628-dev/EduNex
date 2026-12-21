@@ -1590,6 +1590,50 @@ fun CampusApp() {
 
     // 8. Homework Add modal
     var showHomeworkDialog by remember { mutableStateOf(false) }
+    val pdfPrefs = remember { context.getSharedPreferences("edunex_pdf_design", android.content.Context.MODE_PRIVATE) }
+    var pdfDesignSettings by remember {
+        mutableStateOf(
+            PdfDesignSettings(
+                mode = pdfPrefs.getString("mode", "standard") ?: "standard",
+                paletteId = pdfPrefs.getString("paletteId", "forest-gold") ?: "forest-gold",
+                primaryColor = pdfPrefs.getString("primaryColor", "#1B4332") ?: "#1B4332",
+                secondaryColor = pdfPrefs.getString("secondaryColor", "#2D6A4F") ?: "#2D6A4F",
+                accentColor = pdfPrefs.getString("accentColor", "#D97706") ?: "#D97706",
+                tintColor = pdfPrefs.getString("tintColor", "#F3EFE6") ?: "#F3EFE6",
+                headerTextColor = pdfPrefs.getString("headerTextColor", "#FAF8F4") ?: "#FAF8F4",
+                multiColorRibbon = pdfPrefs.getBoolean("multiColorRibbon", true),
+                showStudentPositions = pdfPrefs.getBoolean("showStudentPositions", true),
+                highlightFailedRed = pdfPrefs.getBoolean("highlightFailedRed", true)
+            )
+        )
+    }
+    var showPdfOptionsDialog by remember { mutableStateOf(false) }
+    fun savePdfDesignSettings(next: PdfDesignSettings) {
+        pdfDesignSettings = next
+        pdfPrefs.edit()
+            .putString("mode", next.mode)
+            .putString("paletteId", next.paletteId)
+            .putString("primaryColor", next.primaryColor)
+            .putString("secondaryColor", next.secondaryColor)
+            .putString("accentColor", next.accentColor)
+            .putString("tintColor", next.tintColor)
+            .putString("headerTextColor", next.headerTextColor)
+            .putBoolean("multiColorRibbon", next.multiColorRibbon)
+            .putBoolean("showStudentPositions", next.showStudentPositions)
+            .putBoolean("highlightFailedRed", next.highlightFailedRed)
+            .apply()
+    }
+    fun computeClassPositionForStudent(studentId: String, classId: String): String? {
+        val peers = currentBundle.students.filter { it.classId == classId }
+        val pctByStudent = mutableMapOf<String, Double>()
+        for (peer in peers) {
+            val gList = currentBundle.grades.filter { it.studentId == peer.id }
+            if (gList.isNotEmpty()) {
+                pctByStudent[peer.id] = gList.map { it.percentage }.average()
+            }
+        }
+        return computeStudentPositionsByPct(pctByStudent)[studentId]
+    }
     var hwClassIdDraft by remember { mutableStateOf("") }
     var hwSubjectDraft by remember { mutableStateOf("") }
     var hwTitleDraft by remember { mutableStateOf("") }
@@ -2663,6 +2707,101 @@ fun CampusApp() {
             },
             dismissButton = {
                 TextButton(onClick = { showHomeworkDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showPdfOptionsDialog) {
+        var draftPdf by remember(showPdfOptionsDialog) { mutableStateOf(pdfDesignSettings) }
+        val paletteOptions = listOf(
+            Triple("forest-gold", "Forest", "#1B4332" to "#D97706"),
+            Triple("royal-indigo", "Indigo", "#1E1B4B" to "#F43F5E"),
+            Triple("crimson-slate", "Crimson", "#7F1D1D" to "#CA8A04"),
+            Triple("cobalt-sky", "Cobalt", "#1E3A8A" to "#10B981")
+        )
+        EduNexPopupDialog(
+            onDismissRequest = { showPdfOptionsDialog = false },
+            title = { Text("Pro PDF Export Options") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !draftPdf.isPro,
+                            onClick = { draftPdf = draftPdf.copy(mode = "standard") },
+                            label = { Text("Standard") }
+                        )
+                        FilterChip(
+                            selected = draftPdf.isPro,
+                            onClick = { draftPdf = draftPdf.copy(mode = "pro") },
+                            label = { Text("Pro Design") }
+                        )
+                    }
+                    Text("Color Theme", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        paletteOptions.forEach { (id, label, colors) ->
+                            FilterChip(
+                                selected = draftPdf.isPro && draftPdf.paletteId == id,
+                                onClick = {
+                                    draftPdf = draftPdf.copy(
+                                        mode = "pro",
+                                        paletteId = id,
+                                        primaryColor = colors.first,
+                                        accentColor = colors.second
+                                    )
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = HairlineBorder)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Show 1st, 2nd, 3rd Positions", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text("Rank students by % on report & result PDFs", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                        }
+                        Checkbox(
+                            checked = draftPdf.showStudentPositions,
+                            onCheckedChange = { draftPdf = draftPdf.copy(mode = "pro", showStudentPositions = it) }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Highlight Failed in Red", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text("Color failing students & rows red", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                        }
+                        Checkbox(
+                            checked = draftPdf.highlightFailedRed,
+                            onCheckedChange = { draftPdf = draftPdf.copy(mode = "pro", highlightFailedRed = it) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        savePdfDesignSettings(draftPdf)
+                        showPdfOptionsDialog = false
+                        actionNotice = if (draftPdf.isPro) "Pro PDF options saved." else "Standard PDF mode active."
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                ) { Text("Save Options", color = WarmCream) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPdfOptionsDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -4619,7 +4758,14 @@ fun CampusApp() {
                             ) { Text("WhatsApp") }
                             OutlinedButton(
                                 onClick = {
-                                    val file = PdfAndWhatsAppUtils.exportReportCardPdf(context, currentBundle.institute, stu, stuGrades)
+                                    val file = PdfAndWhatsAppUtils.exportReportCardPdf(
+                                        context,
+                                        currentBundle.institute,
+                                        stu,
+                                        stuGrades,
+                                        designSettings = pdfDesignSettings,
+                                        positionLabel = computeClassPositionForStudent(stu.id, stu.classId)
+                                    )
                                     PdfAndWhatsAppUtils.shareReportCardPdf(context, file, stu.fullName)
                                 },
                                 modifier = Modifier.weight(1f)
@@ -5505,7 +5651,9 @@ fun CampusApp() {
                                                     context,
                                                     currentBundle.institute,
                                                     stu,
-                                                    stuGrades
+                                                    stuGrades,
+                                                    designSettings = pdfDesignSettings,
+                                                    positionLabel = computeClassPositionForStudent(stu.id, stu.classId)
                                                 )
                                                 PdfAndWhatsAppUtils.shareReportCardPdf(context, file, stu.fullName)
                                             }) {
@@ -5910,6 +6058,34 @@ fun CampusApp() {
                                                     }
                                                 }
                                             }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                                OutlinedButton(
+                                                    onClick = { showPdfOptionsDialog = true },
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text(if (pdfDesignSettings.isPro) "Pro PDF: On" else "Pro PDF Style")
+                                                }
+                                                currentBundle.classes.firstOrNull()?.let { cls ->
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val secStudents = currentBundle.students.filter { it.classId == cls.id }
+                                                            val secGrades = currentBundle.grades.filter { it.classId == cls.id }
+                                                            val file = PdfAndWhatsAppUtils.exportSectionResultPdf(
+                                                                context,
+                                                                currentBundle.institute,
+                                                                cls,
+                                                                secStudents,
+                                                                secGrades,
+                                                                designSettings = pdfDesignSettings
+                                                            )
+                                                            PdfAndWhatsAppUtils.sharePdf(context, file, "Result Sheet - ${cls.name}")
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text("Result Sheet PDF")
+                                                    }
+                                                }
+                                            }
                                             currentBundle.students.firstOrNull()?.let { stu ->
                                                 OutlinedButton(
                                                     onClick = {
@@ -5918,7 +6094,9 @@ fun CampusApp() {
                                                             context,
                                                             currentBundle.institute,
                                                             stu,
-                                                            stuGrades
+                                                            stuGrades,
+                                                            designSettings = pdfDesignSettings,
+                                                            positionLabel = computeClassPositionForStudent(stu.id, stu.classId)
                                                         )
                                                         PdfAndWhatsAppUtils.shareReportCardPdf(context, file, stu.fullName)
                                                     },
