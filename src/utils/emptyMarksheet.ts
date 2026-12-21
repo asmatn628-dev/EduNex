@@ -950,3 +950,210 @@ export function buildBatchGradesFromDetectedReview(params: {
 
   return { entries, skippedInvalid };
 }
+
+export interface EmptyMarksheetVisibilityOptions {
+  includeLogo: boolean;
+  includeAdmissionNo: boolean;
+  includeTotalColumn: boolean;
+  includeRemarksColumn: boolean;
+  includeSubjectBreakdown: boolean;
+  includeDate: boolean;
+  includePageNumbers: boolean;
+  includeSummaryCards: boolean;
+  includeNote: boolean;
+  includeInvigilatorSignature: boolean;
+  includePrincipalSignature: boolean;
+}
+
+export const DEFAULT_MARKSHEET_VISIBILITY: EmptyMarksheetVisibilityOptions = {
+  includeLogo: true,
+  includeAdmissionNo: false,
+  includeTotalColumn: true,
+  includeRemarksColumn: true,
+  includeSubjectBreakdown: true,
+  includeDate: true,
+  includePageNumbers: true,
+  includeSummaryCards: true,
+  includeNote: true,
+  includeInvigilatorSignature: true,
+  includePrincipalSignature: true,
+};
+
+export function buildMarksheetMetaLine(params: {
+  subjectCount: number;
+  studentCount: number;
+  maxMarksMode: MarksheetMaxMarksMode;
+  sumCustomMax?: number;
+}): string {
+  const { subjectCount, studentCount, maxMarksMode, sumCustomMax } = params;
+  const maxLabel =
+    maxMarksMode === 'blank'
+      ? 'Full Marks: Write on upline'
+      : Number.isFinite(sumCustomMax) && (sumCustomMax || 0) > 0
+      ? `Full Marks: ${Math.round(sumCustomMax!)}`
+      : 'Full Marks: Printed on upline';
+  return `${subjectCount} Subject(s) · ${studentCount} Student(s) · ${maxLabel}`;
+}
+
+export function buildMarksheetSubtitle(params: {
+  label: string;
+  term?: string;
+  assessmentType?: string;
+  testDate?: string;
+  includeDate: boolean;
+}): string {
+  const { label, term, assessmentType, testDate, includeDate } = params;
+  const parts: string[] = [];
+  if (label.trim()) parts.push(label.trim());
+  if (term && term.trim()) parts.push(term.trim());
+  if (assessmentType && assessmentType.trim()) parts.push(assessmentType.trim().toUpperCase());
+  if (includeDate && testDate && testDate.trim()) parts.push(`Date: ${testDate.trim()}`);
+  return parts.join('  ·  ');
+}
+
+export interface MarksheetVerticalLayout {
+  headRow1H: number;
+  headRow2H: number;
+  autoRowH: number;
+  autoCellPadV: number;
+  noteBlockH: number;
+  sigBlockH: number;
+  footerReserve: number;
+  bottomReserve: number;
+  estimatedGroupHeight: number;
+  canFitOnSinglePage: boolean;
+}
+
+export function computeMarksheetVerticalLayout(params: {
+  pageH: number;
+  startY: number;
+  rowCount: number;
+  subjectCount: number;
+  includeNote: boolean;
+  includeInvigilatorSignature: boolean;
+  includePrincipalSignature: boolean;
+  hasFooter: boolean;
+  sectionHeadingH?: number;
+}): MarksheetVerticalLayout {
+  const {
+    pageH,
+    startY,
+    rowCount,
+    subjectCount,
+    includeNote,
+    includeInvigilatorSignature,
+    includePrincipalSignature,
+    hasFooter,
+    sectionHeadingH = 0,
+  } = params;
+
+  const hasAnySig = includeInvigilatorSignature || includePrincipalSignature;
+  const footerReserve = hasFooter ? 36 : 16;
+  const sigBlockH = hasAnySig ? 42 : 0;
+  const noteBlockH = includeNote ? 18 : 0;
+  // Minimum 8pt clear safety buffer between table bottom and note/signatures/footer
+  const bottomReserve = footerReserve + sigBlockH + noteBlockH + 8;
+
+  const headRow1H = subjectCount >= 8 ? 24 : 21;
+  const headRow2H = 18.5;
+  const safeRows = Math.max(1, rowCount);
+  const availBodyH = Math.max(80, pageH - startY - sectionHeadingH - headRow1H - headRow2H - bottomReserve);
+  const idealRowH = availBodyH / safeRows;
+  // Scale row height gracefully to fit page size cleanly (16pt min for compact A4 print, 25pt max for small sections)
+  const autoRowH = Math.max(16, Math.min(25, idealRowH >= 23 ? 23 : idealRowH));
+  const autoCellPadV = autoRowH <= 17.5 ? 2 : autoRowH <= 20 ? 3 : 4.4;
+  const estimatedGroupHeight = sectionHeadingH + headRow1H + headRow2H + safeRows * autoRowH;
+  const canFitOnSinglePage = startY + estimatedGroupHeight + bottomReserve <= pageH;
+
+  return {
+    headRow1H,
+    headRow2H,
+    autoRowH,
+    autoCellPadV,
+    noteBlockH,
+    sigBlockH,
+    footerReserve,
+    bottomReserve,
+    estimatedGroupHeight,
+    canFitOnSinglePage,
+  };
+}
+
+export interface MarksheetBottomPositions {
+  needsNewPage: boolean;
+  noteY: number | null;
+  sigLineY: number | null;
+  sigLabelY: number | null;
+  footerLineY: number;
+  footerTextY: number;
+}
+
+/**
+ * Computes exact, strictly non-overlapping Y coordinates for note, signature lines/labels,
+ * and footer below a rendered table. If available vertical space above the footer is
+ * insufficient, `needsNewPage` is true so callers place the block cleanly on a new page.
+ */
+export function computeMarksheetBottomPositions(params: {
+  pageH: number;
+  lastTableFinalY: number;
+  includeNote: boolean;
+  includeInvigilatorSignature: boolean;
+  includePrincipalSignature: boolean;
+  hasFooter: boolean;
+}): MarksheetBottomPositions {
+  const {
+    pageH,
+    lastTableFinalY,
+    includeNote,
+    includeInvigilatorSignature,
+    includePrincipalSignature,
+    hasFooter,
+  } = params;
+
+  const hasAnySig = includeInvigilatorSignature || includePrincipalSignature;
+  const footerLineY = pageH - 30;
+  const footerTextY = pageH - 16;
+  const bottomLimit = hasFooter ? footerLineY - 10 : pageH - 14;
+
+  const noteHeight = includeNote ? 16 : 0; // gap above + line height
+  const sigHeight = hasAnySig ? 40 : 0; // breathing space + line + label baseline
+  const required = noteHeight + sigHeight;
+
+  if (required === 0) {
+    return {
+      needsNewPage: false,
+      noteY: null,
+      sigLineY: null,
+      sigLabelY: null,
+      footerLineY,
+      footerTextY,
+    };
+  }
+
+  const needsNewPage = lastTableFinalY + required > bottomLimit;
+  const anchorY = needsNewPage ? 44 : lastTableFinalY;
+
+  let cursor = anchorY;
+  let noteY: number | null = null;
+  if (includeNote) {
+    noteY = cursor + 13;
+    cursor = noteY + 6;
+  }
+
+  let sigLineY: number | null = null;
+  let sigLabelY: number | null = null;
+  if (hasAnySig) {
+    sigLineY = cursor + 24;
+    sigLabelY = sigLineY + 12;
+  }
+
+  return {
+    needsNewPage,
+    noteY,
+    sigLineY,
+    sigLabelY,
+    footerLineY,
+    footerTextY,
+  };
+}
+

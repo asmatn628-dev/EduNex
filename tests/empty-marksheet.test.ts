@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildBatchGradesFromDetectedReview,
   buildMarksheetGroupRowSlots,
+  buildMarksheetMetaLine,
   buildMarksheetScopeOptions,
   buildMarksheetSubjectGroups,
+  buildMarksheetSubtitle,
   buildSectionBreakdownLines,
+  computeMarksheetBottomPositions,
+  computeMarksheetVerticalLayout,
+  DEFAULT_MARKSHEET_VISIBILITY,
   formatSubjectSectionBadge,
   getSectionExtraBlankCount,
   normalizeDetectedMarksheet,
@@ -380,5 +385,130 @@ describe('emptyMarksheet scoping and section breakdown', () => {
         { studentId: null, sectionLabel: 'B', isBlankExtra: true },
       ]
     );
+  });
+
+  it('exposes all PDF element visibility defaults including institute logo', () => {
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeLogo, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeAdmissionNo, false);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeTotalColumn, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeRemarksColumn, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeSubjectBreakdown, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeDate, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includePageNumbers, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeSummaryCards, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeNote, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includeInvigilatorSignature, true);
+    assert.equal(DEFAULT_MARKSHEET_VISIBILITY.includePrincipalSignature, true);
+  });
+
+  it('never includes "Empty Mark Sheet" text in PDF metadata line and respects includeDate flag', () => {
+    const blankMeta = buildMarksheetMetaLine({
+      subjectCount: 7,
+      studentCount: 28,
+      maxMarksMode: 'blank',
+    });
+    const customMeta = buildMarksheetMetaLine({
+      subjectCount: 6,
+      studentCount: 24,
+      maxMarksMode: 'custom',
+      sumCustomMax: 500,
+    });
+    assert.doesNotMatch(blankMeta, /empty mark sheet/i);
+    assert.doesNotMatch(customMeta, /empty mark sheet/i);
+    assert.match(blankMeta, /7 Subject\(s\)/);
+    assert.match(customMeta, /Full Marks: 500/);
+
+    const withDate = buildMarksheetSubtitle({
+      label: 'Class 10 - Section A',
+      term: 'Term 3',
+      assessmentType: 'midterm',
+      testDate: '2026-12-21',
+      includeDate: true,
+    });
+    const withoutDate = buildMarksheetSubtitle({
+      label: 'Class 10 - Section A',
+      term: 'Term 3',
+      assessmentType: 'midterm',
+      testDate: '2026-12-21',
+      includeDate: false,
+    });
+    assert.match(withDate, /Date: 2026-12-21/);
+    assert.doesNotMatch(withoutDate, /Date:/);
+    assert.doesNotMatch(withoutDate, /2026-12-21/);
+  });
+
+  it('scales row heights within safe bounds and expands bottom reserve based on visible elements', () => {
+    const full = computeMarksheetVerticalLayout({
+      pageH: 595,
+      startY: 110,
+      rowCount: 30,
+      subjectCount: 7,
+      includeNote: true,
+      includeInvigilatorSignature: true,
+      includePrincipalSignature: true,
+      hasFooter: true,
+      sectionHeadingH: 24,
+    });
+    const bare = computeMarksheetVerticalLayout({
+      pageH: 595,
+      startY: 110,
+      rowCount: 30,
+      subjectCount: 7,
+      includeNote: false,
+      includeInvigilatorSignature: false,
+      includePrincipalSignature: false,
+      hasFooter: false,
+      sectionHeadingH: 24,
+    });
+
+    assert.ok(full.autoRowH >= 16 && full.autoRowH <= 25);
+    assert.ok(bare.autoRowH >= 16 && bare.autoRowH <= 25);
+    assert.ok(full.bottomReserve > bare.bottomReserve);
+    assert.equal(bare.noteBlockH, 0);
+    assert.equal(bare.sigBlockH, 0);
+  });
+
+  it('enforces strictly non-overlapping vertical positions and requests a new page when table ends near bottom', () => {
+    const pageH = 595;
+    const fits = computeMarksheetBottomPositions({
+      pageH,
+      lastTableFinalY: 420,
+      includeNote: true,
+      includeInvigilatorSignature: true,
+      includePrincipalSignature: true,
+      hasFooter: true,
+    });
+    assert.equal(fits.needsNewPage, false);
+    assert.ok(fits.noteY !== null && fits.sigLineY !== null && fits.sigLabelY !== null);
+    assert.ok(420 < fits.noteY!);
+    assert.ok(fits.noteY! < fits.sigLineY!);
+    assert.ok(fits.sigLineY! < fits.sigLabelY!);
+    assert.ok(fits.sigLabelY! < fits.footerLineY);
+    assert.ok(fits.footerLineY < fits.footerTextY);
+    assert.ok(fits.footerTextY < pageH);
+
+    const overflow = computeMarksheetBottomPositions({
+      pageH,
+      lastTableFinalY: 540,
+      includeNote: true,
+      includeInvigilatorSignature: true,
+      includePrincipalSignature: true,
+      hasFooter: true,
+    });
+    assert.equal(overflow.needsNewPage, true);
+    assert.ok(overflow.noteY !== null && overflow.sigLineY !== null && overflow.sigLabelY !== null);
+    assert.ok(overflow.sigLabelY! < overflow.footerLineY);
+
+    const none = computeMarksheetBottomPositions({
+      pageH,
+      lastTableFinalY: 540,
+      includeNote: false,
+      includeInvigilatorSignature: false,
+      includePrincipalSignature: false,
+      hasFooter: true,
+    });
+    assert.equal(none.needsNewPage, false);
+    assert.equal(none.noteY, null);
+    assert.equal(none.sigLineY, null);
   });
 });

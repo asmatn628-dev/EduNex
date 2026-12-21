@@ -20,7 +20,7 @@ import type {
   GradeRecord,
   InstituteBundle,
 } from '../types/school';
-import { exportEmptyMarkSheetPdf } from '../services/pdfGenerator';
+import { exportEmptyMarkSheetPdf, resolveInstituteLogoDataUrl } from '../services/pdfGenerator';
 import { usePdfDesign } from '../context/PdfDesignContext';
 import type { ResolvedClassTest } from '../utils/classTests';
 import {
@@ -29,6 +29,7 @@ import {
   buildMarksheetScopeOptions,
   buildMarksheetSubjectGroups,
   buildSectionBreakdownLines,
+  DEFAULT_MARKSHEET_VISIBILITY,
   formatSubjectSectionBadge,
   getSectionExtraBlankCount,
   getShortSectionLabel,
@@ -209,13 +210,48 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
   const [customMaxByKey, setCustomMaxByKey] = useState<Record<string, string>>({});
   const [applyAllMax, setApplyAllMax] = useState('50');
 
-  // Layout options
+  // Layout & PDF element visibility options
   const [classLayout, setClassLayout] = useState<MarksheetClassLayout>('combined');
-  const [includeAdmissionNo, setIncludeAdmissionNo] = useState(false);
-  const [includeTotalColumn, setIncludeTotalColumn] = useState(true);
-  const [includeRemarksColumn, setIncludeRemarksColumn] = useState(true);
+  const [includeLogo, setIncludeLogo] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeLogo);
+  const [customLogoOverride, setCustomLogoOverride] = useState<string | null>(null);
+  const [includeAdmissionNo, setIncludeAdmissionNo] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeAdmissionNo);
+  const [includeTotalColumn, setIncludeTotalColumn] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeTotalColumn);
+  const [includeRemarksColumn, setIncludeRemarksColumn] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeRemarksColumn);
+  const [includeSubjectBreakdown, setIncludeSubjectBreakdown] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeSubjectBreakdown);
+  const [includeDate, setIncludeDate] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeDate);
+  const [includePageNumbers, setIncludePageNumbers] = useState(DEFAULT_MARKSHEET_VISIBILITY.includePageNumbers);
+  const [includeSummaryCards, setIncludeSummaryCards] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeSummaryCards);
+  const [includeNote, setIncludeNote] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeNote);
+  const [includeInvigilatorSignature, setIncludeInvigilatorSignature] = useState(DEFAULT_MARKSHEET_VISIBILITY.includeInvigilatorSignature);
+  const [includePrincipalSignature, setIncludePrincipalSignature] = useState(DEFAULT_MARKSHEET_VISIBILITY.includePrincipalSignature);
   const [extraBlankRows, setExtraBlankRows] = useState(2);
   const [extraBlankRowsBySection, setExtraBlankRowsBySection] = useState<Record<string, number>>({});
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const [resolvedLogoPreview, setResolvedLogoPreview] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void resolveInstituteLogoDataUrl(bundle.institute, token, customLogoOverride).then((url) => {
+      if (!cancelled) setResolvedLogoPreview(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bundle.institute, token, customLogoOverride]);
+
+  const handlePickCustomLogo = (file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onNotify?.('Please select an image file (PNG, JPG, WebP, or SVG) for the logo.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setCustomLogoOverride(String(reader.result));
+      setIncludeLogo(true);
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Reset subject selection & section blank rows cleanly whenever the scope changes
   useEffect(() => {
@@ -357,11 +393,15 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
     });
   };
 
-  const runPdfExport = (
+  const runPdfExport = async (
     designMode: 'standard' | 'pro',
     designOverride?: Partial<typeof pdfSettings> | null
   ) => {
     if (!scope || selectedSubjects.length === 0) return;
+    const logoDataUrl = includeLogo
+      ? resolvedLogoPreview ||
+        (await resolveInstituteLogoDataUrl(bundle.institute, token, customLogoOverride))
+      : null;
     exportEmptyMarkSheetPdf({
       institute: bundle.institute,
       scope,
@@ -375,9 +415,18 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
         maxMarksMode,
         customMaxMarksBySubject: numericMaxByKey,
         classLayout,
+        includeLogo,
+        logoDataUrl,
         includeAdmissionNo,
         includeTotalColumn,
         includeRemarksColumn,
+        includeSubjectBreakdown,
+        includeDate,
+        includePageNumbers,
+        includeSummaryCards,
+        includeNote,
+        includeInvigilatorSignature,
+        includePrincipalSignature,
         extraBlankRows,
         extraBlankRowsBySection,
         designMode,
@@ -385,7 +434,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
       designOverride: designOverride || pdfSettings,
     });
     onNotify?.(
-      `${designMode === 'standard' ? 'Simple' : 'Pro'} empty mark sheet PDF downloaded for ${scope.label}.`
+      `${designMode === 'standard' ? 'Simple' : 'Pro'} mark sheet PDF downloaded for ${scope.label}.`
     );
   };
 
@@ -1238,8 +1287,127 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
       {/* MODE 1: PRINT EMPTY SHEET */}
       {mode === 'print' && (
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4 text-xs text-[#1E293B]">
+          {/* PDF Element Visibility & Logo Selection */}
+          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[#1E293B]">
+                  PDF Sheet Elements (Include or Hide)
+                </h3>
+                <p className="text-[11px] text-[#526071] mt-0.5">
+                  Choose exactly which sections, columns, logo, date, page numbers, and signature lines print on the PDF.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncludeLogo(true);
+                    setIncludeAdmissionNo(false);
+                    setIncludeTotalColumn(true);
+                    setIncludeRemarksColumn(true);
+                    setIncludeSubjectBreakdown(true);
+                    setIncludeDate(true);
+                    setIncludePageNumbers(true);
+                    setIncludeSummaryCards(true);
+                    setIncludeNote(true);
+                    setIncludeInvigilatorSignature(true);
+                    setIncludePrincipalSignature(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#1B4332]"
+                >
+                  All On
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncludeLogo(false);
+                    setIncludeAdmissionNo(false);
+                    setIncludeTotalColumn(false);
+                    setIncludeRemarksColumn(false);
+                    setIncludeSubjectBreakdown(false);
+                    setIncludeDate(false);
+                    setIncludePageNumbers(false);
+                    setIncludeSummaryCards(false);
+                    setIncludeNote(false);
+                    setIncludeInvigilatorSignature(false);
+                    setIncludePrincipalSignature(false);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#526071]"
+                >
+                  Table Only
+                </button>
+              </div>
+            </div>
+
+            {/* Institute Logo Toggle + Optional Custom Logo Picker */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E5DFD3] bg-white px-3 py-2.5">
+              <div className="flex items-center gap-3 min-w-0">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#1E293B] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeLogo}
+                    onChange={(e) => setIncludeLogo(e.target.checked)}
+                    className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                  />
+                  <span>Institute Logo</span>
+                </label>
+                {includeLogo && (
+                  <div className="flex items-center gap-2">
+                    {resolvedLogoPreview ? (
+                      <img
+                        src={resolvedLogoPreview}
+                        alt="Institute logo preview"
+                        className="w-7 h-7 rounded-md object-contain border border-[#E5DFD3] bg-white p-0.5"
+                      />
+                    ) : (
+                      <span className="w-7 h-7 rounded-md bg-[#1B4332] text-[#FAF8F4] text-[10px] font-bold flex items-center justify-center">
+                        {(bundle.institute.name || 'EN')
+                          .split(/\s+/)
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((w) => w[0]?.toUpperCase() || '')
+                          .join('')}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-[#526071] truncate max-w-[160px]">
+                      {customLogoOverride ? 'Custom PDF logo' : bundle.institute.logoUrl ? 'Saved institute logo' : 'Initials badge'}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handlePickCustomLogo(e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  onClick={() => logoInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#1B4332]"
+                >
+                  {customLogoOverride ? 'Change Logo' : 'Select Logo'}
+                </button>
+                {customLogoOverride && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomLogoOverride(null);
+                      if (logoInputRef.current) logoInputRef.current.value = '';
+                    }}
+                    className="px-2 py-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#526071]"
+                  >
+                    Use Saved
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Granular Element Checkboxes */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2 text-xs text-[#1E293B]">
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1247,7 +1415,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                   onChange={(e) => setIncludeAdmissionNo(e.target.checked)}
                   className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
                 />
-                <span>Admission No</span>
+                <span>Admission No Column</span>
               </label>
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
@@ -1267,44 +1435,109 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                 />
                 <span>Remarks Column</span>
               </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeSubjectBreakdown}
+                  onChange={(e) => setIncludeSubjectBreakdown(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                />
+                <span>SUBJECT BREAKDOWN BY SECTION</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeSummaryCards}
+                  onChange={(e) => setIncludeSummaryCards(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                />
+                <span>Summary Cards (Pro)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeDate}
+                  onChange={(e) => setIncludeDate(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                />
+                <span>Date</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includePageNumbers}
+                  onChange={(e) => setIncludePageNumbers(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                />
+                <span>Page No</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeNote}
+                  onChange={(e) => setIncludeNote(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                />
+                <span>Instructions Note</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeInvigilatorSignature}
+                  onChange={(e) => setIncludeInvigilatorSignature(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                />
+                <span>Subject / Invigilating Teacher</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includePrincipalSignature}
+                  onChange={(e) => setIncludePrincipalSignature(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#1B4332] focus:ring-[#1B4332]"
+                />
+                <span>Principal / Exam Controller</span>
+              </label>
             </div>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={!scope || selectedSubjects.length === 0}
-                onClick={() => runPdfExport('standard')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#1E293B]/20 bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] disabled:opacity-40 whitespace-nowrap"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                <span>Print Simple PDF</span>
-              </button>
-              <button
-                type="button"
-                disabled={!scope || selectedSubjects.length === 0}
-                onClick={() => runPdfExport('pro')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-40 whitespace-nowrap"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                <span>Print Pro PDF</span>
-              </button>
-              <button
-                type="button"
-                disabled={!scope || selectedSubjects.length === 0}
-                onClick={() =>
-                  openPdfDesigner({
-                    title: `Empty Mark Sheet — ${scope?.label || ''}`,
-                    instituteName: bundle.institute.name,
-                    onExport: (active) => runPdfExport(active.mode, active),
-                  })
-                }
-                title="Customize Pro colors, layout & font"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1B4332] disabled:opacity-40 whitespace-nowrap"
-              >
-                <Palette className="w-3.5 h-3.5" />
-                <span>Customize Pro</span>
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={!scope || selectedSubjects.length === 0}
+              onClick={() => void runPdfExport('standard')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#1E293B]/20 bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] disabled:opacity-40 whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Print Simple PDF</span>
+            </button>
+            <button
+              type="button"
+              disabled={!scope || selectedSubjects.length === 0}
+              onClick={() => void runPdfExport('pro')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-40 whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Print Pro PDF</span>
+            </button>
+            <button
+              type="button"
+              disabled={!scope || selectedSubjects.length === 0}
+              onClick={() =>
+                openPdfDesigner({
+                  title: `Mark Sheet — ${scope?.label || ''}`,
+                  instituteName: bundle.institute.name,
+                  onExport: (active) => {
+                    void runPdfExport(active.mode, active);
+                  },
+                })
+              }
+              title="Customize Pro colors, layout & font"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1B4332] disabled:opacity-40 whitespace-nowrap"
+            >
+              <Palette className="w-3.5 h-3.5" />
+              <span>Customize Pro</span>
+            </button>
           </div>
 
           {/* Live Sheet Preview — One Clean Table per Distinct Subject Group (Zero N/A Columns) */}

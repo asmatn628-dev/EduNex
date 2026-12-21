@@ -244,8 +244,17 @@ fun MarkSheetsDialog(
     var applyAllMaxText by remember { mutableStateOf("100") }
     var customMaxByKey by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var separatePagePerSection by remember { mutableStateOf(false) }
+    var includeLogo by remember { mutableStateOf(true) }
+    var customLogoDataUrl by remember { mutableStateOf<String?>(null) }
+    var includeAdmissionNo by remember { mutableStateOf(false) }
     var includeTotalColumn by remember { mutableStateOf(true) }
     var includeRemarksColumn by remember { mutableStateOf(true) }
+    var includeSubjectBreakdown by remember { mutableStateOf(true) }
+    var includeDate by remember { mutableStateOf(true) }
+    var includePageNumbers by remember { mutableStateOf(true) }
+    var includeNote by remember { mutableStateOf(true) }
+    var includeInvigilatorSignature by remember { mutableStateOf(true) }
+    var includePrincipalSignature by remember { mutableStateOf(true) }
     var extraBlankRows by remember { mutableStateOf(2) }
     var extraBlankRowsBySection by remember(selectedScopeVal) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var selectedTestId by remember(selectedScopeVal) { mutableStateOf<String?>(null) }
@@ -497,6 +506,19 @@ fun MarkSheetsDialog(
         }
     }
 
+    val logoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val dataUrl = PdfAndWhatsAppUtils.compressImageUriToDataUrl(context, uri, maxSize = 240)
+            if (dataUrl != null) {
+                customLogoDataUrl = dataUrl
+                includeLogo = true
+                Toast.makeText(context, "Institute logo selected for PDF.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Could not load the selected logo image.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun exportPdf(designMode: String) {
         if (selectedSubjects.isEmpty()) {
             Toast.makeText(context, "Select at least one subject first.", Toast.LENGTH_SHORT).show()
@@ -519,7 +541,7 @@ fun MarkSheetsDialog(
                 subjectSectionIdsMap = subjectSectionIdsMap,
                 customSubjectKeys = customSubjectKeys,
                 sectionBreakdowns = sectionBreakdowns,
-                title = sheetTitle.ifBlank { "Empty Mark Sheet" },
+                title = sheetTitle.ifBlank { "Mark Sheet" },
                 term = term,
                 assessmentType = assessmentType,
                 testDate = testDate,
@@ -531,14 +553,23 @@ fun MarkSheetsDialog(
                 extraBlankRows = extraBlankRows,
                 extraBlankRowsBySection = extraBlankRowsBySection,
                 designMode = designMode,
-                designSettings = pdfDesignSettings
+                designSettings = pdfDesignSettings,
+                includeLogo = includeLogo,
+                logoDataUrl = customLogoDataUrl ?: bundle.institute.logoUrl,
+                includeAdmissionNo = includeAdmissionNo,
+                includeSubjectBreakdown = includeSubjectBreakdown,
+                includeDate = includeDate,
+                includePageNumbers = includePageNumbers,
+                includeNote = includeNote,
+                includeInvigilatorSignature = includeInvigilatorSignature,
+                includePrincipalSignature = includePrincipalSignature
             )
         }.onSuccess { file ->
             val styleLabel = if (designMode == "pro") "Pro" else "Simple"
             PdfAndWhatsAppUtils.sharePdf(
                 context,
                 file,
-                "${sheetTitle.ifBlank { "Empty Mark Sheet" }} ($styleLabel)"
+                "${sheetTitle.ifBlank { "Mark Sheet" }} ($styleLabel)"
             )
         }.onFailure { err ->
             Toast.makeText(context, err.message ?: "Failed to generate PDF.", Toast.LENGTH_SHORT).show()
@@ -1106,22 +1137,93 @@ fun MarkSheetsDialog(
                                     modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Sheet Options", fontWeight = FontWeight.SemiBold, color = SlateInk)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Include Total Column", color = SlateInk)
-                                        Switch(checked = includeTotalColumn, onCheckedChange = { includeTotalColumn = it })
+                                        Text("PDF Sheet Elements", fontWeight = FontWeight.SemiBold, color = SlateInk)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(onClick = {
+                                                includeLogo = true
+                                                includeAdmissionNo = true
+                                                includeTotalColumn = true
+                                                includeRemarksColumn = true
+                                                includeSubjectBreakdown = true
+                                                includeDate = true
+                                                includePageNumbers = true
+                                                includeNote = true
+                                                includeInvigilatorSignature = true
+                                                includePrincipalSignature = true
+                                            }) { Text("All On") }
+                                            TextButton(onClick = {
+                                                includeLogo = false
+                                                includeAdmissionNo = false
+                                                includeTotalColumn = false
+                                                includeRemarksColumn = false
+                                                includeSubjectBreakdown = false
+                                                includeDate = false
+                                                includePageNumbers = false
+                                                includeNote = false
+                                                includeInvigilatorSignature = false
+                                                includePrincipalSignature = false
+                                            }) { Text("Table Only") }
+                                        }
                                     }
+
+                                    // Institute Logo selection row
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(WarmParchment, RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Include Remarks Column", color = SlateInk)
-                                        Switch(checked = includeRemarksColumn, onCheckedChange = { includeRemarksColumn = it })
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Institute Logo", fontWeight = FontWeight.Medium, color = SlateInk)
+                                            Text(
+                                                when {
+                                                    customLogoDataUrl != null -> "Custom logo selected"
+                                                    bundle.institute.logoUrl.isNotBlank() -> "Using saved institute logo"
+                                                    else -> "Uses institute initials badge"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SlateMuted
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                TextButton(onClick = { logoPickerLauncher.launch("image/*") }) {
+                                                    Text(if (customLogoDataUrl != null || bundle.institute.logoUrl.isNotBlank()) "Change Logo" else "Select Logo")
+                                                }
+                                                if (customLogoDataUrl != null) {
+                                                    TextButton(onClick = { customLogoDataUrl = null }) {
+                                                        Text("Use Saved")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Switch(checked = includeLogo, onCheckedChange = { includeLogo = it })
+                                    }
+
+                                    listOf(
+                                        Triple("Admission No Column", includeAdmissionNo) { v: Boolean -> includeAdmissionNo = v },
+                                        Triple("Include Total Column", includeTotalColumn) { v: Boolean -> includeTotalColumn = v },
+                                        Triple("Include Remarks Column", includeRemarksColumn) { v: Boolean -> includeRemarksColumn = v },
+                                        Triple("Subject Breakdown by Section", includeSubjectBreakdown) { v: Boolean -> includeSubjectBreakdown = v },
+                                        Triple("Show Date", includeDate) { v: Boolean -> includeDate = v },
+                                        Triple("Show Page Numbers", includePageNumbers) { v: Boolean -> includePageNumbers = v },
+                                        Triple("Instructions Note", includeNote) { v: Boolean -> includeNote = v },
+                                        Triple("Subject / Invigilating Teacher", includeInvigilatorSignature) { v: Boolean -> includeInvigilatorSignature = v },
+                                        Triple("Principal / Exam Controller", includePrincipalSignature) { v: Boolean -> includePrincipalSignature = v }
+                                    ).forEach { (label, checked, onChange) ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(label, color = SlateInk, modifier = Modifier.weight(1f))
+                                            Switch(checked = checked, onCheckedChange = onChange)
+                                        }
                                     }
                                     if (scopedSections.size > 1) {
                                         val perSecValues = scopedSections.map {

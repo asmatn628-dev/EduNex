@@ -530,7 +530,16 @@ object PdfAndWhatsAppUtils {
         extraBlankRows: Int,
         extraBlankRowsBySection: Map<String, Int> = emptyMap(),
         designMode: String, // "standard" | "pro"
-        designSettings: PdfDesignSettings = PdfDesignSettings()
+        designSettings: PdfDesignSettings = PdfDesignSettings(),
+        includeLogo: Boolean = true,
+        logoDataUrl: String? = null,
+        includeAdmissionNo: Boolean = false,
+        includeSubjectBreakdown: Boolean = true,
+        includeDate: Boolean = true,
+        includePageNumbers: Boolean = true,
+        includeNote: Boolean = true,
+        includeInvigilatorSignature: Boolean = true,
+        includePrincipalSignature: Boolean = true
     ): File {
         val isPro = designMode == "pro"
         val primaryInt = if (isPro) parseHexColor(designSettings.primaryColor, Color.rgb(27, 67, 50)) else Color.rgb(30, 41, 59)
@@ -540,8 +549,18 @@ object PdfAndWhatsAppUtils {
         val headerTextInt = if (isPro) parseHexColor(designSettings.headerTextColor, Color.rgb(250, 248, 244)) else Color.rgb(15, 23, 42)
         val inkInt = Color.rgb(30, 41, 59)
         val mutedInt = Color.rgb(82, 96, 113)
-        val naBgInt = Color.rgb(226, 232, 240)
-        val naTextInt = Color.rgb(100, 116, 139)
+        val altFill = Paint().apply { color = Color.rgb(248, 250, 252) }
+
+        val effectiveLogoBmp = if (includeLogo) {
+            decodeDataUrlBitmap(logoDataUrl?.takeIf { it.isNotBlank() } ?: institute.logoUrl)
+        } else null
+        val instituteInitials = institute.name
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifBlank { "MS" }
 
         val useSeparate = isFullClassMultiSection && separatePagePerSection
         val maxSubCount = if (useSeparate) {
@@ -554,7 +573,7 @@ object PdfAndWhatsAppUtils {
         } else {
             selectedSubjects.size
         }
-        val landscape = (maxSubCount + if (includeRemarksColumn) 1 else 0) >= 5
+        val landscape = (maxSubCount + (if (includeRemarksColumn) 1 else 0) + (if (includeAdmissionNo) 1 else 0)) >= 5
         val pageW = if (landscape) 842 else 595
         val pageH = if (landscape) 595 else 842
         val marginX = 28f
@@ -563,34 +582,15 @@ object PdfAndWhatsAppUtils {
         val pdf = PdfDocument()
         var pageNum = 0
 
-        val cornerPaint = Paint().apply {
-            color = Color.rgb(148, 163, 184)
-            strokeWidth = 0.9f
-            style = Paint.Style.STROKE
-        }
-        fun drawCorners(canvas: android.graphics.Canvas) {
-            val ins = 12f
-            val arm = 10f
-            canvas.drawLine(ins, ins, ins + arm, ins, cornerPaint)
-            canvas.drawLine(ins, ins, ins, ins + arm, cornerPaint)
-            canvas.drawLine(pageW - ins - arm, ins, pageW - ins, ins, cornerPaint)
-            canvas.drawLine(pageW - ins, ins, pageW - ins, ins + arm, cornerPaint)
-            canvas.drawLine(ins, pageH - ins, ins + arm, pageH - ins, cornerPaint)
-            canvas.drawLine(ins, pageH - ins - arm, ins, pageH - ins, cornerPaint)
-            canvas.drawLine(pageW - ins - arm, pageH - ins, pageW - ins, pageH - ins, cornerPaint)
-            canvas.drawLine(pageW - ins, pageH - ins - arm, pageW - ins, pageH - ins, cornerPaint)
-        }
-
         val gridPaint = Paint().apply {
             color = if (isPro) primaryInt else Color.rgb(71, 85, 105)
-            alpha = if (isPro) 90 else 255
+            alpha = if (isPro) 95 else 255
             strokeWidth = 0.7f
             style = Paint.Style.STROKE
         }
         val headFill = Paint().apply { color = if (isPro) primaryInt else tintInt }
         val uplineFill = Paint().apply { color = if (isPro) tintInt else Color.WHITE }
-        val naFill = Paint().apply { color = naBgInt }
-        val altFill = Paint().apply { color = Color.rgb(248, 250, 252) }
+        val sectionBarFill = Paint().apply { color = if (isPro) tintInt else Color.rgb(241, 245, 249) }
         val headTextPaint = Paint().apply {
             color = headerTextInt
             textSize = 8.2f
@@ -629,12 +629,231 @@ object PdfAndWhatsAppUtils {
             return "$cut…"
         }
 
+        fun wrapTextLines(text: String, maxW: Float, paint: Paint): List<String> {
+            val clean = text.trim()
+            if (clean.isEmpty()) return emptyList()
+            if (paint.measureText(clean) <= maxW) return listOf(clean)
+            val words = clean.split(Regex("\\s+"))
+            val lines = mutableListOf<String>()
+            var current = ""
+            for (word in words) {
+                val candidate = if (current.isEmpty()) word else "$current $word"
+                if (paint.measureText(candidate) <= maxW) {
+                    current = candidate
+                } else {
+                    if (current.isNotEmpty()) lines.add(current)
+                    current = if (paint.measureText(word) <= maxW) word else fitText(word, maxW, paint)
+                }
+            }
+            if (current.isNotEmpty()) lines.add(current)
+            return lines
+        }
+
+        fun drawLogoSlot(canvas: android.graphics.Canvas, left: Float, top: Float, size: Float) {
+            val rect = RectF(left, top, left + size, top + size)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isPro) accentInt else Color.rgb(148, 163, 184)
+                strokeWidth = 1f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawRoundRect(rect, 5f, 5f, bgPaint)
+            if (effectiveLogoBmp != null) {
+                val pad = 2.5f
+                val maxInner = size - pad * 2f
+                val bw = effectiveLogoBmp.width.coerceAtLeast(1).toFloat()
+                val bh = effectiveLogoBmp.height.coerceAtLeast(1).toFloat()
+                val scale = minOf(maxInner / bw, maxInner / bh)
+                val dw = bw * scale
+                val dh = bh * scale
+                val dstLeft = left + (size - dw) / 2f
+                val dstTop = top + (size - dh) / 2f
+                val dst = RectF(dstLeft, dstTop, dstLeft + dw, dstTop + dh)
+                canvas.drawBitmap(effectiveLogoBmp, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            } else {
+                val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (isPro) secondaryInt else Color.rgb(51, 65, 85) }
+                canvas.drawRoundRect(RectF(left + 2f, top + 2f, left + size - 2f, top + size - 2f), 4f, 4f, badgeFill)
+                val initPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = size * 0.38f
+                    isFakeBoldText = true
+                }
+                val tw = initPaint.measureText(instituteInitials)
+                canvas.drawText(
+                    instituteInitials,
+                    left + (size - tw) / 2f,
+                    top + (size + initPaint.textSize * 0.72f) / 2f,
+                    initPaint
+                )
+            }
+            canvas.drawRoundRect(rect, 5f, 5f, borderPaint)
+        }
+
+        val cleanTitle = title.trim().ifBlank { "Mark Sheet" }
+
+        fun drawFooter(canvas: android.graphics.Canvas, currentPageNum: Int) {
+            val footerLineY = pageH - 28f
+            val footerTextY = pageH - 14f
+            canvas.drawLine(marginX, footerLineY, pageW - marginX, footerLineY, Paint().apply {
+                color = Color.rgb(203, 213, 225)
+                strokeWidth = 0.6f
+            })
+            val leftParts = mutableListOf(institute.name, cleanTitle)
+            if (includeDate && testDate.isNotBlank()) leftParts.add(testDate.trim())
+            val leftText = fitText(leftParts.joinToString(" · "), availW - 80f, mutedPaint)
+            canvas.drawText(leftText, marginX, footerTextY, mutedPaint)
+            if (includePageNumbers) {
+                val pageLbl = "Page $currentPageNum"
+                canvas.drawText(pageLbl, pageW - marginX - mutedPaint.measureText(pageLbl), footerTextY, mutedPaint)
+            }
+        }
+
+        fun drawPageHeader(
+            canvas: android.graphics.Canvas,
+            groupTitle: String,
+            groupSubtitle: String,
+            metaLine: String
+        ): Float {
+            val logoSize = if (includeLogo) (if (isPro) 38f else 34f) else 0f
+            val textX = if (includeLogo) marginX + logoSize + 10f else marginX
+            val textMaxW = if (includeLogo) availW - logoSize - 10f else availW
+
+            if (isPro) {
+                val tPaint = Paint().apply { color = headerTextInt; textSize = 13.5f; isFakeBoldText = true; isAntiAlias = true }
+                val sPaint = Paint().apply { color = headerTextInt; textSize = 8.4f; isAntiAlias = true }
+                val titleLines = wrapTextLines("${institute.name} — $groupTitle", textMaxW, tPaint).take(2)
+                val subLines = wrapTextLines(groupSubtitle, textMaxW, sPaint).take(2)
+                val metaLines = wrapTextLines(metaLine, textMaxW, sPaint).take(1)
+                val textBlockH = titleLines.size * 15f + subLines.size * 11f + metaLines.size * 11f + 4f
+                val hdrH = maxOf(64f, maxOf(logoSize + 20f, textBlockH + 20f))
+
+                canvas.drawRect(0f, 0f, pageW.toFloat(), hdrH, Paint().apply { color = primaryInt })
+                drawMultiColorRibbon(canvas, hdrH, pageW.toFloat(), 4f, designSettings.copy(mode = "pro"))
+                if (includeLogo) {
+                    drawLogoSlot(canvas, marginX, (hdrH - logoSize) / 2f, logoSize)
+                }
+                var ty = 12f + 12f
+                titleLines.forEach { ln ->
+                    canvas.drawText(ln, textX, ty, tPaint)
+                    ty += 15f
+                }
+                subLines.forEach { ln ->
+                    canvas.drawText(ln, textX, ty - 2f, sPaint)
+                    ty += 11f
+                }
+                metaLines.forEach { ln ->
+                    canvas.drawText(ln, textX, ty - 1f, sPaint)
+                    ty += 11f
+                }
+                return hdrH + 14f
+            } else {
+                canvas.drawLine(marginX, 20f, pageW - marginX, 20f, Paint().apply { color = inkInt; strokeWidth = 1.2f })
+                val tPaint = Paint().apply { color = inkInt; textSize = 13f; isFakeBoldText = true; isAntiAlias = true }
+                val rPaint = Paint().apply { color = inkInt; textSize = 9.5f; isFakeBoldText = true; isAntiAlias = true }
+                val subPaint = Paint().apply { color = mutedInt; textSize = 8.2f; isAntiAlias = true }
+                val rightTitleW = rPaint.measureText(groupTitle) + 12f
+                val instMaxW = maxOf(80f, textMaxW - minOf(rightTitleW, textMaxW * 0.42f))
+                val instLines = wrapTextLines(institute.name, instMaxW, tPaint).take(2)
+                val subLines = wrapTextLines(groupSubtitle, textMaxW, subPaint).take(2)
+                val metaLines = wrapTextLines(metaLine, textMaxW, subPaint).take(1)
+                val topPad = 27f
+                val contentH = maxOf(logoSize, instLines.size * 15f + subLines.size * 10.5f + metaLines.size * 10.5f + 2f)
+                if (includeLogo) {
+                    drawLogoSlot(canvas, marginX, topPad + (contentH - logoSize) / 2f, logoSize)
+                }
+                var ty = topPad + 12f
+                instLines.forEach { ln ->
+                    canvas.drawText(ln, textX, ty, tPaint)
+                    ty += 15f
+                }
+                canvas.drawText(
+                    fitText(groupTitle, textMaxW * 0.42f, rPaint),
+                    pageW - marginX - minOf(rPaint.measureText(groupTitle), textMaxW * 0.42f),
+                    topPad + 12f,
+                    rPaint
+                )
+                subLines.forEach { ln ->
+                    canvas.drawText(ln, textX, ty - 2f, subPaint)
+                    ty += 10.5f
+                }
+                metaLines.forEach { ln ->
+                    canvas.drawText(ln, textX, ty - 1f, subPaint)
+                    ty += 10.5f
+                }
+                val ruleY = topPad + contentH + 7f
+                canvas.drawLine(marginX, ruleY, pageW - marginX, ruleY, Paint().apply { color = Color.rgb(148, 163, 184); strokeWidth = 0.7f })
+                return ruleY + 10f
+            }
+        }
+
+        fun drawSectionHeadingBar(
+            canvas: android.graphics.Canvas,
+            topY: Float,
+            headingLabel: String,
+            detailLabel: String
+        ): Float {
+            val barH = 19f
+            canvas.drawRect(marginX, topY, pageW - marginX, topY + barH, sectionBarFill)
+            canvas.drawRect(marginX, topY, pageW - marginX, topY + barH, gridPaint)
+            if (isPro) {
+                canvas.drawRect(marginX, topY, marginX + 3.5f, topY + barH, Paint().apply { color = accentInt })
+            }
+            val titleP = Paint().apply { color = primaryInt; textSize = 8.4f; isFakeBoldText = true; isAntiAlias = true }
+            val detailP = Paint().apply { color = mutedInt; textSize = 7.4f; isAntiAlias = true }
+            val detailW = detailP.measureText(detailLabel)
+            canvas.drawText(
+                fitText(headingLabel, maxOf(60f, availW - detailW - 22f), titleP),
+                marginX + 9f,
+                topY + 12.5f,
+                titleP
+            )
+            canvas.drawText(
+                detailLabel,
+                pageW - marginX - detailW - 8f,
+                topY + 12.5f,
+                detailP
+            )
+            return topY + barH + 5f
+        }
+
+        fun drawBreakdownPanel(canvas: android.graphics.Canvas, topY: Float): Float {
+            if (!includeSubjectBreakdown || sectionBreakdowns.size <= 1) return topY
+            val selectedKeys = selectedSubjects.map { it.trim().lowercase(Locale.US) }.toSet()
+            val lineH = 11.5f
+            val measureP = Paint(bodyTextPaint).apply { textSize = 7.6f }
+            val wrappedRows = sectionBreakdowns.flatMap { br ->
+                val subsStr = br.subjects
+                    .filter { it.trim().lowercase(Locale.US) in selectedKeys }
+                    .joinToString(", ")
+                    .ifBlank { "None" }
+                wrapTextLines("Sec ${br.sectionLabel} (${br.studentCount}): $subsStr", availW - 18f, measureP)
+            }
+            val boxH = 20f + wrappedRows.size * lineH
+            canvas.drawRect(marginX, topY, pageW - marginX, topY + boxH, Paint().apply { color = tintInt })
+            canvas.drawRect(marginX, topY, pageW - marginX, topY + boxH, gridPaint)
+            if (isPro) {
+                canvas.drawRect(marginX, topY, marginX + 3.5f, topY + boxH, Paint().apply { color = secondaryInt })
+            }
+            val bTitle = Paint().apply { color = primaryInt; textSize = 7.4f; isFakeBoldText = true; isAntiAlias = true }
+            canvas.drawText("SUBJECT BREAKDOWN BY SECTION", marginX + 8f, topY + 11.5f, bTitle)
+            wrappedRows.forEachIndexed { idx, rowTxt ->
+                canvas.drawText(rowTxt, marginX + 8f, topY + 23f + idx * lineH, measureP)
+            }
+            return topY + boxH + 8f
+        }
+
         val secLabelById = sections.associate { s ->
             s.id to s.section.ifBlank { s.name.substringAfterLast("-").trim() }
         }
 
+        fun buildMetaLine(subjectCount: Int, studentCount: Int, isBlankMax: Boolean, sumCustomMax: Int): String {
+            val maxTxt = if (isBlankMax) "Write on upline" else sumCustomMax.toString()
+            return "$subjectCount Subject(s) · $studentCount Student(s) · Full Marks: $maxTxt"
+        }
+
         fun renderGroup(
             groupTitle: String,
+            groupHeadingLabel: String,
             groupSubtitle: String,
             groupSections: List<ClassSection>,
             groupStudents: List<StudentRecord>,
@@ -646,17 +865,18 @@ object PdfAndWhatsAppUtils {
             val sumCustomMax = groupSubjects.sumOf { sub ->
                 customMaxMarksByKey[sub.trim().lowercase(Locale.US)] ?: 100
             }
+            val metaLine = buildMetaLine(groupSubjects.size, groupStudents.size, isBlankMax, sumCustomMax)
 
-            // Dynamically adjust column widths based on THIS group's subject count (e.g. 7 vs 8)
+            // Dynamically adjust column widths based on THIS group's subject count
             val rollW = 28f
+            val admW = if (includeAdmissionNo) 52f else 0f
             val secW = if (showSecCol) 26f else 0f
-            val nameW = minOf(158f, maxOf(102f, availW * if (groupSubjects.size >= 8) 0.21f else 0.24f))
+            val nameW = minOf(158f, maxOf(96f, availW * if (groupSubjects.size >= 8) 0.20f else 0.23f))
             val totalW = if (includeTotalColumn) (if (groupSubjects.size >= 8) 40f else 44f) else 0f
-            val remarksW = if (includeRemarksColumn) (if (groupSubjects.size >= 8) 58f else 66f) else 0f
-            val subPool = maxOf(60f, availW - rollW - secW - nameW - totalW - remarksW)
+            val remarksW = if (includeRemarksColumn) (if (groupSubjects.size >= 8) 54f else 62f) else 0f
+            val subPool = maxOf(60f, availW - rollW - admW - secW - nameW - totalW - remarksW)
             val eachSubW = if (groupSubjects.isNotEmpty()) subPool / groupSubjects.size else subPool
 
-            // Scale header/upline font size slightly for denser 8+ subject layouts
             headTextPaint.textSize = if (groupSubjects.size >= 8) 7.1f else 7.9f
             uplineTextPaint.textSize = if (groupSubjects.size >= 8) 7.1f else 7.8f
             bodyTextPaint.textSize = if (groupSubjects.size >= 8) 7.6f else 8.3f
@@ -665,6 +885,7 @@ object PdfAndWhatsAppUtils {
             data class ColDef(val label: String, val upline: String, val width: Float, val key: String, val kind: String)
             val cols = mutableListOf<ColDef>()
             cols.add(ColDef("Roll", "", rollW, "", "roll"))
+            if (includeAdmissionNo) cols.add(ColDef("Adm #", "", admW, "", "adm"))
             if (showSecCol) cols.add(ColDef("Sec", "", secW, "", "sec"))
             cols.add(ColDef("Student Name", "Full Marks", nameW, "", "name"))
             groupSubjects.forEach { sub ->
@@ -693,74 +914,47 @@ object PdfAndWhatsAppUtils {
                 rowEntries.add(RowSlot(stu, secLabelById[stu.classId] ?: stu.section))
             }
 
+            val hasAnySig = includeInvigilatorSignature || includePrincipalSignature
+            val footerReserve = 34f
+            val noteBlockH = if (includeNote) 18f else 0f
+            val sigBlockH = if (hasAnySig) 42f else 0f
+            val bottomReserve = footerReserve + noteBlockH + sigBlockH + 8f
             val headH = if (groupSubjects.size >= 8) 23f else 21f
             val uplineH = 19f
-            val estHeaderTop = if (isPro) 80f else 72f
-            val estBreakdown = if (showBreakdown && sectionBreakdowns.size > 1) 28f + sectionBreakdowns.size * 12f else 0f
-            val estAvailBody = maxOf(120f, pageH - (estHeaderTop + estBreakdown + headH + uplineH) - 72f)
+            val estHeaderTop = if (isPro) 82f else 78f
+            val estSectionBarH = 24f
+            val estBreakdown = if (showBreakdown && includeSubjectBreakdown && sectionBreakdowns.size > 1) {
+                26f + sectionBreakdowns.size * 12f
+            } else 0f
+            val estAvailBody = maxOf(100f, pageH - (estHeaderTop + estSectionBarH + estBreakdown + headH + uplineH) - bottomReserve)
             val totalRowCount = maxOf(1, rowEntries.size)
             val idealRowH = estAvailBody / totalRowCount
-            // Automatically adjust row height to fit the section neatly on one page (17.5pt min for handwriting)
-            val rowH = idealRowH.coerceIn(17.5f, if (idealRowH >= 24f) 24f else 26f)
+            val rowH = idealRowH.coerceIn(16f, if (idealRowH >= 23f) 23f else 25f)
+            val footerLineY = pageH - 28f
+            val bottomLimit = footerLineY - 8f
+
             var rowCursor = 0
             var firstPageOfGroup = true
 
             while (rowCursor < rowEntries.size || firstPageOfGroup) {
                 pageNum += 1
                 val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create()
-                val page = pdf.startPage(pageInfo)
-                val canvas = page.canvas
+                var page = pdf.startPage(pageInfo)
+                var canvas = page.canvas
 
-                var y = 26f
-                if (isPro) {
-                    val hdrH = 66f
-                    canvas.drawRect(0f, 0f, pageW.toFloat(), hdrH, Paint().apply { color = primaryInt })
-                    drawMultiColorRibbon(canvas, hdrH, pageW.toFloat(), 4f, designSettings.copy(mode = "pro"))
-                    val tPaint = Paint().apply { color = headerTextInt; textSize = 14f; isFakeBoldText = true; isAntiAlias = true }
-                    val sPaint = Paint().apply { color = headerTextInt; textSize = 8.8f; isAntiAlias = true }
-                    canvas.drawText(fitText("${institute.name} — $groupTitle", availW, tPaint), marginX, 29f, tPaint)
-                    canvas.drawText(fitText(groupSubtitle, availW, sPaint), marginX, 45f, sPaint)
-                    canvas.drawText(
-                        "Empty Mark Sheet · ${groupSubjects.size} Subject(s) · ${groupStudents.size} Student(s) · Full Marks: ${if (isBlankMax) "Write on upline" else sumCustomMax}",
-                        marginX,
-                        58f,
-                        sPaint
-                    )
-                    y = hdrH + 14f
-                } else {
-                    canvas.drawLine(marginX, 24f, pageW - marginX, 24f, Paint().apply { color = inkInt; strokeWidth = 1.2f })
-                    val tPaint = Paint().apply { color = inkInt; textSize = 13.5f; isFakeBoldText = true; isAntiAlias = true }
-                    val rPaint = Paint().apply { color = inkInt; textSize = 10f; isFakeBoldText = true; isAntiAlias = true }
-                    canvas.drawText(fitText(institute.name, availW - 140f, tPaint), marginX, 41f, tPaint)
-                    val titleW = rPaint.measureText(groupTitle)
-                    canvas.drawText(groupTitle, pageW - marginX - titleW, 41f, rPaint)
-                    val subPaint = Paint().apply { color = mutedInt; textSize = 8.5f; isAntiAlias = true }
-                    canvas.drawText(fitText(groupSubtitle, availW, subPaint), marginX, 55f, subPaint)
-                    canvas.drawLine(marginX, 62f, pageW - marginX, 62f, Paint().apply { color = Color.rgb(148, 163, 184); strokeWidth = 0.7f })
-                    y = 72f
+                var y = drawPageHeader(canvas, groupTitle, groupSubtitle, metaLine)
+
+                if (firstPageOfGroup && showBreakdown) {
+                    y = drawBreakdownPanel(canvas, y)
                 }
 
-                // Section breakdown card on first page when sections have different subjects
-                if (firstPageOfGroup && showBreakdown && sectionBreakdowns.size > 1) {
-                    val selectedKeys = selectedSubjects.map { it.trim().lowercase(Locale.US) }.toSet()
-                    val lineH = 12f
-                    val boxH = 20f + sectionBreakdowns.size * lineH
-                    val boxPaint = Paint().apply { color = tintInt }
-                    canvas.drawRect(marginX, y, pageW - marginX, y + boxH, boxPaint)
-                    canvas.drawRect(marginX, y, pageW - marginX, y + boxH, gridPaint)
-                    if (isPro) {
-                        canvas.drawRect(marginX, y, marginX + 3.5f, y + boxH, Paint().apply { color = secondaryInt })
-                    }
-                    val bTitle = Paint().apply { color = primaryInt; textSize = 7.4f; isFakeBoldText = true; isAntiAlias = true }
-                    canvas.drawText("SUBJECT BREAKDOWN BY SECTION (Each section prints only its own subjects)", marginX + 8f, y + 11f, bTitle)
-                    sectionBreakdowns.forEachIndexed { bIdx, br ->
-                        val ly = y + 23f + bIdx * lineH
-                        val subsStr = br.subjects.filter { it.trim().lowercase(Locale.US) in selectedKeys }.joinToString(", ").ifBlank { "None" }
-                        val lineText = "Sec ${br.sectionLabel} (${br.studentCount}): $subsStr"
-                        canvas.drawText(fitText(lineText, availW - 16f, bodyTextPaint), marginX + 8f, ly, bodyTextPaint)
-                    }
-                    y += boxH + 8f
-                }
+                // Uniform section heading bar on EVERY section group (1st, 2nd, 3rd...)
+                y = drawSectionHeadingBar(
+                    canvas = canvas,
+                    topY = y,
+                    headingLabel = groupHeadingLabel,
+                    detailLabel = "${groupSubjects.size} subject(s) · ${groupStudents.size} student(s)"
+                )
 
                 // Draw Header Row 1 (Labels)
                 var x = marginX
@@ -775,7 +969,7 @@ object PdfAndWhatsAppUtils {
                 }
                 y += headH
 
-                // Draw Header Row 2 (Full Marks Upline — centered in EVERY column)
+                // Draw Header Row 2 (Full Marks Upline)
                 x = marginX
                 cols.forEach { col ->
                     canvas.drawRect(x, y, x + col.width, y + uplineH, uplineFill)
@@ -790,8 +984,7 @@ object PdfAndWhatsAppUtils {
                 }
                 y += uplineH
 
-                // Draw student rows (zero N/A cells — each group holds ONLY its own subjects)
-                val maxBodyBottom = pageH - 68f
+                val maxBodyBottom = pageH - bottomReserve
                 var drawnOnPage = 0
                 while (rowCursor < rowEntries.size && y + rowH <= maxBodyBottom) {
                     val slot = rowEntries[rowCursor]
@@ -811,6 +1004,11 @@ object PdfAndWhatsAppUtils {
                                     val txt = fitText(stu.rollNo.ifBlank { "—" }, col.width - 4f, boldBodyPaint)
                                     val tx = x + (col.width - boldBodyPaint.measureText(txt)) / 2f
                                     canvas.drawText(txt, tx, textY, boldBodyPaint)
+                                }
+                                "adm" -> {
+                                    val txt = fitText(stu.admissionNo.ifBlank { "—" }, col.width - 4f, mutedPaint)
+                                    val tx = x + (col.width - mutedPaint.measureText(txt)) / 2f
+                                    canvas.drawText(txt, tx, textY, mutedPaint)
                                 }
                                 "sec" -> {
                                     val txt = fitText(slot.sectionLabel, col.width - 4f, boldBodyPaint)
@@ -834,26 +1032,57 @@ object PdfAndWhatsAppUtils {
                     drawnOnPage += 1
                 }
 
-                // Absent note + signature line + clean footer (no auto-fill text)
-                val noteY = minOf(pageH - 52f, y + 12f)
-                canvas.drawText("Note: Write obtained marks clearly in each box (or \"AB\" for Absent).", marginX, noteY, mutedPaint)
-                val sigY = minOf(pageH - 34f, y + 34f)
-                val sigPaint = Paint().apply { color = mutedInt; strokeWidth = 0.7f }
-                canvas.drawLine(marginX, sigY, marginX + 145f, sigY, sigPaint)
-                canvas.drawLine(pageW - marginX - 145f, sigY, pageW - marginX, sigY, sigPaint)
-                canvas.drawText("Subject / Invigilating Teacher", marginX, sigY + 10f, mutedPaint)
-                canvas.drawText("Principal / Exam Controller", pageW - marginX - 145f, sigY + 10f, mutedPaint)
-                val pageLbl = "Page $pageNum"
-                canvas.drawText("${institute.name} · $cleanTitle", marginX, pageH - 14f, mutedPaint)
-                canvas.drawText(pageLbl, pageW - marginX - mutedPaint.measureText(pageLbl), pageH - 14f, mutedPaint)
+                // Draw footer block on the last page of this group with strict non-overlapping Y coordinates
+                val isLastPageOfGroup = rowCursor >= rowEntries.size
+                if (isLastPageOfGroup && (includeNote || hasAnySig)) {
+                    val requiredBottom = (if (includeNote) 18f else 0f) + (if (hasAnySig) 40f else 0f)
+                    if (y + requiredBottom > bottomLimit) {
+                        drawFooter(canvas, pageNum)
+                        pdf.finishPage(page)
+                        pageNum += 1
+                        val extraInfo = PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create()
+                        page = pdf.startPage(extraInfo)
+                        canvas = page.canvas
+                        y = drawPageHeader(canvas, groupTitle, groupSubtitle, metaLine)
+                    }
 
+                    var cursor = y
+                    if (includeNote) {
+                        val noteY = cursor + 13f
+                        canvas.drawText(
+                            fitText("Note: Write obtained marks clearly in each box (or \"AB\" for Absent).", availW, mutedPaint),
+                            marginX,
+                            noteY,
+                            mutedPaint
+                        )
+                        cursor = noteY + 6f
+                    }
+                    if (hasAnySig) {
+                        val sigLineY = cursor + 24f
+                        val sigLabelY = sigLineY + 11f
+                        val sigPaint = Paint().apply { color = mutedInt; strokeWidth = 0.7f }
+                        if (includeInvigilatorSignature) {
+                            canvas.drawLine(marginX, sigLineY, marginX + 150f, sigLineY, sigPaint)
+                            canvas.drawText("Subject / Invigilating Teacher", marginX, sigLabelY, mutedPaint)
+                        }
+                        if (includePrincipalSignature) {
+                            canvas.drawLine(pageW - marginX - 150f, sigLineY, pageW - marginX, sigLineY, sigPaint)
+                            canvas.drawText("Principal / Exam Controller", pageW - marginX - 150f, sigLabelY, mutedPaint)
+                        }
+                    }
+                }
+
+                drawFooter(canvas, pageNum)
                 pdf.finishPage(page)
                 firstPageOfGroup = false
             }
         }
 
-        val cleanTitle = title.trim().ifBlank { "Empty Mark Sheet" }
-        val metaSuffix = "$term · ${assessmentType.uppercase(Locale.US)} · $testDate"
+        val subtitleParts = mutableListOf<String>()
+        if (term.isNotBlank()) subtitleParts.add(term.trim())
+        if (assessmentType.isNotBlank()) subtitleParts.add(assessmentType.trim().uppercase(Locale.US))
+        if (includeDate && testDate.isNotBlank()) subtitleParts.add("Date: ${testDate.trim()}")
+        val metaSuffix = subtitleParts.joinToString(" · ")
 
         // Order subjects with shared (all-section) subjects FIRST and unique subjects LAST
         val sharedRank = selectedSubjects.associate { sub ->
@@ -878,9 +1107,11 @@ object PdfAndWhatsAppUtils {
             sections.forEach { sec ->
                 val secSubs = subjectsForSection(sec)
                 val secStudents = students.filter { it.classId == sec.id }
+                val sub = if (metaSuffix.isNotBlank()) "${sec.name}  ·  $metaSuffix" else sec.name
                 renderGroup(
                     groupTitle = cleanTitle,
-                    groupSubtitle = "${sec.name}  ·  $metaSuffix",
+                    groupHeadingLabel = sec.name,
+                    groupSubtitle = sub,
                     groupSections = listOf(sec),
                     groupStudents = secStudents,
                     groupSubjects = secSubs,
@@ -889,7 +1120,6 @@ object PdfAndWhatsAppUtils {
                 )
             }
         } else {
-            // Group sections sharing the exact same subject list — eliminates ALL N/A columns!
             val grouped = linkedMapOf<String, Pair<MutableList<ClassSection>, List<String>>>()
             sections.forEach { sec ->
                 val secSubs = subjectsForSection(sec)
@@ -905,16 +1135,18 @@ object PdfAndWhatsAppUtils {
             groupList.forEachIndexed { idx, (grpSecs, grpSubs) ->
                 val secIds = grpSecs.map { it.id }.toSet()
                 val grpStudents = students.filter { it.classId in secIds }
-                val grpSubtitle = if (grpSecs.size == sections.size) {
-                    "$scopeLabel  ·  $metaSuffix"
+                val grpHeading = if (grpSecs.size == sections.size) {
+                    scopeLabel
                 } else if (grpSecs.size == 1) {
-                    "${grpSecs.first().name}  ·  $metaSuffix"
+                    grpSecs.first().name
                 } else {
                     val labels = grpSecs.joinToString(", ") { secLabelById[it.id] ?: it.section }
-                    "$scopeLabel (Sec $labels)  ·  $metaSuffix"
+                    "$scopeLabel (Sec $labels)"
                 }
+                val grpSubtitle = if (metaSuffix.isNotBlank()) "$grpHeading  ·  $metaSuffix" else grpHeading
                 renderGroup(
                     groupTitle = cleanTitle,
+                    groupHeadingLabel = grpHeading,
                     groupSubtitle = grpSubtitle,
                     groupSections = grpSecs,
                     groupStudents = grpStudents,
