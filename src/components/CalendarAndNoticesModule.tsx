@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   BellRing,
@@ -34,6 +34,13 @@ import {
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
 import { addMinutesToTime, isSundayIso } from '../utils/holidays';
+import {
+  buildTimetableUpserts,
+  getNextPeriodDefaults,
+  sortWeekdays,
+  TIMETABLE_WEEKDAYS,
+  type TimetablePeriodRowDraft,
+} from '../utils/timetable';
 import { FormModal } from './FormModal';
 import { useSystemBack } from '../hooks/useSystemBack';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
@@ -45,6 +52,10 @@ interface CalendarAndNoticesModuleProps {
   onDeleteEvent: (id: string) => void;
   onPublishAnnouncement: (ann: Partial<Announcement>) => void;
   onSaveTimetableSlot?: (slot: Partial<TimetableSlot>) => void;
+  onSaveTimetableSlots?: (
+    slots: Array<Partial<TimetableSlot>>,
+    onConfirmed?: () => void
+  ) => void;
   onDeleteTimetableSlot?: (id: string) => void;
   onQuickAdd?: (
     mode: QuickAddEntityMode,
@@ -56,14 +67,7 @@ interface CalendarAndNoticesModuleProps {
   ) => void;
 }
 
-const WEEKDAYS: Array<{ key: DayOfWeek; label: string }> = [
-  { key: 'Mon', label: 'Monday' },
-  { key: 'Tue', label: 'Tuesday' },
-  { key: 'Wed', label: 'Wednesday' },
-  { key: 'Thu', label: 'Thursday' },
-  { key: 'Fri', label: 'Friday' },
-  { key: 'Sat', label: 'Saturday' },
-];
+const WEEKDAYS = TIMETABLE_WEEKDAYS;
 
 export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> = ({
   bundle,
@@ -72,10 +76,13 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   onDeleteEvent,
   onPublishAnnouncement,
   onSaveTimetableSlot,
+  onSaveTimetableSlots,
   onDeleteTimetableSlot,
   onQuickAdd,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
+  const canManageTimetable = effectiveRole === 'admin';
+  const canSaveTimetable = Boolean(onSaveTimetableSlots || onSaveTimetableSlot);
   const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
   useSystemBack(subTab !== 'calendar', () => setSubTab('calendar'), 20);
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -118,18 +125,19 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   );
   const [slotTeacherId, setSlotTeacherId] = useState(bundle.teachers[0]?.id || '');
   const [slotRoom, setSlotRoom] = useState(bundle.classes[0]?.room || '');
-  const [batchPeriods, setBatchPeriods] = useState<
-    Array<{
-      key: string;
-      slotId?: string;
-      periodNumber: string;
-      startTime: string;
-      endTime: string;
-      subject: string;
-      teacherId: string;
-      room: string;
-    }>
-  >([]);
+  const [batchPeriods, setBatchPeriods] = useState<TimetablePeriodRowDraft[]>([]);
+  const [slotFormError, setSlotFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (ttClassId === 'all') return;
+    if (bundle.classes.length === 0) {
+      setTtClassId('all');
+      return;
+    }
+    if (!bundle.classes.some((c) => c.id === ttClassId)) {
+      setTtClassId(bundle.classes[0].id);
+    }
+  }, [bundle.classes, ttClassId]);
 
   const editingSlot = editingSlotId
     ? (bundle.timetable || []).find((s) => s.id === editingSlotId)
@@ -276,13 +284,20 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
       teacherId: string;
       room: string;
     },
-    fallback?: { periodNumber: number; subject: string; teacherId: string; room: string }
-  ) => {
+    fallback?: {
+      periodNumber: number;
+      startTime?: string;
+      endTime?: string;
+      subject: string;
+      teacherId: string;
+      room: string;
+    }
+  ): TimetablePeriodRowDraft => {
     const nextPeriodNum = prevRow
       ? Math.min(12, Math.max(1, Number(prevRow.periodNumber || 1) + 1))
       : fallback?.periodNumber || 1;
-    const nextStart = prevRow ? prevRow.endTime || '09:15' : '08:30';
-    const nextEnd = addMinutesToTime(nextStart, 45);
+    const nextStart = prevRow ? prevRow.endTime || '09:15' : fallback?.startTime || '08:30';
+    const nextEnd = prevRow ? addMinutesToTime(nextStart, 45) : fallback?.endTime || addMinutesToTime(nextStart, 45);
     return {
       key: `pr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       periodNumber: String(nextPeriodNum),
@@ -303,20 +318,28 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     const defaultSubject = nextSubs[0] || DEFAULT_SECTION_SUBJECTS[0];
     const defaultTeacherId = targetCls?.classTeacherId || bundle.teachers[0]?.id || '';
     const defaultRoom = targetCls?.room || '';
-    const startPeriodNum = (filteredSlots.filter((s) => s.dayOfWeek === prefillDay).length || 0) + 1;
+    const defaults = getNextPeriodDefaults({
+      timetable: bundle.timetable || [],
+      classId: targetCls?.id || '',
+      dayOfWeek: prefillDay,
+      addMinutes: addMinutesToTime,
+    });
+    setSlotFormError(null);
     setEditingSlotId(null);
     setSlotClassId(targetCls?.id || '');
     setSlotDay(prefillDay);
     setSlotDays([prefillDay]);
-    setSlotPeriod(String(startPeriodNum));
-    setSlotStart('08:30');
-    setSlotEnd('09:15');
+    setSlotPeriod(String(defaults.periodNumber));
+    setSlotStart(defaults.startTime);
+    setSlotEnd(defaults.endTime);
     setSlotSubject(defaultSubject);
     setSlotTeacherId(defaultTeacherId);
     setSlotRoom(defaultRoom);
     setBatchPeriods([
       makeNextPeriodRow(undefined, {
-        periodNumber: startPeriodNum,
+        periodNumber: defaults.periodNumber,
+        startTime: defaults.startTime,
+        endTime: defaults.endTime,
         subject: defaultSubject,
         teacherId: defaultTeacherId,
         room: defaultRoom,
@@ -326,6 +349,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   };
 
   const openEditSlot = (slot: TimetableSlot) => {
+    setSlotFormError(null);
     setEditingSlotId(slot.id);
     setSlotClassId(slot.classId);
     setSlotDay(slot.dayOfWeek);
@@ -353,38 +377,49 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 
   const handleSaveSlot = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSaveTimetableSlot || !slotClassId) return;
+    if (!canSaveTimetable || !slotClassId) return;
 
-    const selectedDays = slotDays.length > 0 ? slotDays : [slotDay];
     const validRows = batchPeriods.filter((r) => r.subject.trim().length > 0);
-    if (validRows.length === 0) return;
+    if (validRows.length === 0) {
+      setSlotFormError('Enter or select a subject for each period.');
+      return;
+    }
 
-    const stamp = Date.now();
-    let seq = 0;
-    selectedDays.forEach((day, dayIdx) => {
-      for (const row of validRows) {
-        const shouldUpdateExisting = Boolean(row.slotId && dayIdx === 0);
-        if (!shouldUpdateExisting) {
-          seq += 1;
-        }
-        onSaveTimetableSlot({
-          id: shouldUpdateExisting
-            ? row.slotId
-            : `tt-${stamp}-${seq}-${Math.random().toString(36).slice(2, 5)}`,
-          classId: slotClassId,
-          dayOfWeek: day,
-          periodNumber: Math.max(1, Math.min(12, Number(row.periodNumber || 1))),
-          startTime: row.startTime,
-          endTime: row.endTime,
-          subject: row.subject.trim(),
-          teacherId: row.teacherId || undefined,
-          room: row.room.trim() || undefined,
-        });
-      }
+    const invalidTimeRow = validRows.find(
+      (r) => !r.startTime || !r.endTime || r.endTime <= r.startTime
+    );
+    if (invalidTimeRow) {
+      setSlotFormError(
+        `End time must be after start time for Period #${invalidTimeRow.periodNumber || 1} (${invalidTimeRow.subject}).`
+      );
+      return;
+    }
+
+    const slotsToSave = buildTimetableUpserts({
+      existingSlots: bundle.timetable || [],
+      classId: slotClassId,
+      selectedDays: slotDays,
+      rows: validRows,
+      fallbackDay: slotDay,
     });
 
-    setShowTtForm(false);
-    setEditingSlotId(null);
+    if (slotsToSave.length === 0) return;
+
+    setSlotFormError(null);
+    const finishSave = () => {
+      if (ttClassId !== 'all' && ttClassId !== slotClassId) {
+        setTtClassId(slotClassId);
+      }
+      setShowTtForm(false);
+      setEditingSlotId(null);
+    };
+
+    if (onSaveTimetableSlots) {
+      onSaveTimetableSlots(slotsToSave, finishSave);
+    } else if (onSaveTimetableSlot && slotsToSave.length > 0) {
+      onSaveTimetableSlot(slotsToSave[0]);
+      finishSave();
+    }
   };
 
   return (
@@ -457,7 +492,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               </button>
             </>
           )}
-          {subTab === 'timetable' && canEdit && onSaveTimetableSlot && (
+          {subTab === 'timetable' && canManageTimetable && canSaveTimetable && (
             <button
               type="button"
               onClick={() => openCreateSlot()}
@@ -944,10 +979,11 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
       {subTab === 'timetable' && (
         <div key="subtab-timetable" className="space-y-5 animate-view-enter">
           <FormModal
-            isOpen={showTtForm && canEdit && Boolean(onSaveTimetableSlot)}
+            isOpen={showTtForm && canManageTimetable && canSaveTimetable}
             onClose={() => {
               setShowTtForm(false);
               setEditingSlotId(null);
+              setSlotFormError(null);
             }}
             title={editingSlotId ? 'Edit Timetable Period' : 'Schedule Class Periods'}
             size="xl"
@@ -1047,11 +1083,13 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                           type="button"
                           onClick={() =>
                             setSlotDays((prev) =>
-                              prev.includes(d.key)
-                                ? prev.length > 1
-                                  ? prev.filter((item) => item !== d.key)
-                                  : prev
-                                : [...prev, d.key]
+                              sortWeekdays(
+                                prev.includes(d.key)
+                                  ? prev.length > 1
+                                    ? prev.filter((item) => item !== d.key)
+                                    : prev
+                                  : [...prev, d.key]
+                              )
                             )
                           }
                           className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
@@ -1071,6 +1109,17 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                       Sun · Holiday
                     </span>
                   </div>
+                  {editingSlot && (
+                    <p className="mt-1.5 text-[11px] text-[#526071]">
+                      {slotDays.includes(editingSlot.dayOfWeek)
+                        ? slotDays.length > 1
+                          ? `Updates ${editingSlot.dayOfWeek} and also schedules this period on ${slotDays
+                              .filter((d) => d !== editingSlot.dayOfWeek)
+                              .join(', ')}.`
+                          : `Editing ${editingSlot.dayOfWeek}. Select extra days to apply it there too.`
+                        : `Moves this period from ${editingSlot.dayOfWeek} to ${sortWeekdays(slotDays).join(', ')}.`}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1290,6 +1339,12 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                 </div>
               </div>
 
+              {slotFormError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {slotFormError}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5DFD3]">
                 <span className="text-[11px] text-[#526071]">
                   Total slots to {editingSlotId ? 'save' : 'schedule'}:{' '}
@@ -1305,6 +1360,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     onClick={() => {
                       setShowTtForm(false);
                       setEditingSlotId(null);
+                      setSlotFormError(null);
                     }}
                     className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
                   >
@@ -1373,15 +1429,28 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                         <span className="text-xs font-semibold text-[#1B4332]">· Today</span>
                       )}
                     </div>
-                    <span className="font-mono text-xs text-[#526071] tabular-nums">
-                      {daySlots.length} {daySlots.length === 1 ? 'period' : 'periods'}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-[#526071] tabular-nums">
+                        {daySlots.length} {daySlots.length === 1 ? 'period' : 'periods'}
+                      </span>
+                      {canManageTimetable && canSaveTimetable && (
+                        <button
+                          type="button"
+                          onClick={() => openCreateSlot(dayObj.key)}
+                          className="p-1 rounded-lg text-[#1B4332] hover:bg-[#F3EFE6]"
+                          title={`Add period on ${dayObj.label}`}
+                          aria-label={`Add period on ${dayObj.label}`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {daySlots.length === 0 ? (
                     <div className="py-6 text-center text-xs text-[#526071] space-y-2">
                       <div>No classes scheduled</div>
-                      {canEdit && onSaveTimetableSlot && (
+                      {canManageTimetable && canSaveTimetable && (
                         <button
                           type="button"
                           onClick={() => openCreateSlot(dayObj.key)}
@@ -1416,7 +1485,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                               </div>
                             </div>
 
-                            {canEdit && onSaveTimetableSlot && onDeleteTimetableSlot && (
+                            {canManageTimetable && canSaveTimetable && onDeleteTimetableSlot && (
                               <div className="flex items-center gap-1 shrink-0">
                                 <button
                                   type="button"

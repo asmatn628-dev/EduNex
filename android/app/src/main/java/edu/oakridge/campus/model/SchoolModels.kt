@@ -174,6 +174,7 @@ data class FeeInvoice(
     val id: String,
     val instituteId: String = "",
     val studentId: String,
+    val classId: String? = null,
     val title: String,
     val term: String = "Term 1",
     val amountDue: Double,

@@ -509,7 +509,7 @@ fun CampusApp() {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(onClick = { endpointDraft = BuildConfig.API_BASE_URL }) {
-                            Text("Hosted App")
+                            Text("edunexpro.vercel.app")
                         }
                         OutlinedButton(onClick = { endpointDraft = BuildConfig.DEV_API_BASE_URL }) {
                             Text("Dev Preview")

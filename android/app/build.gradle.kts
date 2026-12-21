@@ -15,9 +15,9 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Hosted EduNex workspace URL + dev/emulator presets configurable at runtime in Workspace Connection
-        buildConfigField("String", "API_BASE_URL", "\"https://ais-pre-uxh5cowicplcvtda2eqlpo-718936748750.asia-southeast1.run.app\"")
-        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-uxh5cowicplcvtda2eqlpo-718936748750.asia-southeast1.run.app\"")
+        // Primary production EduNex API (edunexpro.vercel.app) + dev/emulator presets configurable at runtime
+        buildConfigField("String", "API_BASE_URL", "\"https://edunexpro.vercel.app\"")
+        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-cfhtywuhgrv3g6epq4ctbp-472246786330.asia-east1.run.app\"")
         buildConfigField("String", "LOCAL_API_BASE_URL", "\"http://10.0.2.2:3000\"")
     }
 

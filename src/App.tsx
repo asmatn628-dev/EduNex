@@ -143,6 +143,7 @@ export default function App() {
     (ConfirmActionState & {
       type: PendingSyncMutation['type'];
       payloadData: unknown;
+      batch?: Array<{ type: PendingSyncMutation['type']; payloadData: unknown }>;
       notice?: string;
       onConfirmed?: () => void;
     }) | null
@@ -161,6 +162,8 @@ export default function App() {
   authModeRef.current = authMode;
   const bundleRef = useRef<InstituteBundle | null>(bundle);
   bundleRef.current = bundle;
+  const pendingQueueRef = useRef<PendingSyncMutation[]>(pendingQueue);
+  pendingQueueRef.current = pendingQueue;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastToastRef = useRef<string | null>(null);
   if (toastMessage) lastToastRef.current = toastMessage;
@@ -711,28 +714,37 @@ export default function App() {
     setSearchModalOpen(false);
   };
 
-  const commitMutation = useCallback(
-    (type: PendingSyncMutation['type'], payloadData: unknown, notice?: string) => {
-      if (!user || !bundle) return;
-      const mutation: PendingSyncMutation = {
-        mutationId: `mut-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        type,
-        payload: payloadData,
-        queuedAt: new Date().toISOString(),
-      };
+  const commitBatchMutations = useCallback(
+    (
+      items: Array<{ type: PendingSyncMutation['type']; payloadData: unknown }>,
+      notice?: string
+    ): boolean => {
+      const currentBundle = bundleRef.current;
+      if (!user || !currentBundle || items.length === 0) return false;
 
-      let optimisticBundle: InstituteBundle;
+      const stamp = Date.now();
+      const mutations: PendingSyncMutation[] = items.map((item, idx) => ({
+        mutationId: `mut-${stamp}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        type: item.type,
+        payload: item.payloadData,
+        queuedAt: new Date().toISOString(),
+      }));
+
+      let optimisticBundle: InstituteBundle = currentBundle;
       try {
-        optimisticBundle = applyOptimisticMutation(bundle, mutation, user.displayName);
+        for (const mutation of mutations) {
+          optimisticBundle = applyOptimisticMutation(optimisticBundle, mutation, user.displayName);
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Unable to save this change.');
-        return;
+        return false;
       }
+
       bundleRef.current = optimisticBundle;
       setBundle(optimisticBundle);
       saveCachedBundle(user.instituteId, user.id, optimisticBundle);
 
-      if (type === 'UPDATE_INSTITUTE' && tokenRef.current) {
+      if (items.some((i) => i.type === 'UPDATE_INSTITUTE') && tokenRef.current) {
         saveSavedSession({
           token: tokenRef.current,
           user,
@@ -743,7 +755,11 @@ export default function App() {
         });
       }
 
-      const nextQueue = savePendingQueue(user.instituteId, user.id, [...pendingQueue, mutation]);
+      const nextQueue = savePendingQueue(user.instituteId, user.id, [
+        ...pendingQueueRef.current,
+        ...mutations,
+      ]);
+      pendingQueueRef.current = nextQueue;
       setPendingQueue(nextQueue);
 
       const shouldShowPendingNotice = !pendingToastShownRef.current;
@@ -756,8 +772,16 @@ export default function App() {
       } else if (shouldShowPendingNotice) {
         showToast('Saved locally — pending sync.');
       }
+      return true;
     },
-    [user, bundle, pendingQueue, showToast]
+    [user, showToast]
+  );
+
+  const commitMutation = useCallback(
+    (type: PendingSyncMutation['type'], payloadData: unknown, notice?: string) => {
+      commitBatchMutations([{ type, payloadData }], notice);
+    },
+    [commitBatchMutations]
   );
 
   const describeMutation = useCallback(
@@ -1010,6 +1034,30 @@ export default function App() {
       });
     },
     [describeMutation]
+  );
+
+  const enqueueBatchMutations = useCallback(
+    (
+      items: Array<{ type: PendingSyncMutation['type']; payloadData: unknown }>,
+      meta: ConfirmActionState,
+      notice?: string,
+      onConfirmed?: () => void
+    ) => {
+      if (items.length === 0) return;
+      if (items.length === 1) {
+        enqueueMutation(items[0].type, items[0].payloadData, notice, onConfirmed);
+        return;
+      }
+      setPendingConfirm({
+        ...meta,
+        type: items[0].type,
+        payloadData: items[0].payloadData,
+        batch: items,
+        notice,
+        onConfirmed,
+      });
+    },
+    [enqueueMutation]
   );
 
   const openQuickAdd = useCallback(
@@ -1886,6 +1934,42 @@ export default function App() {
                 onSaveTimetableSlot={(slot) =>
                   enqueueMutation('UPSERT_TIMETABLE_SLOT', slot, 'Timetable slot saved.')
                 }
+                onSaveTimetableSlots={(slots, onConfirmed) => {
+                  if (slots.length === 0) return;
+                  if (slots.length === 1) {
+                    enqueueMutation(
+                      'UPSERT_TIMETABLE_SLOT',
+                      slots[0],
+                      'Timetable period saved.',
+                      onConfirmed
+                    );
+                    return;
+                  }
+                  const days = Array.from(
+                    new Set(slots.map((s) => s.dayOfWeek).filter(Boolean))
+                  ).join(', ');
+                  const subjects = Array.from(
+                    new Set(slots.map((s) => (s.subject || '').trim()).filter(Boolean))
+                  );
+                  const subjectLabel =
+                    subjects.length === 1
+                      ? `"${subjects[0]}"`
+                      : `${subjects.length} subjects`;
+                  enqueueBatchMutations(
+                    slots.map((slot) => ({
+                      type: 'UPSERT_TIMETABLE_SLOT' as const,
+                      payloadData: slot,
+                    })),
+                    {
+                      variant: 'save',
+                      title: `Save ${slots.length} Timetable Periods?`,
+                      description: `Save ${subjectLabel} across ${days} in the weekly timetable?`,
+                      confirmLabel: `Save ${slots.length} Periods`,
+                    },
+                    `${slots.length} timetable periods saved.`,
+                    onConfirmed
+                  );
+                }}
                 onDeleteTimetableSlot={(id) =>
                   enqueueMutation('DELETE_TIMETABLE_SLOT', { id }, 'Timetable slot deleted.')
                 }
@@ -2024,8 +2108,16 @@ export default function App() {
           if (!pendingConfirm) return;
           const action = pendingConfirm;
           setPendingConfirm(null);
-          commitMutation(action.type, action.payloadData, action.notice);
-          action.onConfirmed?.();
+          const ok =
+            action.batch && action.batch.length > 0
+              ? commitBatchMutations(action.batch, action.notice)
+              : commitBatchMutations(
+                  [{ type: action.type, payloadData: action.payloadData }],
+                  action.notice
+                );
+          if (ok) {
+            action.onConfirmed?.();
+          }
         }}
       />
 

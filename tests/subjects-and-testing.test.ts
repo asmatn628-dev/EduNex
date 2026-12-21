@@ -2497,4 +2497,136 @@ describe('Teacher RBAC: payroll restricted, class-scoped fees & student manageme
   });
 });
 
+describe('Timetable multi-day edit and period defaults', () => {
+  it('keeps edited slotId on its original day when adding extra days and avoids overwriting other days', async () => {
+    const { buildTimetableUpserts, sortWeekdays } = await import('../src/utils/timetable.ts');
+    const existingSlots = [
+      {
+        id: 'tt-wed-p2',
+        instituteId: 'inst-1',
+        classId: 'cls-1',
+        dayOfWeek: 'Wed' as const,
+        periodNumber: 2,
+        startTime: '09:15',
+        endTime: '10:00',
+        subject: 'English',
+      },
+      {
+        id: 'tt-tue-p2',
+        instituteId: 'inst-1',
+        classId: 'cls-1',
+        dayOfWeek: 'Tue' as const,
+        periodNumber: 2,
+        startTime: '09:15',
+        endTime: '10:00',
+        subject: 'Urdu',
+      },
+    ];
+
+    const upserts = buildTimetableUpserts({
+      existingSlots,
+      classId: 'cls-1',
+      selectedDays: sortWeekdays(['Wed', 'Mon', 'Tue']),
+      fallbackDay: 'Wed',
+      idSeed: 12345,
+      rows: [
+        {
+          key: 'tt-wed-p2',
+          slotId: 'tt-wed-p2',
+          periodNumber: '2',
+          startTime: '09:15',
+          endTime: '10:00',
+          subject: 'Mathematics',
+          teacherId: 'tch-1',
+          room: '101',
+        },
+      ],
+    });
+
+    assert.equal(upserts.length, 3);
+    assert.deepEqual(
+      upserts.map((u) => u.dayOfWeek),
+      ['Mon', 'Tue', 'Wed']
+    );
+    assert.equal(upserts.find((u) => u.dayOfWeek === 'Wed')?.id, 'tt-wed-p2');
+    assert.equal(upserts.find((u) => u.dayOfWeek === 'Tue')?.id, 'tt-tue-p2');
+    const monId = upserts.find((u) => u.dayOfWeek === 'Mon')?.id;
+    assert.ok(monId && monId !== 'tt-wed-p2' && monId !== 'tt-tue-p2');
+
+    const { bucket, admin, store } = createFixtures();
+    let bundle = buildRoleScopedBundle(bucket, admin, false, store);
+    for (const slot of upserts) {
+      bundle = applyOptimisticMutation(
+        bundle,
+        makeMutation('UPSERT_TIMETABLE_SLOT', slot as Record<string, unknown>),
+        admin.displayName
+      );
+    }
+    assert.deepEqual(
+      bundle.timetable.map((s) => s.dayOfWeek).sort(),
+      ['Mon', 'Tue', 'Wed']
+    );
+  });
+
+  it('moves an edited slotId when the original day is unchecked and computes per-class next period defaults', async () => {
+    const { buildTimetableUpserts, getNextPeriodDefaults } = await import('../src/utils/timetable.ts');
+    const { addMinutesToTime } = await import('../src/utils/holidays.ts');
+
+    const existingSlots = [
+      {
+        id: 'tt-mon-p1',
+        instituteId: 'inst-1',
+        classId: 'cls-1',
+        dayOfWeek: 'Mon' as const,
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:15',
+        subject: 'Urdu',
+      },
+      {
+        id: 'tt-other-p1',
+        instituteId: 'inst-1',
+        classId: 'cls-2',
+        dayOfWeek: 'Mon' as const,
+        periodNumber: 1,
+        startTime: '08:30',
+        endTime: '09:15',
+        subject: 'Science',
+      },
+    ];
+
+    const moved = buildTimetableUpserts({
+      existingSlots,
+      classId: 'cls-1',
+      selectedDays: ['Thu'],
+      fallbackDay: 'Mon',
+      rows: [
+        {
+          key: 'tt-mon-p1',
+          slotId: 'tt-mon-p1',
+          periodNumber: '1',
+          startTime: '08:30',
+          endTime: '09:15',
+          subject: 'Urdu',
+          teacherId: '',
+          room: '201',
+        },
+      ],
+    });
+    assert.equal(moved.length, 1);
+    assert.equal(moved[0].id, 'tt-mon-p1');
+    assert.equal(moved[0].dayOfWeek, 'Thu');
+
+    const defaults = getNextPeriodDefaults({
+      timetable: existingSlots,
+      classId: 'cls-1',
+      dayOfWeek: 'Mon',
+      addMinutes: addMinutesToTime,
+    });
+    assert.equal(defaults.periodNumber, 2);
+    assert.equal(defaults.startTime, '09:15');
+    assert.equal(defaults.endTime, '10:00');
+  });
+});
+
 
