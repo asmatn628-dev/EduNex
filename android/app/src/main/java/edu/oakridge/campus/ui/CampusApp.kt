@@ -1,6 +1,7 @@
 package edu.oakridge.campus.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
@@ -480,6 +481,11 @@ fun CampusApp() {
                 .onSuccess {
                     institutes = it
                 }
+        }
+
+        BackHandler(enabled = authMode == "create" && pendingSelection == null && !showEndpointDialog) {
+            authMode = "login"
+            errorMsg = null
         }
 
         pendingSelection?.let { sel ->
@@ -1027,12 +1033,15 @@ fun CampusApp() {
     var editingSectionId by remember { mutableStateOf<String?>(null) }
     var clsGradeDraft by remember { mutableStateOf("") }
     var clsSectionDraft by remember { mutableStateOf("") }
+    var clsDisplayNameDraft by remember { mutableStateOf("") }
+    var clsDisplayNameManual by remember { mutableStateOf(false) }
     var clsRoomDraft by remember { mutableStateOf("") }
     var clsSubjectsDraft by remember { mutableStateOf<List<String>>(DEFAULT_SECTION_SUBJECTS) }
     var clsCustomSubjectDraft by remember { mutableStateOf("") }
 
     // 3. Section Settings modal (room + per-section subjects)
     var settingsSection by remember { mutableStateOf<ClassSection?>(null) }
+    var secNameDraft by remember { mutableStateOf("") }
     var secRoomDraft by remember { mutableStateOf("") }
     var secTeacherIdDraft by remember { mutableStateOf("") }
     var secSubjectsDraft by remember { mutableStateOf<List<String>>(DEFAULT_SECTION_SUBJECTS) }
@@ -1286,7 +1295,16 @@ fun CampusApp() {
                 ) {
                     OutlinedTextField(
                         value = clsGradeDraft,
-                        onValueChange = { if (editingSectionId != null) clsGradeDraft = it },
+                        onValueChange = { nextGrade ->
+                            if (editingSectionId != null) {
+                                clsGradeDraft = nextGrade
+                                if (!clsDisplayNameManual) {
+                                    val g = nextGrade.trim()
+                                    val s = clsSectionDraft.trim()
+                                    clsDisplayNameDraft = if (g.isNotBlank() && s.isNotBlank()) "$g - $s" else ""
+                                }
+                            }
+                        },
                         readOnly = editingSectionId == null,
                         label = { Text("Class") },
                         singleLine = true,
@@ -1294,8 +1312,33 @@ fun CampusApp() {
                     )
                     OutlinedTextField(
                         value = clsSectionDraft,
-                        onValueChange = { clsSectionDraft = it },
-                        label = { Text("Section Name (e.g. A, Blue, Morning)") },
+                        onValueChange = { nextSec ->
+                            clsSectionDraft = nextSec
+                            if (!clsDisplayNameManual) {
+                                val g = clsGradeDraft.trim()
+                                val s = nextSec.trim()
+                                clsDisplayNameDraft = if (g.isNotBlank() && s.isNotBlank()) "$g - $s" else ""
+                            }
+                        },
+                        label = { Text("Section Name (e.g. FSc, A, Morning)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = clsDisplayNameDraft,
+                        onValueChange = { nextName ->
+                            clsDisplayNameDraft = nextName
+                            val g = clsGradeDraft.trim()
+                            val s = clsSectionDraft.trim()
+                            val autoLabel = if (g.isNotBlank() && s.isNotBlank()) "$g - $s" else ""
+                            clsDisplayNameManual = nextName.trim().isNotBlank() && nextName.trim() != autoLabel
+                        },
+                        label = { Text("Section Display (Class - Section)") },
+                        placeholder = {
+                            val g = clsGradeDraft.trim().ifBlank { "Class 11" }
+                            val s = clsSectionDraft.trim().ifBlank { "FSc" }
+                            Text("$g - $s")
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1370,7 +1413,7 @@ fun CampusApp() {
                     onClick = {
                         val grade = clsGradeDraft.trim()
                         val sec = clsSectionDraft.trim()
-                        val displayName = "$grade - Section $sec"
+                        val displayName = clsDisplayNameDraft.trim().ifBlank { "$grade - $sec" }
                         val payload = mutableMapOf<String, Any?>(
                             "gradeLevel" to grade,
                             "section" to sec,
@@ -1406,6 +1449,14 @@ fun CampusApp() {
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    OutlinedTextField(
+                        value = secNameDraft,
+                        onValueChange = { secNameDraft = it },
+                        label = { Text("Section Display Name") },
+                        placeholder = { Text("${sec.gradeLevel} - ${sec.section}") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(
                         value = secRoomDraft,
                         onValueChange = { secRoomDraft = it },
@@ -1473,11 +1524,12 @@ fun CampusApp() {
                 val finalSubjects = normalizeSubjectList(secSubjectsDraft).ifEmpty { DEFAULT_SECTION_SUBJECTS }
                 Button(
                     onClick = {
+                        val updatedName = secNameDraft.trim().ifBlank { "${sec.gradeLevel} - ${sec.section}" }
                         val payload = mapOf<String, Any?>(
                             "id" to sec.id,
                             "gradeLevel" to sec.gradeLevel,
                             "section" to sec.section,
-                            "name" to sec.name,
+                            "name" to updatedName,
                             "room" to secRoomDraft.trim(),
                             "classTeacherId" to secTeacherIdDraft,
                             "subjects" to finalSubjects
@@ -1485,7 +1537,7 @@ fun CampusApp() {
                         settingsSection = null
                         requestConfirmation(
                             title = "Save Section Settings?",
-                            message = "Save updated subjects (${finalSubjects.joinToString(", ")}) and room for \"${sec.name}\"?",
+                            message = "Save updated subjects (${finalSubjects.joinToString(", ")}) and room for \"$updatedName\"?",
                             type = "UPSERT_CLASS",
                             payload = payload,
                             notice = "Section settings saved."
@@ -2030,6 +2082,36 @@ fun CampusApp() {
                 TextButton(onClick = { showNoticeDialog = false }) { Text("Cancel") }
             }
         )
+    }
+
+    val noMainOverlayOpen = !showEndpointDialog &&
+        pendingConfirm == null &&
+        !showPasswordDialog &&
+        !currentAuth.user.mustChangePassword &&
+        !showAddClassOnlyDialog &&
+        !showSectionDialog &&
+        settingsSection == null &&
+        !showStudentDialog &&
+        !showTeacherDialog &&
+        noteTargetStudent == null &&
+        !showGradeDialog &&
+        !showHomeworkDialog &&
+        !showFeeDialog &&
+        payTargetInvoice == null &&
+        !showEventDialog &&
+        !showNoticeDialog
+
+    BackHandler(enabled = noMainOverlayOpen && activeTab != 0) {
+        when {
+            activeTab == 4 && managingSectionId != null -> managingSectionId = null
+            activeTab == 4 && openedClassGrade != null -> openedClassGrade = null
+            activeTab == 4 && isAdmin && campusSubTab != 0 -> campusSubTab = 0
+            activeTab == 3 && moreSubTab != 0 -> moreSubTab = 0
+            else -> {
+                activeTab = 0
+                repo.saveTab(0)
+            }
+        }
     }
 
     // ==================== MAIN WORKSPACE SCAFFOLD ====================
@@ -2801,6 +2883,8 @@ fun CampusApp() {
                                                     editingSectionId = null
                                                     clsGradeDraft = openGrade
                                                     clsSectionDraft = ""
+                                                    clsDisplayNameDraft = ""
+                                                    clsDisplayNameManual = false
                                                     clsRoomDraft = ""
                                                     clsSubjectsDraft = DEFAULT_SECTION_SUBJECTS
                                                     clsCustomSubjectDraft = ""
@@ -2836,6 +2920,8 @@ fun CampusApp() {
                                                                 editingSectionId = null
                                                                 clsGradeDraft = openGrade
                                                                 clsSectionDraft = "A"
+                                                                clsDisplayNameDraft = "$openGrade - A"
+                                                                clsDisplayNameManual = false
                                                                 clsRoomDraft = ""
                                                                 clsSubjectsDraft = DEFAULT_SECTION_SUBJECTS
                                                                 clsCustomSubjectDraft = ""
@@ -2871,6 +2957,9 @@ fun CampusApp() {
                                                                     editingSectionId = sec.id
                                                                     clsGradeDraft = sec.gradeLevel
                                                                     clsSectionDraft = sec.section
+                                                                    val autoLabel = "${sec.gradeLevel.trim()} - ${sec.section.trim()}"
+                                                                    clsDisplayNameDraft = sec.name.ifBlank { autoLabel }
+                                                                    clsDisplayNameManual = sec.name.isNotBlank() && sec.name.trim() != autoLabel
                                                                     clsRoomDraft = sec.room
                                                                     clsSubjectsDraft = effectiveSubs
                                                                     clsCustomSubjectDraft = ""
@@ -2906,6 +2995,7 @@ fun CampusApp() {
                                                             OutlinedButton(
                                                                 onClick = {
                                                                     settingsSection = sec
+                                                                    secNameDraft = sec.name
                                                                     secRoomDraft = sec.room
                                                                     secTeacherIdDraft = sec.classTeacherId
                                                                     secSubjectsDraft = effectiveSubs

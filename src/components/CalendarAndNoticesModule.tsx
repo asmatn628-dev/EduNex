@@ -34,6 +34,7 @@ import {
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
 import { FormModal } from './FormModal';
+import { useSystemBack } from '../hooks/useSystemBack';
 
 interface CalendarAndNoticesModuleProps {
   bundle: InstituteBundle;
@@ -65,6 +66,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
+  useSystemBack(subTab !== 'calendar', () => setSubTab('calendar'), 20);
   const todayIso = new Date().toISOString().slice(0, 10);
   const [viewMonth, setViewMonth] = useState(() => {
     const now = new Date();

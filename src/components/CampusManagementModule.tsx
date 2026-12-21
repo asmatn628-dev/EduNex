@@ -29,6 +29,7 @@ import type {
 } from '../types/school';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { FormModal } from './FormModal';
+import { useSystemBack } from '../hooks/useSystemBack';
 import {
   buildParentTempPassword,
   buildStudentTempPassword,
@@ -117,6 +118,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [selectedClassGroup, setSelectedClassGroup] = useState<string | null>(null);
   const [managingSectionId, setManagingSectionId] = useState<string | null>(null);
 
+  useSystemBack(tab !== 'classes', () => setTab('classes'), 20);
+  useSystemBack(
+    tab === 'classes' && Boolean(selectedClassGroup) && !managingSectionId,
+    () => setSelectedClassGroup(null),
+    30
+  );
+  useSystemBack(
+    tab === 'classes' && Boolean(managingSectionId),
+    () => setManagingSectionId(null),
+    40
+  );
+
   // Add Class (only Class, separate from Sections) modal state
   const [showAddClassOnlyModal, setShowAddClassOnlyModal] = useState(false);
   const [pendingNewClasses, setPendingNewClasses] = useState<string[]>([]);
@@ -129,6 +142,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [clsGradeLocked, setClsGradeLocked] = useState(false);
   const [clsSection, setClsSection] = useState('');
   const [clsName, setClsName] = useState('');
+  const [clsNameManual, setClsNameManual] = useState(false);
   const [clsRoom, setClsRoom] = useState('');
   const [clsTeacherId, setClsTeacherId] = useState('');
   const [clsSubjects, setClsSubjects] = useState<string[]>([...DEFAULT_SECTION_SUBJECTS]);
@@ -301,6 +315,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setClsGradeLocked(Boolean(defaultGradeLevel));
     setClsSection('');
     setClsName('');
+    setClsNameManual(false);
     setClsRoom('');
     setClsTeacherId('');
     setClsSubjects([...DEFAULT_SECTION_SUBJECTS]);
@@ -313,7 +328,12 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setClsGradeLevel(cls.gradeLevel);
     setClsGradeLocked(false);
     setClsSection(cls.section);
-    setClsName(cls.name);
+    const autoLabel =
+      cls.gradeLevel.trim() && cls.section.trim()
+        ? `${cls.gradeLevel.trim()} - ${cls.section.trim()}`
+        : '';
+    setClsName(cls.name || autoLabel);
+    setClsNameManual(Boolean(cls.name.trim()) && cls.name.trim() !== autoLabel);
     setClsRoom(cls.room);
     setClsTeacherId(cls.classTeacherId);
     setClsSubjects(getEffectiveSectionSubjects(cls));
@@ -342,7 +362,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       gradeLevel: settingsSection.gradeLevel,
       section: settingsSection.section,
       name:
-        secSetName.trim() || `${settingsSection.gradeLevel} - Section ${settingsSection.section}`,
+        secSetName.trim() || `${settingsSection.gradeLevel} - ${settingsSection.section}`,
       room: secSetRoom.trim(),
       classTeacherId: secSetTeacherId,
       subjects,
@@ -361,7 +381,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     const grade = clsGradeLevel.trim();
     const sec = clsSection.trim();
     if (!grade || !sec) return;
-    const name = clsName.trim() || `${grade} - Section ${sec}`;
+    const name = clsName.trim() || `${grade} - ${sec}`;
     const subjects = normalizeSubjectList([...clsSubjects, ...clsSubjectInput.split(',')]);
 
     onSaveClass({
@@ -1530,7 +1550,15 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   type="text"
                   required
                   value={clsGradeLevel}
-                  onChange={(e) => setClsGradeLevel(e.target.value)}
+                  onChange={(e) => {
+                    const nextGrade = e.target.value;
+                    setClsGradeLevel(nextGrade);
+                    if (!clsNameManual) {
+                      const g = nextGrade.trim();
+                      const s = clsSection.trim();
+                      setClsName(g && s ? `${g} - ${s}` : '');
+                    }
+                  }}
                   placeholder="Class 11"
                   className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                 />
@@ -1542,23 +1570,39 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 type="text"
                 required
                 value={clsSection}
-                onChange={(e) => setClsSection(e.target.value)}
-                placeholder="A"
+                onChange={(e) => {
+                  const nextSec = e.target.value;
+                  setClsSection(nextSec);
+                  if (!clsNameManual) {
+                    const g = clsGradeLevel.trim();
+                    const s = nextSec.trim();
+                    setClsName(g && s ? `${g} - ${s}` : '');
+                  }
+                }}
+                placeholder="FSc"
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Display Name (Optional)
+                Section Display (Class - Section)
               </label>
               <input
                 type="text"
                 value={clsName}
-                onChange={(e) => setClsName(e.target.value)}
+                onChange={(e) => {
+                  const nextName = e.target.value;
+                  setClsName(nextName);
+                  const autoLabel =
+                    clsGradeLevel.trim() && clsSection.trim()
+                      ? `${clsGradeLevel.trim()} - ${clsSection.trim()}`
+                      : '';
+                  setClsNameManual(Boolean(nextName.trim()) && nextName.trim() !== autoLabel);
+                }}
                 placeholder={
-                  clsGradeLevel && clsSection
-                    ? `${clsGradeLevel} - Section ${clsSection}`
-                    : 'Class 11 - Section A'
+                  clsGradeLevel.trim() && clsSection.trim()
+                    ? `${clsGradeLevel.trim()} - ${clsSection.trim()}`
+                    : 'Class 11 - FSc'
                 }
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               />
@@ -1596,8 +1640,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           {renderSectionSubjectsEditor({
             sectionLabel:
               clsName.trim() ||
-              (clsGradeLevel && clsSection
-                ? `${clsGradeLevel} - Section ${clsSection}`
+              (clsGradeLevel.trim() && clsSection.trim()
+                ? `${clsGradeLevel.trim()} - ${clsSection.trim()}`
                 : 'this section'),
             subjects: clsSubjects,
             onChangeSubjects: setClsSubjects,

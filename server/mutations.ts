@@ -645,7 +645,7 @@ export function applyInstituteMutation(
         const existing = bucket.classes.find((c) => c.id === id);
         const gradeLevel = String(rec.gradeLevel || existing?.gradeLevel || 'Grade 10').trim();
         const section = String(rec.section || existing?.section || 'A').trim();
-        const name = String(rec.name || `${gradeLevel} - Section ${section}`).trim();
+        const name = String(rec.name || `${gradeLevel} - ${section}`).trim();
         const linkedIds = Array.isArray(rec.linkSubjectIds)
           ? Array.from(new Set(rec.linkSubjectIds.map((s) => String(s).trim()).filter(Boolean)))
           : null;

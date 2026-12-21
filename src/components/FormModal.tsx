@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useSystemBack } from '../hooks/useSystemBack';
 
 export interface FormModalProps {
   open?: boolean;
@@ -32,6 +33,7 @@ export const FormModal: React.FC<FormModalProps> = ({
   const visible = Boolean(open ?? isOpen);
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(visible);
   useBodyScrollLock(mounted);
+  useSystemBack(visible, onClose, 60);
 
   useEffect(() => {
     if (!visible) return;

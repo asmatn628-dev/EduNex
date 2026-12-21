@@ -970,9 +970,23 @@ describe('Role-scoped bundles & optimistic client updates', () => {
       })
     );
     assert.equal(bucket.classes.find((c) => c.id === 'cls-11a')?.gradeLevel, 'Class 11');
+    assert.equal(bucket.classes.find((c) => c.id === 'cls-11a')?.name, 'Class 11 - A');
     assert.deepEqual(bucket.classes.find((c) => c.id === 'cls-11a')?.subjects, ['Urdu', 'English']);
 
-    // Mirror optimistic classCatalog update on client bundle
+    // Default section display name uses "Class - Section" (e.g., "Class 11 - FSc")
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-11-fsc',
+        gradeLevel: 'Class 11',
+        section: 'FSc',
+        subjects: ['Urdu', 'English'],
+      })
+    );
+    assert.equal(bucket.classes.find((c) => c.id === 'cls-11-fsc')?.name, 'Class 11 - FSc');
+
+    // Mirror optimistic classCatalog and section default display updates on client bundle
     const bundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
     const opt = applyOptimisticMutation(
       bundle,
@@ -982,6 +996,20 @@ describe('Role-scoped bundles & optimistic client updates', () => {
       admin.displayName
     );
     assert.deepEqual(opt.institute.classCatalog, ['PG', 'Nursery', 'Class 11', 'Class 12']);
+
+    const optWithFsc = applyOptimisticMutation(
+      opt,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-11-fsc-opt',
+        gradeLevel: 'Class 11',
+        section: 'FSc',
+      }),
+      admin.displayName
+    );
+    assert.equal(
+      optWithFsc.classes.find((c) => c.id === 'cls-11-fsc-opt')?.name,
+      'Class 11 - FSc'
+    );
   });
 });
 

@@ -43,6 +43,7 @@ import {
 } from './services/firebaseSync';
 import { useAnimatedPresence, useBodyScrollLock } from './hooks/useAnimatedPresence';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useSystemBack } from './hooks/useSystemBack';
 import {
   applyOptimisticMutation,
   clearSavedSession,
@@ -141,6 +142,18 @@ export default function App() {
   const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
   useBodyScrollLock(mobileMenuOpen);
+
+  useSystemBack(
+    Boolean(token && user && !user.mustChangePassword && activeTab !== 'overview'),
+    () => setActiveTab('overview'),
+    10
+  );
+  useSystemBack(mobileMenuOpen, () => setMobileMenuOpen(false), 50);
+  useSystemBack(
+    showChangePasswordModal && !user?.mustChangePassword,
+    () => setShowChangePasswordModal(false),
+    55
+  );
 
   useEffect(() => {
     if (!mobileMenuOpen) return;

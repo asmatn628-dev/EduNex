@@ -3,12 +3,14 @@ import { createPortal } from 'react-dom';
 import { Download, MonitorSmartphone, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useSystemBack } from '../hooks/useSystemBack';
 
 export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(showInstallGuide);
   useBodyScrollLock(mounted);
+  useSystemBack(showInstallGuide, () => setShowInstallGuide(false), 65);
 
   useEffect(() => {
     if (!showInstallGuide) return;

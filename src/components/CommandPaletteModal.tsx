@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { InstituteBundle, UserRole } from '../types/school';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useSystemBack } from '../hooks/useSystemBack';
 import { getEffectiveSectionSubjects } from '../utils/sectionSubjects';
 
 export interface SearchableModule {
@@ -49,6 +50,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const listRef = useRef<HTMLDivElement | null>(null);
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(open, 150, 'command');
   useBodyScrollLock(mounted);
+  useSystemBack(open, onClose, 55);
 
   useEffect(() => {
     if (open) {

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { FormModal } from './FormModal';
+import { useSystemBack } from '../hooks/useSystemBack';
 import type {
   AssessmentType,
   GradeRecord,
@@ -71,6 +72,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'gradebook' | 'testing' | 'homework'>('gradebook');
+  useSystemBack(subTab !== 'gradebook', () => setSubTab('gradebook'), 20);
   const [selectedClassId, setSelectedClassId] = useState<string>(bundle.classes[0]?.id || 'all');
   const [selectedTerm, setSelectedTerm] = useState<string>('Term 3');
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('all');

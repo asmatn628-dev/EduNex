@@ -19,6 +19,7 @@ import {
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useSystemBack } from '../hooks/useSystemBack';
 import type { Institute, SessionUser, UserRole } from '../types/school';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -251,6 +252,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     setPendingSelection(null);
     setError(null);
   };
+
+  useSystemBack(Boolean(pendingSelection), () => setPendingSelection(null), 60);
+  useSystemBack(showMobileFormula, () => setShowMobileFormula(false), 55);
+  useSystemBack(
+    mode === 'create' && !pendingSelection && !showMobileFormula,
+    () => switchMode('login'),
+    20
+  );
 
   const selectRole = (role: UserRole) => {
     setLoginRole(role);

@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Save, Trash2, X } from 'lucide-react';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useSystemBack } from '../hooks/useSystemBack';
 
 export interface ConfirmActionState {
   variant: 'save' | 'delete';
@@ -31,6 +32,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
 }) => {
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
   useBodyScrollLock(mounted);
+  useSystemBack(open && !loading, onCancel, 70);
 
   useEffect(() => {
     if (!open) return;

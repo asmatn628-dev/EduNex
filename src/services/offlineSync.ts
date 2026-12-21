@@ -534,7 +534,7 @@ export function applyOptimisticMutation(
       const item = {
         id,
         instituteId: bundle.institute.id,
-        name: String(rec.name || `${gradeLevel} - Section ${section}`),
+        name: String(rec.name || `${gradeLevel} - ${section}`),
         gradeLevel,
         section,
         classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),

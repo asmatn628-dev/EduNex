@@ -31,6 +31,7 @@ import {
 import { downloadCsv } from '../utils/csv';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
+import { useSystemBack } from '../hooks/useSystemBack';
 
 interface AttendanceModuleProps {
   bundle: InstituteBundle;
@@ -57,6 +58,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const [subTab, setSubTab] = useState<'rollcall' | 'leaves'>('rollcall');
+  useSystemBack(subTab !== 'rollcall', () => setSubTab('rollcall'), 20);
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     if (bundle.attendance.length > 0) {
