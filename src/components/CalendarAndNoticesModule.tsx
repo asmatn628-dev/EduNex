@@ -223,6 +223,14 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     setShowAddEvent(false);
   };
 
+  const openNoticeModal = () => {
+    setAnnTitle('');
+    setAnnBody('');
+    setAnnPriority('normal');
+    setAnnTarget('all');
+    setShowAddNotice(true);
+  };
+
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!annTitle.trim() || !annBody.trim()) return;
@@ -351,7 +359,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               </button>
               <button
                 type="button"
-                onClick={() => setShowAddNotice(true)}
+                onClick={openNoticeModal}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
               >
                 <Plus className="w-4 h-4" />
@@ -374,7 +382,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 
       {/* ==================== CALENDAR & NOTICES ==================== */}
       {subTab === 'calendar' && (
-        <>
+        <div className="space-y-6 animate-view-enter">
           <FormModal
             isOpen={showAddEvent && canEdit}
             onClose={() => {
@@ -449,13 +457,13 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     setShowAddEvent(false);
                     setEditingEventId(null);
                   }}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                 >
                   {editingEventId ? 'Update Event' : 'Save Event'}
                 </button>
@@ -522,13 +530,13 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                 <button
                   type="button"
                   onClick={() => setShowAddNotice(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                 >
                   <Bell className="w-3.5 h-3.5" />
                   <span>Send Announcement & Push</span>
@@ -774,7 +782,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               )}
             </section>
           </div>
-        </>
+        </div>
       )}
 
       {/* ==================== WEEKLY CLASS TIMETABLE ==================== */}
@@ -797,7 +805,17 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                   </label>
                   <select
                     value={slotClassId}
-                    onChange={(e) => setSlotClassId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSlotClassId(nextId);
+                      if (!editingSlotId) {
+                        const targetCls = bundle.classes.find((c) => c.id === nextId);
+                        if (targetCls) {
+                          setSlotRoom(targetCls.room || '');
+                          setSlotTeacherId(targetCls.classTeacherId || bundle.teachers[0]?.id || '');
+                        }
+                      }
+                    }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
                     {bundle.classes.map((c) => (
@@ -921,13 +939,13 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     setShowTtForm(false);
                     setEditingSlotId(null);
                   }}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                 >
                   {editingSlotId ? 'Update Period' : 'Save Period'}
                 </button>

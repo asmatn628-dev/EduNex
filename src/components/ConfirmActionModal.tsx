@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Save, Trash2, X } from 'lucide-react';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 
 export interface ConfirmActionState {
   variant: 'save' | 'delete';
@@ -28,6 +29,9 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
+  useBodyScrollLock(mounted);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -39,7 +43,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, loading, onCancel]);
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!mounted || typeof document === 'undefined') return null;
 
   const isDelete = variant === 'delete';
   const resolvedConfirmLabel = confirmLabel || (isDelete ? 'Delete' : 'Confirm & Save');
@@ -50,13 +54,13 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
       aria-modal="true"
       aria-labelledby="confirm-action-title"
       aria-describedby="confirm-action-desc"
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto no-print"
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto no-print ${backdropClass}`}
       onClick={() => {
         if (!loading) onCancel();
       }}
     >
       <div
-        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 shadow-xl animate-scale-in my-auto"
+        className={`w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 shadow-xl my-auto ${panelClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">

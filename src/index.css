@@ -113,7 +113,7 @@
   }
 }
 
-@keyframes fadeIn {
+@keyframes popupBackdropIn {
   from {
     opacity: 0;
   }
@@ -122,25 +122,34 @@
   }
 }
 
-@keyframes scaleIn {
+@keyframes popupBackdropOut {
   from {
-    opacity: 0;
-    transform: scale(0.97) translateY(4px);
+    opacity: 1;
   }
   to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
+    opacity: 0;
   }
 }
 
-@keyframes drawerSlideUp {
+@keyframes popupIn {
   from {
     opacity: 0;
-    transform: translateY(16px);
+    transform: translateY(8px) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes popupOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
   }
 }
 
@@ -148,16 +157,40 @@
   animation: fadeSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.animate-popup-backdrop-in {
+  animation: popupBackdropIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity;
+}
+
+.animate-popup-backdrop-out {
+  animation: popupBackdropOut 150ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: opacity;
+}
+
+.animate-popup-in {
+  animation: popupIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-popup-out {
+  animation: popupOut 150ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+}
+
+/* Unified legacy aliases so every popup shares identical motion */
 .animate-fade-in {
-  animation: fadeIn 160ms ease both;
+  animation: popupBackdropIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity;
 }
 
 .animate-scale-in {
-  animation: scaleIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: popupIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
 }
 
 .animate-drawer-up {
-  animation: drawerSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: popupIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
 }
 
 .card-interactive {
@@ -177,6 +210,10 @@
   }
 
   .animate-view-enter,
+  .animate-popup-backdrop-in,
+  .animate-popup-backdrop-out,
+  .animate-popup-in,
+  .animate-popup-out,
   .animate-fade-in,
   .animate-scale-in,
   .animate-drawer-up {

@@ -36,11 +36,14 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const [editingFeeId, setEditingFeeId] = useState<string | null>(null);
   const [editingAmountPaid, setEditingAmountPaid] = useState<number>(0);
 
+  const getDefaultDueDate = () =>
+    new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+
   const [studentId, setStudentId] = useState(bundle.students[0]?.id || '');
   const [title, setTitle] = useState('Term 3 Tuition & Lab Fee');
   const [term, setTerm] = useState('Term 3');
   const [amountDue, setAmountDue] = useState('1450');
-  const [dueDate, setDueDate] = useState('2026-12-28');
+  const [dueDate, setDueDate] = useState(getDefaultDueDate);
 
   const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
   const [payAmount, setPayAmount] = useState('');
@@ -96,7 +99,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
     setTitle('Term 3 Tuition & Lab Fee');
     setTerm('Term 3');
     setAmountDue('1450');
-    setDueDate('2026-12-28');
+    setDueDate(getDefaultDueDate());
     setShowAddInvoice(true);
   };
 
@@ -320,13 +323,13 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                 setShowAddInvoice(false);
                 setEditingFeeId(null);
               }}
-              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
             >
               {editingFeeId ? 'Update Invoice' : 'Issue Invoice'}
             </button>
@@ -426,13 +429,13 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                 setPayingInvoiceId(null);
                 setPayAmount('');
               }}
-              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
             >
               Confirm Payment
             </button>

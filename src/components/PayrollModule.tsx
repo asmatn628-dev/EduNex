@@ -93,6 +93,14 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
 
   const pendingStaffLeavesCount = staffLeaves.filter((l) => l.status === 'pending').length;
 
+  const openLeaveForm = () => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    setLeaveFrom(todayStr);
+    setLeaveTo(todayStr);
+    setLeaveReason('');
+    setShowLeaveForm(true);
+  };
+
   const handleSubmitStaffLeave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!onSubmitLeave || !leaveReason.trim()) return;
@@ -151,7 +159,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
               {onSubmitLeave && (
                 <button
                   type="button"
-                  onClick={() => setShowLeaveForm((v) => !v)}
+                  onClick={openLeaveForm}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[40px]"
                 >
                   <Plus className="w-4 h-4 text-[#1B4332]" />
@@ -242,13 +250,13 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
             <button
               type="button"
               onClick={() => setShowLeaveForm(false)}
-              className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
             >
               Submit Leave Request
             </button>
@@ -353,8 +361,8 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
           {isAdmin && onSubmitLeave && bundle.teachers[0] && (
             <button
               type="button"
-              onClick={() => setShowLeaveForm((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs font-semibold text-[#1E293B]"
+              onClick={openLeaveForm}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs font-semibold text-[#1E293B] min-h-[36px]"
             >
               <Plus className="w-3.5 h-3.5 text-[#1B4332]" />
               <span>Log Leave</span>
@@ -679,13 +687,13 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
               <button
                 type="button"
                 onClick={() => setEditingPayroll(null)}
-                className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
               >
                 Save Payroll Entry
               </button>

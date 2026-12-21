@@ -7,6 +7,7 @@ data class PublicInstitute(
     val code: String,
     val tagline: String = "",
     val academicYear: String = "",
+    val logoUrl: String = "",
     val studentCount: Int = 0
 )
 
@@ -19,7 +20,8 @@ data class Institute(
     val address: String = "",
     val phone: String = "",
     val email: String = "",
-    val academicYear: String = ""
+    val academicYear: String = "",
+    val logoUrl: String = ""
 )
 
 data class SessionUser(
@@ -224,9 +226,11 @@ data class TimetableSlot(
 data class LeaveRequest(
     val id: String,
     val instituteId: String = "",
-    val applicantRole: String,
-    val applicantId: String,
+    val requesterRole: String = "student",
+    val studentId: String? = null,
+    val teacherId: String? = null,
     val applicantName: String,
+    val category: String = "sick",
     val startDate: String,
     val endDate: String,
     val reason: String,
@@ -250,7 +254,8 @@ data class InstituteBundle(
     val leaveRequests: List<LeaveRequest> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),
     val announcements: List<Announcement> = emptyList(),
-    val lastSyncedAt: String = ""
+    val lastSyncedAt: String = "",
+    val syncVersion: String = ""
 )
 
 data class PendingSyncMutation(

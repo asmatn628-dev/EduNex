@@ -93,6 +93,17 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     setPage(1);
   };
 
+  const openLeaveForm = () => {
+    setLeaveStudentId(
+      user?.studentId || user?.linkedStudentIds?.[0] || bundle.students[0]?.id || ''
+    );
+    setLeaveCategory('sick');
+    setLeaveStartDate(selectedDate);
+    setLeaveEndDate(selectedDate);
+    setLeaveReason('');
+    setShowLeaveForm(true);
+  };
+
   const scopedBaseStudents = useMemo(() => {
     if (canEdit) return bundle.students;
     if (user?.studentId) {
@@ -320,7 +331,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           {subTab === 'leaves' && onSubmitLeave && (
             <button
               type="button"
-              onClick={() => setShowLeaveForm((v) => !v)}
+              onClick={openLeaveForm}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"
             >
               <Plus className="w-4 h-4" />
@@ -331,7 +342,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       </div>
 
       {subTab === 'rollcall' && (
-        <>
+        <div className="space-y-6 animate-view-enter">
           {/* Interactive Section Attendance Filter Cards (Admin/Teacher) */}
           {canEdit && classSummaries.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -733,12 +744,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
 
       {/* SUBTAB 2: Student Leave Requests */}
       {subTab === 'leaves' && (
-        <div className="space-y-5">
+        <div className="space-y-5 animate-view-enter">
           <FormModal
             isOpen={showLeaveForm && Boolean(onSubmitLeave)}
             onClose={() => setShowLeaveForm(false)}
@@ -813,13 +824,13 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowLeaveForm(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                 >
                   Submit Leave Request
                 </button>
@@ -840,8 +851,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 {onSubmitLeave && (
                   <button
                     type="button"
-                    onClick={() => setShowLeaveForm(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                    onClick={openLeaveForm}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Request Leave</span>
@@ -985,20 +996,35 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingNoteTarget(null)}
-                className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
-              >
-                Save Attendance Note
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              {editingNoteTarget.note.trim() ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingNoteTarget((prev) => (prev ? { ...prev, note: '' } : null))
+                  }
+                  className="px-3 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-red-700 hover:bg-red-50 min-h-[40px]"
+                >
+                  Clear Note
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingNoteTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
+                >
+                  Save Attendance Note
+                </button>
+              </div>
             </div>
           </form>
         )}

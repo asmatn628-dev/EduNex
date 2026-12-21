@@ -1,9 +1,21 @@
 package edu.oakridge.campus.ui
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,17 +30,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import edu.oakridge.campus.BuildConfig
 import edu.oakridge.campus.data.CampusRepository
 import edu.oakridge.campus.data.UnauthorizedException
 import edu.oakridge.campus.model.*
 import edu.oakridge.campus.ui.theme.*
 import edu.oakridge.campus.util.PdfAndWhatsAppUtils
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -41,6 +58,137 @@ private data class PendingConfirmation(
     val payload: Map<String, Any?>,
     val notice: String
 )
+
+private val PopupEnterEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+private val PopupExitEasing = CubicBezierEasing(0.4f, 0f, 1f, 1f)
+
+@Composable
+private fun EduNexPopupDialog(
+    onDismissRequest: () -> Unit,
+    dismissOnBackdrop: Boolean = true,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null
+) {
+    val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
+    val scope = rememberCoroutineScope()
+    val slideOffsetPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val exitOffsetPx = with(LocalDensity.current) { 6.dp.roundToPx() }
+    var closing by remember { mutableStateOf(false) }
+
+    fun dismissWithAnimation() {
+        if (!dismissOnBackdrop || closing) return
+        closing = true
+        visibleState.targetState = false
+        scope.launch {
+            delay(150L)
+            onDismissRequest()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { dismissWithAnimation() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = dismissOnBackdrop,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visibleState = visibleState,
+                enter = fadeIn(animationSpec = tween(durationMillis = 180, easing = PopupEnterEasing)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 150, easing = PopupExitEasing))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0F172A).copy(alpha = 0.45f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = dismissOnBackdrop
+                        ) { dismissWithAnimation() }
+                )
+            }
+
+            AnimatedVisibility(
+                visibleState = visibleState,
+                enter = fadeIn(animationSpec = tween(durationMillis = 200, easing = PopupEnterEasing)) +
+                    scaleIn(
+                        initialScale = 0.96f,
+                        animationSpec = tween(durationMillis = 200, easing = PopupEnterEasing)
+                    ) +
+                    slideInVertically(
+                        animationSpec = tween(durationMillis = 200, easing = PopupEnterEasing)
+                    ) { slideOffsetPx },
+                exit = fadeOut(animationSpec = tween(durationMillis = 150, easing = PopupExitEasing)) +
+                    scaleOut(
+                        targetScale = 0.97f,
+                        animationSpec = tween(durationMillis = 150, easing = PopupExitEasing)
+                    ) +
+                    slideOutVertically(
+                        animationSpec = tween(durationMillis = 150, easing = PopupExitEasing)
+                    ) { exitOffsetPx }
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = WarmCream,
+                    contentColor = SlateInk,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 24.dp)
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        ProvideTextStyle(
+                            MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                color = SlateInk
+                            )
+                        ) {
+                            title()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                        ) {
+                            ProvideTextStyle(
+                                MaterialTheme.typography.bodyMedium.copy(color = SlateInk)
+                            ) {
+                                text()
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            dismissButton?.invoke()
+                            confirmButton()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -168,7 +316,7 @@ fun CampusApp() {
 
     // Endpoint Config Dialog (available on both Login and Logged-in screens)
     if (showEndpointDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showEndpointDialog = false },
             title = { Text("Workspace Connection", fontWeight = FontWeight.SemiBold) },
             text = {
@@ -221,7 +369,7 @@ fun CampusApp() {
 
     // Confirm Save / Delete Dialog
     pendingConfirm?.let { conf ->
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { pendingConfirm = null },
             title = { Text(conf.title, fontWeight = FontWeight.SemiBold) },
             text = { Text(conf.message, style = MaterialTheme.typography.bodyMedium) },
@@ -273,7 +421,7 @@ fun CampusApp() {
         }
 
         pendingSelection?.let { sel ->
-            AlertDialog(
+            EduNexPopupDialog(
                 onDismissRequest = { pendingSelection = null },
                 title = { Text("Choose Your Campus", fontWeight = FontWeight.SemiBold) },
                 text = {
@@ -668,7 +816,8 @@ fun CampusApp() {
 
     // Mandatory password update dialog if mustChangePassword
     if (currentAuth.user.mustChangePassword || showPasswordDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
+            dismissOnBackdrop = !currentAuth.user.mustChangePassword,
             onDismissRequest = {
                 if (!currentAuth.user.mustChangePassword) showPasswordDialog = false
             },
@@ -747,9 +896,12 @@ fun CampusApp() {
                 TextButton(
                     onClick = {
                         if (currentAuth.user.mustChangePassword) {
-                            repo.clearSession()
-                            auth = null
-                            bundle = null
+                            scope.launch {
+                                repo.logout(currentAuth.token)
+                                auth = null
+                                bundle = null
+                                pendingCount = 0
+                            }
                         } else {
                             showPasswordDialog = false
                         }
@@ -776,9 +928,12 @@ fun CampusApp() {
                 CircularProgressIndicator(color = ForestGreen)
                 Text("Loading ${currentAuth.user.displayName} workspace...", color = SlateMuted)
                 TextButton(onClick = {
-                    repo.clearSession()
-                    auth = null
-                    bundle = null
+                    scope.launch {
+                        repo.logout(currentAuth.token)
+                        auth = null
+                        bundle = null
+                        pendingCount = 0
+                    }
                 }) {
                     Text("Back to Sign In")
                 }
@@ -912,7 +1067,7 @@ fun CampusApp() {
 
     // ==================== FEATURE DIALOGS ====================
     if (showClassDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showClassDialog = false },
             title = { Text(if (editingClassId != null) "Edit Class & Section" else "Add Class & Section") },
             text = {
@@ -978,7 +1133,7 @@ fun CampusApp() {
                     sub.classIds.contains(sec.id)
                 )
         }
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { settingsSection = null },
             title = { Text("Section Settings · ${sec.name}") },
             text = {
@@ -1062,7 +1217,7 @@ fun CampusApp() {
         } else {
             currentBundle.classes
         }
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showSubjectDialog = false },
             title = { Text(if (editingSubjectId != null) "Edit Subject" else "Add Subject") },
             text = {
@@ -1174,7 +1329,7 @@ fun CampusApp() {
     }
 
     assignTeachersSub?.let { sub ->
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { assignTeachersSub = null },
             title = { Text("Assign Teachers · ${sub.name}") },
             text = {
@@ -1239,7 +1394,7 @@ fun CampusApp() {
         val sectionOptions = currentBundle.classes.filter {
             stuGradeDraft.isBlank() || it.gradeLevel.equals(stuGradeDraft.trim(), ignoreCase = true)
         }
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showStudentDialog = false },
             title = { Text(if (editingStudentId != null) "Edit Student" else "Add Student") },
             text = {
@@ -1348,7 +1503,7 @@ fun CampusApp() {
     }
 
     if (showTeacherDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showTeacherDialog = false },
             title = { Text(if (editingTeacherId != null) "Edit Teacher" else "Add Teacher") },
             text = {
@@ -1391,7 +1546,7 @@ fun CampusApp() {
     noteTargetStudent?.let { stu ->
         val today = LocalDate.now().toString()
         val existingAtt = currentBundle.attendance.find { it.studentId == stu.id && it.date == today }
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { noteTargetStudent = null },
             title = { Text("Attendance Note · ${stu.fullName}") },
             text = {
@@ -1431,7 +1586,7 @@ fun CampusApp() {
     }
 
     if (showGradeDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showGradeDialog = false },
             title = { Text(if (editingGradeId != null) "Edit Score" else "Record Score") },
             text = {
@@ -1493,7 +1648,7 @@ fun CampusApp() {
     }
 
     if (showHomeworkDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showHomeworkDialog = false },
             title = { Text("Assign Homework") },
             text = {
@@ -1544,7 +1699,7 @@ fun CampusApp() {
     }
 
     if (showFeeDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showFeeDialog = false },
             title = { Text("Create Fee Invoice") },
             text = {
@@ -1596,7 +1751,7 @@ fun CampusApp() {
     }
 
     payTargetInvoice?.let { inv ->
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { payTargetInvoice = null },
             title = { Text("Record Payment · ${inv.title}") },
             text = {
@@ -1636,7 +1791,7 @@ fun CampusApp() {
     }
 
     if (showEventDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showEventDialog = false },
             title = { Text("Add Calendar Event") },
             text = {
@@ -1675,7 +1830,7 @@ fun CampusApp() {
     }
 
     if (showNoticeDialog) {
-        AlertDialog(
+        EduNexPopupDialog(
             onDismissRequest = { showNoticeDialog = false },
             title = { Text("Broadcast Notice") },
             text = {
@@ -1737,7 +1892,15 @@ fun CampusApp() {
                                 pendingCount = remaining
                                 Toast.makeText(context, "Synced.", Toast.LENGTH_SHORT).show()
                             }.onFailure { err ->
-                                if (err is UnauthorizedException) handleUnauthorized()
+                                if (err is UnauthorizedException) {
+                                    handleUnauthorized()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Offline — changes stay queued safely.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         }
                     }) {
@@ -1752,10 +1915,12 @@ fun CampusApp() {
                         Icon(Icons.Default.Key, contentDescription = "Change Password")
                     }
                     IconButton(onClick = {
-                        repo.clearSession()
-                        auth = null
-                        bundle = null
-                        pendingCount = 0
+                        scope.launch {
+                            repo.logout(currentAuth.token)
+                            auth = null
+                            bundle = null
+                            pendingCount = 0
+                        }
                     }) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign Out")
                     }

@@ -43,6 +43,7 @@ import {
   loadBundleFromFirestore,
   syncMutationToFirestore,
 } from './services/firebaseSync';
+import { useAnimatedPresence, useBodyScrollLock } from './hooks/useAnimatedPresence';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   applyOptimisticMutation,
@@ -136,9 +137,24 @@ export default function App() {
   const bundleRef = useRef<InstituteBundle | null>(bundle);
   bundleRef.current = bundle;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastToastRef = useRef<string | null>(null);
+  if (toastMessage) lastToastRef.current = toastMessage;
   const activeTabRef = useRef<NavTab>(activeTab);
   activeTabRef.current = activeTab;
   const explicitLogoutRef = useRef(false);
+
+  const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
+  const toastAnim = useAnimatedPresence(Boolean(toastMessage));
+  useBodyScrollLock(mobileMenuOpen);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   const attemptSilentGoogleRecovery = useCallback(async (preferredInstituteId?: string) => {
     try {
@@ -875,12 +891,13 @@ export default function App() {
     return <AuthGate onAuthenticated={handleAuthenticated} />;
   }
 
-  if (user.mustChangePassword || showChangePasswordModal) {
+  if (user.mustChangePassword) {
     return (
       <ForcePasswordChangeModal
+        open={true}
         user={user}
         token={token}
-        mandatory={Boolean(user.mustChangePassword)}
+        mandatory={true}
         onPasswordUpdated={(updatedUser) => {
           setUser(updatedUser);
           saveSavedSession({
@@ -895,11 +912,7 @@ export default function App() {
           showToast('Password updated successfully.');
         }}
         onCancelOrLogout={() => {
-          if (user.mustChangePassword) {
-            handleLogout();
-          } else {
-            setShowChangePasswordModal(false);
-          }
+          handleLogout();
         }}
       />
     );
@@ -908,7 +921,7 @@ export default function App() {
   if (!bundle) {
     return (
       <div className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-6">
-        <div className="max-w-md text-center space-y-3 bg-white border border-[#E5DFD3] rounded-2xl p-6 animate-scale-in">
+        <div className="max-w-md text-center space-y-3 bg-white border border-[#E5DFD3] rounded-2xl p-6 animate-popup-in">
           <div className="text-xs font-semibold text-[#1B4332]">
             EduNex · One Platform. Every Institution.
           </div>
@@ -1542,14 +1555,14 @@ export default function App() {
       </div>
 
       {/* Transient Confirmation Toast */}
-      {toastMessage && (
+      {toastAnim.mounted && lastToastRef.current && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-40 rounded-xl border border-[#1B4332]/25 bg-[#1B4332] text-[#FAF8F4] pl-4 pr-2.5 py-2.5 text-xs font-semibold shadow-lg flex items-center gap-2.5 animate-scale-in no-print"
+          className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-40 rounded-xl border border-[#1B4332]/25 bg-[#1B4332] text-[#FAF8F4] pl-4 pr-2.5 py-2.5 text-xs font-semibold shadow-lg flex items-center gap-2.5 no-print ${toastAnim.panelClass}`}
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
-          <span>{toastMessage}</span>
+          <span>{toastMessage || lastToastRef.current}</span>
           <button
             type="button"
             onClick={() => setToastMessage(null)}
@@ -1569,6 +1582,28 @@ export default function App() {
         modules={visibleNav.map((n) => ({ id: n.id, label: n.label }))}
         onClose={() => setSearchModalOpen(false)}
         onSelectModule={(tabId) => setActiveTab(tabId as NavTab)}
+      />
+
+      {/* Voluntary Password Change Pop-Up Modal */}
+      <ForcePasswordChangeModal
+        open={showChangePasswordModal}
+        user={user}
+        token={token}
+        mandatory={false}
+        onPasswordUpdated={(updatedUser) => {
+          setUser(updatedUser);
+          saveSavedSession({
+            token,
+            user: updatedUser,
+            institute: bundleRef.current?.institute,
+            authMode,
+            activeTab,
+            savedAt: new Date().toISOString(),
+          });
+          setShowChangePasswordModal(false);
+          showToast('Password updated successfully.');
+        }}
+        onCancelOrLogout={() => setShowChangePasswordModal(false)}
       />
 
       {/* Global Save / Delete Confirmation Modal */}
@@ -1633,14 +1668,17 @@ export default function App() {
         </button>
       </nav>
 
-      {/* Mobile More Drawer Sheet */}
-      {mobileMenuOpen && (
+      {/* Mobile More Pop-Up Menu */}
+      {mobileMenuAnim.mounted && (
         <div
-          className="lg:hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-end no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="EduNex Modules"
+          className={`lg:hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 no-print ${mobileMenuAnim.backdropClass}`}
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
-            className="w-full max-h-[85dvh] overflow-y-auto rounded-t-3xl bg-[#FAF8F4] border-t border-[#E5DFD3] p-5 pb-8 space-y-4 animate-drawer-up"
+            className={`w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-2xl bg-[#FAF8F4] border border-[#E5DFD3] shadow-2xl p-5 space-y-4 ${mobileMenuAnim.panelClass}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">

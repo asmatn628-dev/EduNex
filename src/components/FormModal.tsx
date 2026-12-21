@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 
 export interface FormModalProps {
   open?: boolean;
@@ -29,33 +30,32 @@ export const FormModal: React.FC<FormModalProps> = ({
   children,
 }) => {
   const visible = Boolean(open ?? isOpen);
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(visible);
+  useBodyScrollLock(mounted);
 
   useEffect(() => {
     if (!visible) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [visible, onClose]);
 
-  if (!visible || typeof document === 'undefined') return null;
+  if (!mounted || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[55] bg-slate-900/50 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto animate-fade-in no-print"
+      className={`fixed inset-0 z-[55] bg-slate-900/50 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto no-print ${backdropClass}`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="edunex-form-modal-title"
     >
       <div
-        className={`my-auto w-full ${SIZE_CLASS[size]} max-h-[90dvh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E5DFD3] shadow-2xl overflow-hidden animate-scale-in`}
+        className={`my-auto w-full ${SIZE_CLASS[size]} max-h-[90dvh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E5DFD3] shadow-2xl overflow-hidden ${panelClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="shrink-0 bg-white border-b border-[#E5DFD3] px-5 sm:px-6 py-4 flex items-start justify-between gap-3">

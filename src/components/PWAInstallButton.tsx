@@ -2,10 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, MonitorSmartphone, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 
 export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(showInstallGuide);
+  useBodyScrollLock(mounted);
 
   useEffect(() => {
     if (!showInstallGuide) return;
@@ -29,17 +32,17 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
   };
 
   const modalContent =
-    showInstallGuide && typeof document !== 'undefined'
+    mounted && typeof document !== 'undefined'
       ? createPortal(
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="pwa-install-title"
-            className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto no-print"
+            className={`fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto no-print ${backdropClass}`}
             onClick={() => setShowInstallGuide(false)}
           >
             <div
-              className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 shadow-xl animate-scale-in my-auto"
+              className={`w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 shadow-xl my-auto ${panelClass}`}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-3">

@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { InstituteBundle, UserRole } from '../types/school';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 
 export interface SearchableModule {
   id: string;
@@ -45,6 +46,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
+  useBodyScrollLock(mounted);
 
   useEffect(() => {
     if (open) {
@@ -174,18 +177,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     activeEl?.scrollIntoView({ block: 'nearest' });
   }, [open, activeIndex]);
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!mounted || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-start justify-center p-4 pt-12 sm:pt-24 overflow-y-auto no-print"
+      className={`fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-start justify-center p-4 pt-12 sm:pt-24 overflow-y-auto no-print ${backdropClass}`}
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Quick search"
-        className="w-full max-w-xl max-h-[85dvh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-xl overflow-hidden animate-scale-in"
+        className={`w-full max-w-xl max-h-[85dvh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-xl overflow-hidden ${panelClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 px-4 py-3 border-b border-[#E5DFD3]">

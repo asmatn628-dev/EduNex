@@ -218,8 +218,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
         size="xl"
       >
         <form onSubmit={handleCreateStudent} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+            <div className="sm:col-span-2 lg:col-span-2">
               <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
               <input
                 type="text"

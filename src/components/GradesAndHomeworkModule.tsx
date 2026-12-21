@@ -189,6 +189,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [hwAttachmentKey, setHwAttachmentKey] = useState<string | undefined>();
   const [hwAttachmentName, setHwAttachmentName] = useState<string | undefined>();
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [hwUploadError, setHwUploadError] = useState<string | null>(null);
 
   const selectedGradeStudent = bundle.students.find((s) => s.id === gStudentId);
   const gradeSubjectOptions = useMemo(
@@ -269,6 +270,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     setHwDueDate(new Date().toISOString().slice(0, 10));
     setHwAttachmentKey(undefined);
     setHwAttachmentName(undefined);
+    setHwUploadError(null);
     setShowAddHw(true);
   };
 
@@ -281,6 +283,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     setHwDueDate(hw.dueDate);
     setHwAttachmentKey(hw.attachmentKey);
     setHwAttachmentName(hw.attachmentName);
+    setHwUploadError(null);
     setShowAddHw(true);
   };
 
@@ -308,7 +311,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   }, [bundle.grades, bundle.students, selectedClassId, selectedTerm, selectedSubjectFilter, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredGrades.length / pageSize));
-  const pagedGrades = filteredGrades.slice((page - 1) * pageSize, page * pageSize);
+  const safePage = Math.min(page, totalPages);
+  const pagedGrades = filteredGrades.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const previewComp = computeLetterAndGpa(Number(gScore || 0), Number(gMaxScore || 100));
 
@@ -469,6 +473,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     const file = e.target.files?.[0];
     if (!file || !token) return;
     setUploadingFile(true);
+    setHwUploadError(null);
     try {
       const formData = new FormData();
       formData.append('category', 'homework');
@@ -478,11 +483,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.key) {
         setHwAttachmentKey(data.key);
         setHwAttachmentName(file.name);
+      } else {
+        setHwUploadError((data as { error?: string }).error || 'Worksheet upload failed. Please try again.');
       }
+    } catch (err) {
+      setHwUploadError(err instanceof Error ? err.message : 'Worksheet upload failed. Please try again.');
     } finally {
       setUploadingFile(false);
     }
@@ -814,7 +823,17 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               <label className="block text-xs font-medium text-[#526071] mb-1">Student</label>
               <select
                 value={gStudentId}
-                onChange={(e) => setGStudentId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setGStudentId(nextId);
+                  const nextStu = bundle.students.find((s) => s.id === nextId);
+                  const nextSubs = getScopedSubjectsForClass(nextStu?.classId);
+                  if (nextSubs.length > 0 && !nextSubs.includes(gSubject)) {
+                    setGSubject(nextSubs[0]);
+                    const meta = subjectLookup.get(nextSubs[0].trim().toLowerCase());
+                    if (meta && !editingGradeId) setGMaxScore(String(meta.maxScore));
+                  }
+                }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
                 {bundle.students.map((s) => (
@@ -1228,7 +1247,16 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   </label>
                   <select
                     value={testClassId}
-                    onChange={(e) => setTestClassId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setTestClassId(nextId);
+                      const nextSubs = getScopedSubjectsForClass(nextId);
+                      if (nextSubs.length > 0 && !nextSubs.includes(testSubject)) {
+                        setTestSubject(nextSubs[0]);
+                        const meta = subjectLookup.get(nextSubs[0].trim().toLowerCase());
+                        if (meta) setTestMaxScore(String(meta.maxScore));
+                      }
+                    }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
                     {bundle.classes.map((c) => (
@@ -1554,12 +1582,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* SUBTAB 3: Homework Assignments */}
       {subTab === 'homework' && (
-        <div className="space-y-4">
+        <div className="space-y-4 animate-view-enter">
           <FormModal
             isOpen={showAddHw && canEdit}
             onClose={() => {
               setShowAddHw(false);
               setEditingHwId(null);
+              setHwUploadError(null);
             }}
             title={editingHwId ? 'Edit Homework Assignment' : 'Publish Homework Assignment'}
             size="lg"
@@ -1570,7 +1599,14 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   <label className="block text-xs font-medium text-[#526071] mb-1">Class</label>
                   <select
                     value={hwClassId}
-                    onChange={(e) => setHwClassId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setHwClassId(nextId);
+                      const nextSubs = getScopedSubjectsForClass(nextId);
+                      if (nextSubs.length > 0 && !nextSubs.includes(hwSubject)) {
+                        setHwSubject(nextSubs[0]);
+                      }
+                    }}
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
                     {bundle.classes.map((c) => (
@@ -1640,8 +1676,17 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 />
               </div>
 
+              {hwUploadError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 animate-popup-in"
+                >
+                  {hwUploadError}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <label className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] cursor-pointer">
+                <label className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] cursor-pointer min-h-[40px]">
                   <Upload className="w-3.5 h-3.5 text-[#1B4332]" />
                   <span>
                     {uploadingFile
@@ -1664,14 +1709,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     onClick={() => {
                       setShowAddHw(false);
                       setEditingHwId(null);
+                      setHwUploadError(null);
                     }}
-                    className="px-4 py-2 rounded-xl border border-[#E5DFD3] text-xs font-semibold text-[#526071]"
+                    className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+                    className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                   >
                     {editingHwId ? 'Update Homework' : 'Publish Homework'}
                   </button>
