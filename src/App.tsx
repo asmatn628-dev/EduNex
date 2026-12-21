@@ -164,6 +164,7 @@ export default function App() {
   const activeTabRef = useRef<NavTab>(activeTab);
   activeTabRef.current = activeTab;
   const explicitLogoutRef = useRef(false);
+  const pendingToastShownRef = useRef(false);
 
   const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
@@ -269,6 +270,9 @@ export default function App() {
             const remaining = queue.filter((m) => !acked.has(m.mutationId));
             savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
             setPendingQueue(remaining);
+            if (remaining.length === 0) {
+              pendingToastShownRef.current = false;
+            }
           }
 
           // Skip re-reading all 14+ Firestore collections when mutations succeeded on top of
@@ -326,6 +330,9 @@ export default function App() {
           const remaining = queue.filter((m) => !acked.has(m.mutationId));
           savePendingQueue(currentUser.instituteId, currentUser.id, remaining);
           setPendingQueue(remaining);
+          if (remaining.length === 0) {
+            pendingToastShownRef.current = false;
+          }
           if (data.bundle) {
             saveCachedBundle(currentUser.instituteId, currentUser.id, data.bundle);
             setBundle(data.bundle);
@@ -635,6 +642,7 @@ export default function App() {
     setBundle(null);
     setPreviewRole(null);
     setPendingQueue([]);
+    pendingToastShownRef.current = false;
     setSearchModalOpen(false);
   };
 
@@ -667,9 +675,14 @@ export default function App() {
       const nextQueue = savePendingQueue(user.instituteId, user.id, [...pendingQueue, mutation]);
       setPendingQueue(nextQueue);
 
+      const shouldShowPendingNotice = !pendingToastShownRef.current;
+      if (shouldShowPendingNotice) {
+        pendingToastShownRef.current = true;
+      }
+
       if (notice) {
-        showToast(`${notice} Saved to pending sync.`);
-      } else {
+        showToast(shouldShowPendingNotice ? `${notice} Saved to pending sync.` : notice);
+      } else if (shouldShowPendingNotice) {
         showToast('Saved locally — pending sync.');
       }
     },

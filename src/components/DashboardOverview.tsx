@@ -95,7 +95,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const alertStudents = bundle.students
     .map((student) => {
       const recs = bundle.attendance.filter((a) => a.studentId === student.id);
-      const summary = computeStudentAttendanceSummary(recs);
+      const summary = computeStudentAttendanceSummary(recs, bundle.calendarEvents);
       return { student, summary };
     })
     .filter((item) => item.summary.alertReason !== null);
@@ -113,7 +113,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     : [];
   const focusGpa = computeStudentGpaSummary(focusStudentGrades);
   const focusAttSummary = focusStudent
-    ? computeStudentAttendanceSummary(bundle.attendance.filter((a) => a.studentId === focusStudent.id))
+    ? computeStudentAttendanceSummary(
+        bundle.attendance.filter((a) => a.studentId === focusStudent.id),
+        bundle.calendarEvents
+      )
     : null;
   const focusFees = focusStudent
     ? bundle.fees.filter((f) => f.studentId === focusStudent.id)

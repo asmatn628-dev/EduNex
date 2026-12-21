@@ -30,6 +30,7 @@ import {
 } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
 import { exportAttendanceReportPdf } from '../services/pdfGenerator';
+import { getHolidayForDate } from '../utils/holidays';
 import type { PdfDesignSettings } from '../types/pdfTheme';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
@@ -197,6 +198,11 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     return { present, late, absent, excused, unmarked, marked, total, progressPct };
   }, [filteredStudents, bundle.attendance, selectedDate]);
 
+  const selectedDateHoliday = useMemo(
+    () => getHolidayForDate(selectedDate, bundle.calendarEvents),
+    [selectedDate, bundle.calendarEvents]
+  );
+
   const handleMarkAllPresent = () => {
     if (!canEdit || filteredStudents.length === 0) return;
     const entries = filteredStudents.map((s) => ({
@@ -222,7 +228,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       const cls = bundle.classes.find((c) => c.id === stu.classId);
       const rec = getRecordForDate(stu.id);
       const summary = computeStudentAttendanceSummary(
-        bundle.attendance.filter((a) => a.studentId === stu.id)
+        bundle.attendance.filter((a) => a.studentId === stu.id),
+        bundle.calendarEvents
       );
       return [
         stu.admissionNo,
@@ -291,13 +298,15 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   // Class-level attendance summary for Admins & Teachers
   const classSummaries = useMemo(() => {
     return bundle.classes.map((cls) => {
-      const classRecords = bundle.attendance.filter((a) => a.classId === cls.id);
+      const classRecords = bundle.attendance.filter(
+        (a) => a.classId === cls.id && !getHolidayForDate(a.date, bundle.calendarEvents).isHoliday
+      );
       const attended = classRecords.filter((a) => a.status !== 'absent').length;
       const rate = classRecords.length > 0 ? Math.round((attended / classRecords.length) * 100) : 100;
       const studentCount = bundle.students.filter((s) => s.classId === cls.id).length;
       return { cls, rate, totalLogs: classRecords.length, studentCount };
     });
-  }, [bundle.classes, bundle.attendance, bundle.students]);
+  }, [bundle.classes, bundle.attendance, bundle.students, bundle.calendarEvents]);
 
   // Active alerts
   const alerts = useMemo(() => {
@@ -305,11 +314,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       .map((student) => ({
         student,
         summary: computeStudentAttendanceSummary(
-          bundle.attendance.filter((a) => a.studentId === student.id)
+          bundle.attendance.filter((a) => a.studentId === student.id),
+          bundle.calendarEvents
         ),
       }))
       .filter((x) => x.summary.alertReason !== null);
-  }, [bundle.students, bundle.attendance]);
+  }, [bundle.students, bundle.attendance, bundle.calendarEvents]);
 
   const studentLeaves = useMemo(
     () => (bundle.leaveRequests || []).filter((l) => l.requesterRole !== 'teacher'),
@@ -537,6 +547,17 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
             </div>
           </div>
 
+          {selectedDateHoliday.isHoliday && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+              <div className="font-semibold">
+                {selectedDateHoliday.label} ({selectedDate})
+              </div>
+              <div className="text-emerald-800">
+                Counted as Holiday in attendance summaries and analytics — not marked absent.
+              </div>
+            </div>
+          )}
+
           {/* Roll Call Completion Strip */}
           {dailyStats.total > 0 && (
             <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 space-y-2.5">
@@ -545,8 +566,9 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   {canEdit ? `Roll Call Completion (${selectedDate})` : `Daily Attendance (${selectedDate})`}
                 </span>
                 <span className="font-mono text-[#526071] tabular-nums">
-                  {dailyStats.marked}/{dailyStats.total} marked · {dailyStats.present} Present ·{' '}
-                  {dailyStats.late} Late · {dailyStats.absent} Absent · {dailyStats.excused} Excused
+                  {selectedDateHoliday.isHoliday
+                    ? `Holiday · ${dailyStats.total} students exempted`
+                    : `${dailyStats.marked}/${dailyStats.total} marked · ${dailyStats.present} Present · ${dailyStats.late} Late · ${dailyStats.absent} Absent · ${dailyStats.excused} Excused`}
                 </span>
               </div>
               <div className="h-2 rounded-full bg-[#F3EFE6] overflow-hidden">
@@ -599,7 +621,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   const approvedLeave = getApprovedLeaveForDate(student.id);
                   const noteValue = currentRecord?.note ?? '';
                   const summary = computeStudentAttendanceSummary(
-                    bundle.attendance.filter((a) => a.studentId === student.id)
+                    bundle.attendance.filter((a) => a.studentId === student.id),
+                    bundle.calendarEvents
                   );
                   const previousRecord = bundle.attendance
                     .filter((a) => a.studentId === student.id && a.date < selectedDate)

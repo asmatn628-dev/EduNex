@@ -1,4 +1,5 @@
-import type { AttendanceRecord, GradeRecord } from '../types/school';
+import type { AttendanceRecord, CalendarEvent, GradeRecord } from '../types/school';
+import { getHolidayForDate, getHolidaysInRange } from './holidays';
 
 export interface GradeComputation {
   percentage: number;
@@ -52,19 +53,27 @@ export interface StudentAttendanceSummary {
   lateDays: number;
   absentDays: number;
   excusedDays: number;
+  holidayDays: number;
   rate: number;
   consecutiveAbsences: number;
   alertReason: string | null;
 }
 
-export function computeStudentAttendanceSummary(records: AttendanceRecord[]): StudentAttendanceSummary {
+export function computeStudentAttendanceSummary(
+  records: AttendanceRecord[],
+  calendarEvents?: ReadonlyArray<CalendarEvent>
+): StudentAttendanceSummary {
   if (records.length === 0) {
+    const addedHolidays = calendarEvents
+      ? calendarEvents.filter((e) => e.category === 'holiday').length
+      : 0;
     return {
       totalDays: 0,
       presentDays: 0,
       lateDays: 0,
       absentDays: 0,
       excusedDays: 0,
+      holidayDays: addedHolidays,
       rate: 100,
       consecutiveAbsences: 0,
       alertReason: null,
@@ -72,12 +81,29 @@ export function computeStudentAttendanceSummary(records: AttendanceRecord[]): St
   }
 
   const sorted = [...records].sort((a, b) => b.date.localeCompare(a.date));
+  const minDate = sorted[sorted.length - 1].date;
+  const maxDate = sorted[0].date;
+
+  // Count all Sundays and added calendar holiday events across the tracked span
+  const holidaysInSpan = getHolidaysInRange(minDate, maxDate, calendarEvents);
+  const holidayDateSet = new Set(holidaysInSpan.map((h) => h.date));
+
+  // Include any additional holiday events outside the record span only if none overlap
+  const holidayDays = holidaysInSpan.length;
+
   let presentDays = 0;
   let lateDays = 0;
   let absentDays = 0;
   let excusedDays = 0;
+  let workingDays = 0;
 
   for (const r of sorted) {
+    const info = getHolidayForDate(r.date, calendarEvents);
+    if (info.isHoliday || holidayDateSet.has(r.date)) {
+      // Holiday records never count as absent or penalize attendance rate
+      continue;
+    }
+    workingDays++;
     if (r.status === 'present') presentDays++;
     else if (r.status === 'late') lateDays++;
     else if (r.status === 'absent') absentDays++;
@@ -86,26 +112,32 @@ export function computeStudentAttendanceSummary(records: AttendanceRecord[]): St
 
   let consecutiveAbsences = 0;
   for (const r of sorted) {
+    const info = getHolidayForDate(r.date, calendarEvents);
+    if (info.isHoliday || holidayDateSet.has(r.date)) {
+      continue;
+    }
     if (r.status === 'absent') consecutiveAbsences++;
     else break;
   }
 
   const attended = presentDays + lateDays + excusedDays;
-  const rate = Math.round((attended / sorted.length) * 1000) / 10;
+  const rate =
+    workingDays > 0 ? Math.round((attended / workingDays) * 1000) / 10 : 100;
 
   let alertReason: string | null = null;
   if (consecutiveAbsences >= 2) {
     alertReason = `${consecutiveAbsences} consecutive unexcused absences`;
-  } else if (rate < 80) {
+  } else if (workingDays > 0 && rate < 80) {
     alertReason = `Attendance dropped to ${rate}% (below 80% threshold)`;
   }
 
   return {
-    totalDays: sorted.length,
+    totalDays: workingDays,
     presentDays,
     lateDays,
     absentDays,
     excusedDays,
+    holidayDays,
     rate,
     consecutiveAbsences,
     alertReason,

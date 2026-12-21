@@ -350,12 +350,17 @@ fun CampusApp() {
 
     // Global Save / Delete confirmation dialog
     var pendingConfirm by remember { mutableStateOf<PendingConfirmation?>(null) }
+    var pendingToastShown by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingCount) {
+        if (pendingCount == 0) pendingToastShown = false
+    }
 
     fun handleUnauthorized() {
         repo.clearSession()
         auth = null
         bundle = null
         pendingCount = 0
+        pendingToastShown = false
         Toast.makeText(context, "Session expired. Please sign in again.", Toast.LENGTH_LONG).show()
     }
 
@@ -405,8 +410,17 @@ fun CampusApp() {
         bundle = optimistic
         pendingCount = nextPending
         onConfirmed?.invoke()
-        val msg = if (!notice.isNullOrBlank()) "$notice (Pending sync)" else "Saved to pending sync."
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        val showPendingNotice = !pendingToastShown
+        if (showPendingNotice) pendingToastShown = true
+        val msg = when {
+            !notice.isNullOrBlank() && showPendingNotice -> "$notice (Pending sync)"
+            !notice.isNullOrBlank() -> notice
+            showPendingNotice -> "Saved to pending sync."
+            else -> null
+        }
+        if (msg != null) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun commitConfirmedMutation(conf: PendingConfirmation) {
@@ -3308,9 +3322,25 @@ fun CampusApp() {
         val stu = currentBundle.students.find { it.id == targetId }
         if (stu != null) {
             val cls = currentBundle.classes.find { it.id == stu.classId }
+            val holidayDates = currentBundle.calendarEvents
+                .filter { it.category.equals("holiday", ignoreCase = true) }
+                .map { it.date }
+                .toSet()
             val attRecs = currentBundle.attendance.filter { it.studentId == stu.id }
-            val attended = attRecs.count { it.status == "present" || it.status == "late" || it.status == "excused" }
-            val attRate = if (attRecs.isNotEmpty()) ((attended * 100.0) / attRecs.size).roundToInt() else 100
+            val workingAttRecs = attRecs.filter { rec ->
+                val isSun = runCatching { LocalDate.parse(rec.date).dayOfWeek == java.time.DayOfWeek.SUNDAY }.getOrDefault(false)
+                !isSun && rec.date !in holidayDates
+            }
+            val sundayHolidayCount = attRecs
+                .map { it.date }
+                .distinct()
+                .count { dateStr ->
+                    val isSun = runCatching { LocalDate.parse(dateStr).dayOfWeek == java.time.DayOfWeek.SUNDAY }.getOrDefault(false)
+                    isSun || dateStr in holidayDates
+                }
+            val totalHolidayCount = max(holidayDates.size, sundayHolidayCount)
+            val attended = workingAttRecs.count { it.status == "present" || it.status == "late" || it.status == "excused" }
+            val attRate = if (workingAttRecs.isNotEmpty()) ((attended * 100.0) / workingAttRecs.size).roundToInt() else 100
             val stuGrades = currentBundle.grades.filter { it.studentId == stu.id }
             val avgPct = if (stuGrades.isNotEmpty()) stuGrades.map { it.percentage }.average().roundToInt() else 0
             val feeDue = currentBundle.fees.filter { it.studentId == stu.id }.sumOf { it.amountDue }
@@ -3344,6 +3374,9 @@ fun CampusApp() {
                                     Text("Rs $balance", fontWeight = FontWeight.Bold, color = if (balance > 0) Color(0xFFB45309) else ForestGreen)
                                 }
                             }
+                        }
+                        if (totalHolidayCount > 0) {
+                            Text("Holidays counted & exempted: $totalHolidayCount", style = MaterialTheme.typography.bodySmall, color = ForestGreen)
                         }
                         Text("Student Phone: ${stu.phone.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
                         Text("Parent: ${stu.guardianName.ifBlank { "—" }} · ${stu.guardianPhone.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
@@ -3736,6 +3769,33 @@ fun CampusApp() {
                     contentPadding = PaddingValues(vertical = 16.dp)
                 ) {
                     val today = LocalDate.now().toString()
+                    val isTodaySunday = LocalDate.now().dayOfWeek == java.time.DayOfWeek.SUNDAY
+                    val todayHolidayEvent = currentBundle.calendarEvents.firstOrNull {
+                        it.date == today && it.category.equals("holiday", ignoreCase = true)
+                    }
+                    if (isTodaySunday || todayHolidayEvent != null) {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f)),
+                                border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.25f)),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        todayHolidayEvent?.title ?: "Sunday — Default Weekly Holiday",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ForestGreen
+                                    )
+                                    Text(
+                                        "Today is counted as a holiday and exempted from attendance penalties and analytics.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SlateMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
                     item {
                         OutlinedButton(
                             onClick = {

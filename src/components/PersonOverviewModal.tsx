@@ -125,9 +125,18 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
             fees: bundle.fees,
             homework: bundle.homework,
             leaveRequests: bundle.leaveRequests,
+            calendarEvents: bundle.calendarEvents,
           })
         : null,
-    [bundle.attendance, bundle.fees, bundle.grades, bundle.homework, bundle.leaveRequests, student]
+    [
+      bundle.attendance,
+      bundle.calendarEvents,
+      bundle.fees,
+      bundle.grades,
+      bundle.homework,
+      bundle.leaveRequests,
+      student,
+    ]
   );
 
   const teacherAnalytics = useMemo(
@@ -449,7 +458,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     style={{ width: `${(att.absentDays / totalAtt) * 100}%` }}
                   />
                 </div>
-                <div className="mt-3 grid grid-cols-4 gap-2 text-center text-xs">
+                <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
                   <div className="rounded-xl bg-[#1B4332]/6 py-2">
                     <div className="font-bold text-[#1B4332]">{att.presentDays}</div>
                     <div className="text-[10px] text-slate-600">Present</div>
@@ -465,6 +474,10 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                   <div className="rounded-xl bg-red-50 py-2">
                     <div className="font-bold text-red-700">{att.absentDays}</div>
                     <div className="text-[10px] text-slate-600">Absent</div>
+                  </div>
+                  <div className="rounded-xl bg-emerald-50 py-2">
+                    <div className="font-bold text-emerald-800">{att.holidayDays}</div>
+                    <div className="text-[10px] text-slate-600">Holidays</div>
                   </div>
                 </div>
                 {stats.recentAttendance.length > 0 && (

@@ -42,9 +42,12 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
   const attSummary = useMemo(
     () =>
       student
-        ? computeStudentAttendanceSummary(bundle.attendance.filter((a) => a.studentId === student.id))
-        : computeStudentAttendanceSummary([]),
-    [bundle.attendance, student]
+        ? computeStudentAttendanceSummary(
+            bundle.attendance.filter((a) => a.studentId === student.id),
+            bundle.calendarEvents
+          )
+        : computeStudentAttendanceSummary([], bundle.calendarEvents),
+    [bundle.attendance, bundle.calendarEvents, student]
   );
 
   // Term progression series (Term 1, Term 2, Term 3)
@@ -173,7 +176,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
             {attSummary.rate}%
           </div>
           <div className="mt-1 text-xs text-[#526071] tabular-nums">
-            {attSummary.presentDays} present · {attSummary.absentDays} absent
+            {attSummary.presentDays} present · {attSummary.absentDays} absent · {attSummary.holidayDays} holiday{attSummary.holidayDays === 1 ? '' : 's'}
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">

@@ -1468,7 +1468,7 @@ describe('Student & teacher overview analytics', () => {
       { id: 'a1', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-01', status: 'present', markedBy: 't1', updatedAt: '2026-10-01' },
       { id: 'a2', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-02', status: 'late', markedBy: 't1', updatedAt: '2026-10-02' },
       { id: 'a3', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-03', status: 'absent', markedBy: 't1', updatedAt: '2026-10-03' },
-      { id: 'a4', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-04', status: 'present', markedBy: 't1', updatedAt: '2026-10-04' },
+      { id: 'a4', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-05', status: 'present', markedBy: 't1', updatedAt: '2026-10-05' },
     ];
     bucket.grades = [
       { id: 'g1', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', subject: 'Mathematics', assessmentName: 'Test 1', assessmentType: 'test', term: 'Term 1', score: 90, maxScore: 100, percentage: 90, letterGrade: 'A-', gpaPoints: 3.7, teacherId: 'tch-1', gradedAt: '2026-10-02' },
@@ -1722,3 +1722,166 @@ describe('Pro PDF multi-color design theme engine', () => {
     assert.equal(sanitized.watermarkText.length, 40);
   });
 });
+
+describe('Sunday default holidays, calendar holidays, and timetable period helpers', () => {
+  it('identifies Sundays, prefers explicit holiday event labels, enumerates holiday ranges, and adds minutes cleanly', async () => {
+    const {
+      isSundayIso,
+      getHolidayForDate,
+      getHolidaysInRange,
+      addMinutesToTime,
+    } = await import('../src/utils/holidays.ts');
+
+    // 2026-12-20 is a Sunday; 2026-12-21 is a Monday
+    assert.equal(isSundayIso('2026-12-20'), true);
+    assert.equal(isSundayIso('2026-12-21'), false);
+    assert.equal(isSundayIso('not-a-date'), false);
+
+    const events = [
+      {
+        id: 'ev-1',
+        instituteId: 'inst-1',
+        title: 'Quaid-e-Azam Day',
+        date: '2026-12-25',
+        category: 'holiday' as const,
+        audience: 'all' as const,
+        description: '',
+        location: 'Campus',
+        createdBy: 'Admin',
+      },
+      {
+        id: 'ev-2',
+        instituteId: 'inst-1',
+        title: 'Sunday Sports Gala',
+        date: '2026-12-20',
+        category: 'holiday' as const,
+        audience: 'all' as const,
+        description: '',
+        location: 'Ground',
+        createdBy: 'Admin',
+      },
+      {
+        id: 'ev-3',
+        instituteId: 'inst-1',
+        title: 'Math Exam',
+        date: '2026-12-22',
+        category: 'exam' as const,
+        audience: 'all' as const,
+        description: '',
+        location: 'Hall',
+        createdBy: 'Admin',
+      },
+    ];
+
+    const sunEvent = getHolidayForDate('2026-12-20', events);
+    assert.equal(sunEvent.isHoliday, true);
+    assert.equal(sunEvent.source, 'event');
+    assert.equal(sunEvent.label, 'Sunday Sports Gala');
+
+    const defaultSun = getHolidayForDate('2026-12-27', events);
+    assert.equal(defaultSun.isHoliday, true);
+    assert.equal(defaultSun.source, 'sunday');
+
+    const addedHoliday = getHolidayForDate('2026-12-25', events);
+    assert.equal(addedHoliday.isHoliday, true);
+    assert.equal(addedHoliday.label, 'Quaid-e-Azam Day');
+
+    assert.equal(getHolidayForDate('2026-12-22', events).isHoliday, false);
+    assert.equal(getHolidayForDate('2026-12-21', events).isHoliday, false);
+
+    const range = getHolidaysInRange('2026-12-19', '2026-12-27', events);
+    assert.deepEqual(
+      range.map((h) => h.date),
+      ['2026-12-20', '2026-12-25', '2026-12-27']
+    );
+
+    assert.equal(addMinutesToTime('08:00', 45), '08:45');
+    assert.equal(addMinutesToTime('08:45', 45), '09:30');
+    assert.equal(addMinutesToTime('23:30', 60), '23:59');
+  });
+
+  it('exempts Sundays and added holidays from absence streaks and rate denominator while counting holidayDays', async () => {
+    const { computeStudentAttendanceSummary } = await import('../src/utils/grading.ts');
+
+    const events = [
+      {
+        id: 'ev-h1',
+        instituteId: 'inst-1',
+        title: 'Founders Day',
+        date: '2026-12-22',
+        category: 'holiday' as const,
+        audience: 'all' as const,
+        description: '',
+        location: 'Campus',
+        createdBy: 'Admin',
+      },
+    ];
+
+    const records = [
+      {
+        id: 'a1',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-1',
+        date: '2026-12-19', // Sat - present
+        status: 'present' as const,
+        note: '',
+        markedBy: 'Teacher',
+        updatedAt: '2026-12-19',
+      },
+      {
+        id: 'a2',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-1',
+        date: '2026-12-20', // Sun - marked absent erroneously; must be ignored as holiday
+        status: 'absent' as const,
+        note: '',
+        markedBy: 'Teacher',
+        updatedAt: '2026-12-20',
+      },
+      {
+        id: 'a3',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-1',
+        date: '2026-12-21', // Mon - absent
+        status: 'absent' as const,
+        note: '',
+        markedBy: 'Teacher',
+        updatedAt: '2026-12-21',
+      },
+      {
+        id: 'a4',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-1',
+        date: '2026-12-22', // Tue - added holiday; marked absent erroneously; must be ignored
+        status: 'absent' as const,
+        note: '',
+        markedBy: 'Teacher',
+        updatedAt: '2026-12-22',
+      },
+      {
+        id: 'a5',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-1',
+        date: '2026-12-23', // Wed - present
+        status: 'present' as const,
+        note: '',
+        markedBy: 'Teacher',
+        updatedAt: '2026-12-23',
+      },
+    ];
+
+    const summary = computeStudentAttendanceSummary(records, events);
+    assert.equal(summary.presentDays, 2);
+    assert.equal(summary.absentDays, 1);
+    assert.equal(summary.holidayDays, 2); // Sunday 2026-12-20 + Founders Day 2026-12-22
+    assert.equal(summary.totalDays, 3); // 3 working days only
+    assert.equal(summary.rate, 66.7);
+    assert.equal(summary.consecutiveAbsences, 0);
+  });
+});
+

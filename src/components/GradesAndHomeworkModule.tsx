@@ -1158,7 +1158,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   );
                   const gpa = computeStudentGpaSummary(stuGrades);
                   const att = computeStudentAttendanceSummary(
-                    bundle.attendance.filter((a) => a.studentId === stu.id)
+                    bundle.attendance.filter((a) => a.studentId === stu.id),
+                    bundle.calendarEvents
                   );
                   const cls = bundle.classes.find((c) => c.id === stu.classId);
 

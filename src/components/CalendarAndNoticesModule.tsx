@@ -33,6 +33,7 @@ import {
   getEffectiveSectionSubjects,
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
+import { addMinutesToTime, isSundayIso } from '../utils/holidays';
 import { FormModal } from './FormModal';
 import { useSystemBack } from '../hooks/useSystemBack';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
@@ -107,6 +108,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [slotClassId, setSlotClassId] = useState<string>(bundle.classes[0]?.id || '');
   const [slotDay, setSlotDay] = useState<DayOfWeek>('Mon');
+  const [slotDays, setSlotDays] = useState<DayOfWeek[]>(['Mon']);
   const [slotPeriod, setSlotPeriod] = useState('1');
   const [slotStart, setSlotStart] = useState('08:30');
   const [slotEnd, setSlotEnd] = useState('09:15');
@@ -116,6 +118,17 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   );
   const [slotTeacherId, setSlotTeacherId] = useState(bundle.teachers[0]?.id || '');
   const [slotRoom, setSlotRoom] = useState(bundle.classes[0]?.room || '');
+  const [batchPeriods, setBatchPeriods] = useState<
+    Array<{
+      key: string;
+      periodNumber: string;
+      startTime: string;
+      endTime: string;
+      subject: string;
+      teacherId: string;
+      room: string;
+    }>
+  >([]);
 
   const editingSlot = editingSlotId
     ? (bundle.timetable || []).find((s) => s.id === editingSlotId)
@@ -253,23 +266,61 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     setShowAddNotice(false);
   };
 
+  const makeNextPeriodRow = (
+    prevRow?: {
+      periodNumber: string;
+      startTime: string;
+      endTime: string;
+      subject: string;
+      teacherId: string;
+      room: string;
+    },
+    fallback?: { periodNumber: number; subject: string; teacherId: string; room: string }
+  ) => {
+    const nextPeriodNum = prevRow
+      ? Math.min(12, Math.max(1, Number(prevRow.periodNumber || 1) + 1))
+      : fallback?.periodNumber || 1;
+    const nextStart = prevRow ? prevRow.endTime || '09:15' : '08:30';
+    const nextEnd = addMinutesToTime(nextStart, 45);
+    return {
+      key: `pr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      periodNumber: String(nextPeriodNum),
+      startTime: nextStart,
+      endTime: nextEnd,
+      subject: prevRow?.subject || fallback?.subject || DEFAULT_SECTION_SUBJECTS[0],
+      teacherId: prevRow?.teacherId ?? fallback?.teacherId ?? '',
+      room: prevRow?.room ?? fallback?.room ?? '',
+    };
+  };
+
   const openCreateSlot = (prefillDay: DayOfWeek = 'Mon') => {
     const targetCls =
       bundle.classes.find((c) => c.id === ttClassId) || bundle.classes[0];
     const nextSubs = targetCls
       ? getEffectiveSectionSubjects(targetCls)
       : getAllSectionSubjects(bundle.classes);
+    const defaultSubject = nextSubs[0] || DEFAULT_SECTION_SUBJECTS[0];
+    const defaultTeacherId = targetCls?.classTeacherId || bundle.teachers[0]?.id || '';
+    const defaultRoom = targetCls?.room || '';
+    const startPeriodNum = (filteredSlots.filter((s) => s.dayOfWeek === prefillDay).length || 0) + 1;
     setEditingSlotId(null);
     setSlotClassId(targetCls?.id || '');
     setSlotDay(prefillDay);
-    setSlotPeriod(
-      String((filteredSlots.filter((s) => s.dayOfWeek === prefillDay).length || 0) + 1)
-    );
+    setSlotDays([prefillDay]);
+    setSlotPeriod(String(startPeriodNum));
     setSlotStart('08:30');
     setSlotEnd('09:15');
-    setSlotSubject(nextSubs[0] || DEFAULT_SECTION_SUBJECTS[0]);
-    setSlotTeacherId(targetCls?.classTeacherId || bundle.teachers[0]?.id || '');
-    setSlotRoom(targetCls?.room || '');
+    setSlotSubject(defaultSubject);
+    setSlotTeacherId(defaultTeacherId);
+    setSlotRoom(defaultRoom);
+    setBatchPeriods([
+      makeNextPeriodRow(undefined, {
+        periodNumber: startPeriodNum,
+        subject: defaultSubject,
+        teacherId: defaultTeacherId,
+        room: defaultRoom,
+      }),
+    ]);
     setShowTtForm(true);
   };
 
@@ -277,29 +328,59 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     setEditingSlotId(slot.id);
     setSlotClassId(slot.classId);
     setSlotDay(slot.dayOfWeek);
+    setSlotDays([slot.dayOfWeek]);
     setSlotPeriod(String(slot.periodNumber || 1));
     setSlotStart(slot.startTime);
     setSlotEnd(slot.endTime);
     setSlotSubject(slot.subject);
     setSlotTeacherId(slot.teacherId || '');
     setSlotRoom(slot.room || '');
+    setBatchPeriods([]);
     setShowTtForm(true);
   };
 
   const handleSaveSlot = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSaveTimetableSlot || !slotClassId || !slotSubject.trim()) return;
-    onSaveTimetableSlot({
-      id: editingSlotId || undefined,
-      classId: slotClassId,
-      dayOfWeek: slotDay,
-      periodNumber: Math.max(1, Math.min(12, Number(slotPeriod || 1))),
-      startTime: slotStart,
-      endTime: slotEnd,
-      subject: slotSubject.trim(),
-      teacherId: slotTeacherId || undefined,
-      room: slotRoom.trim() || undefined,
-    });
+    if (!onSaveTimetableSlot || !slotClassId) return;
+
+    if (editingSlotId) {
+      if (!slotSubject.trim()) return;
+      onSaveTimetableSlot({
+        id: editingSlotId,
+        classId: slotClassId,
+        dayOfWeek: slotDay,
+        periodNumber: Math.max(1, Math.min(12, Number(slotPeriod || 1))),
+        startTime: slotStart,
+        endTime: slotEnd,
+        subject: slotSubject.trim(),
+        teacherId: slotTeacherId || undefined,
+        room: slotRoom.trim() || undefined,
+      });
+    } else {
+      const selectedDays = slotDays.length > 0 ? slotDays : [slotDay];
+      const validRows = batchPeriods.filter((r) => r.subject.trim().length > 0);
+      if (validRows.length === 0) return;
+
+      const stamp = Date.now();
+      let seq = 0;
+      for (const day of selectedDays) {
+        for (const row of validRows) {
+          seq += 1;
+          onSaveTimetableSlot({
+            id: `tt-${stamp}-${seq}-${Math.random().toString(36).slice(2, 5)}`,
+            classId: slotClassId,
+            dayOfWeek: day,
+            periodNumber: Math.max(1, Math.min(12, Number(row.periodNumber || 1))),
+            startTime: row.startTime,
+            endTime: row.endTime,
+            subject: row.subject.trim(),
+            teacherId: row.teacherId || undefined,
+            room: row.room.trim() || undefined,
+          });
+        }
+      }
+    }
+
     setShowTtForm(false);
     setEditingSlotId(null);
   };
@@ -608,6 +689,8 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     return <div key={`empty-${idx}`} className="h-20 rounded-xl bg-[#FAF8F4]/50" />;
                   }
                   const dayEvents = bundle.calendarEvents.filter((e) => e.date === cell.iso);
+                  const isSunday = isSundayIso(cell.iso);
+                  const hasHolidayEvent = dayEvents.some((e) => e.category === 'holiday');
                   const isToday = cell.iso === todayIso;
                   const isSelected = cell.iso === selectedDate;
                   return (
@@ -620,17 +703,31 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                           ? 'border-[#1B4332] bg-[#F3EFE6]/70 ring-1 ring-[#1B4332]/30'
                           : isToday
                           ? 'border-[#1B4332]/50 bg-[#FAF8F4]'
+                          : isSunday || hasHolidayEvent
+                          ? 'border-emerald-200 bg-emerald-50/55 hover:bg-emerald-50'
                           : 'border-[#E5DFD3]/70 bg-[#FAF8F4]/40 hover:bg-[#FAF8F4]'
                       }`}
                     >
                       <span
                         className={`font-mono text-[11px] font-semibold tabular-nums ${
-                          isToday ? 'text-[#1B4332] underline decoration-[#1B4332]/60' : 'text-[#526071]'
+                          isToday
+                            ? 'text-[#1B4332] underline decoration-[#1B4332]/60'
+                            : isSunday
+                            ? 'text-emerald-800'
+                            : 'text-[#526071]'
                         }`}
                       >
                         {cell.day}
                       </span>
                       <div className="mt-1 space-y-1 w-full">
+                        {isSunday && !hasHolidayEvent && (
+                          <div
+                            title="Sunday — Default Weekly Holiday"
+                            className="text-[10px] leading-tight font-semibold px-1.5 py-0.5 rounded truncate bg-emerald-100/90 text-[#1B4332]"
+                          >
+                            Holiday
+                          </div>
+                        )}
                         {dayEvents.slice(0, 2).map((ev) => (
                           <div
                             key={ev.id}
@@ -684,12 +781,26 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     )}
                   </div>
                 </div>
-                {visibleAgendaEvents.length === 0 ? (
-                  <div className="py-5 text-center text-xs text-[#526071] bg-[#FAF8F4] rounded-xl">
-                    {selectedDate
-                      ? `No events scheduled for ${selectedDate}.`
-                      : `No events scheduled in ${monthLabel}.`}
+                {selectedDate && isSundayIso(selectedDate) && !visibleAgendaEvents.some((e) => e.category === 'holiday') && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#1B4332]">
+                        Sunday — Default Weekly Holiday
+                      </div>
+                      <div className="text-xs text-emerald-800/80">
+                        <span className="font-mono tabular-nums">{selectedDate}</span> · holiday · Automatically exempted in attendance &amp; analytics
+                      </div>
+                    </div>
                   </div>
+                )}
+                {visibleAgendaEvents.length === 0 ? (
+                  selectedDate && isSundayIso(selectedDate) ? null : (
+                    <div className="py-5 text-center text-xs text-[#526071] bg-[#FAF8F4] rounded-xl">
+                      {selectedDate
+                        ? `No events scheduled for ${selectedDate}.`
+                        : `No events scheduled in ${monthLabel}.`}
+                    </div>
+                  )
                 ) : (
                 visibleAgendaEvents.map((evt) => (
                   <div
@@ -804,14 +915,15 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               setShowTtForm(false);
               setEditingSlotId(null);
             }}
-            title={editingSlotId ? 'Edit Timetable Period' : 'Schedule Class Period'}
+            title={editingSlotId ? 'Edit Timetable Period' : 'Schedule Class Periods'}
             size="xl"
           >
             <form onSubmit={handleSaveSlot} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Shared Class & Section + Days Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Class & Section
+                    Class &amp; Section
                   </label>
                   <select
                     required
@@ -831,15 +943,28 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                       const targetCls = bundle.classes.find((c) => c.id === nextId);
                       if (targetCls) {
                         const nextSubs = getEffectiveSectionSubjects(targetCls);
+                        const defaultSub = nextSubs[0] || DEFAULT_SECTION_SUBJECTS[0];
                         if (
                           nextSubs.length > 0 &&
                           !nextSubs.some((s) => s.toLowerCase() === slotSubject.toLowerCase())
                         ) {
-                          setSlotSubject(nextSubs[0]);
+                          setSlotSubject(defaultSub);
                         }
                         if (!editingSlotId) {
                           setSlotRoom(targetCls.room || '');
                           setSlotTeacherId(targetCls.classTeacherId || bundle.teachers[0]?.id || '');
+                          setBatchPeriods((prev) =>
+                            prev.map((row) => ({
+                              ...row,
+                              subject: nextSubs.some(
+                                (s) => s.toLowerCase() === row.subject.toLowerCase()
+                              )
+                                ? row.subject
+                                : defaultSub,
+                              room: row.room || targetCls.room || '',
+                              teacherId: row.teacherId || targetCls.classTeacherId || '',
+                            }))
+                          );
                         }
                       }
                     }}
@@ -856,140 +981,442 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                     )}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Day</label>
-                  <select
-                    value={slotDay}
-                    onChange={(e) => setSlotDay(e.target.value as DayOfWeek)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  >
-                    {WEEKDAYS.map((d) => (
-                      <option key={d.key} value={d.key}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Subject</label>
-                  {availableSubjectNames.length > 0 ? (
+
+                {editingSlotId ? (
+                  <div>
+                    <label className="block text-xs font-medium text-[#526071] mb-1">Day</label>
                     <select
-                      value={slotSubject}
-                      onChange={(e) => setSlotSubject(e.target.value)}
+                      value={slotDay}
+                      onChange={(e) => setSlotDay(e.target.value as DayOfWeek)}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                     >
-                      {availableSubjectNames.map((name) => (
-                        <option key={name} value={name}>
-                          {name}
+                      {WEEKDAYS.map((d) => (
+                        <option key={d.key} value={d.key}>
+                          {d.label}
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <input
-                      type="text"
-                      required
-                      value={slotSubject}
-                      onChange={(e) => setSlotSubject(e.target.value)}
-                      placeholder="Enter subject name"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                    />
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Start</label>
-                  <input
-                    type="time"
-                    required
-                    value={slotStart}
-                    onChange={(e) => setSlotStart(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">End</label>
-                  <input
-                    type="time"
-                    required
-                    value={slotEnd}
-                    onChange={(e) => setSlotEnd(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Room</label>
-                  <input
-                    type="text"
-                    value={slotRoom}
-                    onChange={(e) => setSlotRoom(e.target.value)}
-                    placeholder="Room 101"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  />
-                </div>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-medium text-[#526071]">
+                        Select Days ({slotDays.length} selected)
+                      </label>
+                      <div className="flex items-center gap-2 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setSlotDays(WEEKDAYS.map((d) => d.key))}
+                          className="text-[#1B4332] hover:underline"
+                        >
+                          Mon–Sat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSlotDays(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])}
+                          className="text-[#526071] hover:text-[#1E293B] hover:underline"
+                        >
+                          Mon–Fri
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {WEEKDAYS.map((d) => {
+                        const selected = slotDays.includes(d.key);
+                        return (
+                          <button
+                            key={d.key}
+                            type="button"
+                            onClick={() =>
+                              setSlotDays((prev) =>
+                                prev.includes(d.key)
+                                  ? prev.length > 1
+                                    ? prev.filter((item) => item !== d.key)
+                                    : prev
+                                  : [...prev, d.key]
+                              )
+                            }
+                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                              selected
+                                ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                                : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:border-[#1B4332]/50'
+                            }`}
+                          >
+                            {d.key}
+                          </button>
+                        );
+                      })}
+                      <span
+                        title="Sunday is automatically set as Default Weekly Holiday"
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800"
+                      >
+                        Sun · Holiday
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Period # (1–12)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={12}
-                    required
-                    value={slotPeriod}
-                    onChange={(e) => setSlotPeriod(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Assigned Teacher
-                  </label>
-                  <select
-                    value={slotTeacherId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      if (nextId === '__add_teacher__' && onQuickAdd) {
-                        onQuickAdd('teacher', {
-                          onCreated: (res) => setSlotTeacherId(res.id),
-                        });
-                        return;
+              {editingSlotId ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Period # (1–12)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={12}
+                        required
+                        value={slotPeriod}
+                        onChange={(e) => setSlotPeriod(e.target.value)}
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Subject
+                      </label>
+                      {availableSubjectNames.length > 0 ? (
+                        <select
+                          value={slotSubject}
+                          onChange={(e) => setSlotSubject(e.target.value)}
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                        >
+                          {availableSubjectNames.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          required
+                          value={slotSubject}
+                          onChange={(e) => setSlotSubject(e.target.value)}
+                          placeholder="Enter subject name"
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                        />
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">Room</label>
+                      <input
+                        type="text"
+                        value={slotRoom}
+                        onChange={(e) => setSlotRoom(e.target.value)}
+                        placeholder="Room 101"
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">Start</label>
+                      <input
+                        type="time"
+                        required
+                        value={slotStart}
+                        onChange={(e) => setSlotStart(e.target.value)}
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">End</label>
+                      <input
+                        type="time"
+                        required
+                        value={slotEnd}
+                        onChange={(e) => setSlotEnd(e.target.value)}
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#526071] mb-1">
+                        Assigned Teacher
+                      </label>
+                      <select
+                        value={slotTeacherId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          if (nextId === '__add_teacher__' && onQuickAdd) {
+                            onQuickAdd('teacher', {
+                              onCreated: (res) => setSlotTeacherId(res.id),
+                            });
+                            return;
+                          }
+                          setSlotTeacherId(nextId);
+                        }}
+                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
+                      >
+                        <option value="">Unassigned</option>
+                        {bundle.teachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.fullName}
+                          </option>
+                        ))}
+                        {effectiveRole === 'admin' && onQuickAdd && (
+                          <option value="__add_teacher__">+ Add Teacher...</option>
+                        )}
+                      </select>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#1E293B]">
+                      Periods to Add ({batchPeriods.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBatchPeriods((prev) => [
+                          ...prev,
+                          makeNextPeriodRow(prev[prev.length - 1], {
+                            periodNumber: prev.length + 1,
+                            subject: availableSubjectNames[0] || DEFAULT_SECTION_SUBJECTS[0],
+                            teacherId: slotTeacherId,
+                            room: slotRoom,
+                          }),
+                        ])
                       }
-                      setSlotTeacherId(nextId);
-                    }}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                  >
-                    <option value="">Unassigned</option>
-                    {bundle.teachers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.fullName}
-                      </option>
-                    ))}
-                    {effectiveRole === 'admin' && onQuickAdd && (
-                      <option value="__add_teacher__">+ Add Teacher...</option>
-                    )}
-                  </select>
-                </div>
-              </div>
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#1B4332]/30 bg-white hover:bg-[#F3EFE6] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Another Period</span>
+                    </button>
+                  </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowTtForm(false);
-                    setEditingSlotId(null);
-                  }}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
-                >
-                  {editingSlotId ? 'Update Period' : 'Save Period'}
-                </button>
+                  <div className="space-y-2.5 max-h-[42vh] overflow-y-auto pr-1">
+                    {batchPeriods.map((row, idx) => (
+                      <div
+                        key={row.key}
+                        className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#1B4332] uppercase tracking-wide">
+                            Period Row #{idx + 1}
+                          </span>
+                          {batchPeriods.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBatchPeriods((prev) => prev.filter((item) => item.key !== row.key))
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 hover:underline"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-medium text-[#526071] mb-1">
+                              Period #
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={12}
+                              required
+                              value={row.periodNumber}
+                              onChange={(e) =>
+                                setBatchPeriods((prev) =>
+                                  prev.map((item) =>
+                                    item.key === row.key
+                                      ? { ...item, periodNumber: e.target.value }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="col-span-1 sm:col-span-2">
+                            <label className="block text-[10px] font-medium text-[#526071] mb-1">
+                              Subject
+                            </label>
+                            {availableSubjectNames.length > 0 ? (
+                              <select
+                                value={row.subject}
+                                onChange={(e) =>
+                                  setBatchPeriods((prev) =>
+                                    prev.map((item) =>
+                                      item.key === row.key
+                                        ? { ...item, subject: e.target.value }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                              >
+                                {availableSubjectNames.map((name) => (
+                                  <option key={name} value={name}>
+                                    {name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type="text"
+                                required
+                                value={row.subject}
+                                onChange={(e) =>
+                                  setBatchPeriods((prev) =>
+                                    prev.map((item) =>
+                                      item.key === row.key
+                                        ? { ...item, subject: e.target.value }
+                                        : item
+                                    )
+                                  )
+                                }
+                                placeholder="Subject"
+                                className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                              />
+                            )}
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-medium text-[#526071] mb-1">
+                              Start
+                            </label>
+                            <input
+                              type="time"
+                              required
+                              value={row.startTime}
+                              onChange={(e) =>
+                                setBatchPeriods((prev) =>
+                                  prev.map((item) =>
+                                    item.key === row.key
+                                      ? { ...item, startTime: e.target.value }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-medium text-[#526071] mb-1">
+                              End
+                            </label>
+                            <input
+                              type="time"
+                              required
+                              value={row.endTime}
+                              onChange={(e) =>
+                                setBatchPeriods((prev) =>
+                                  prev.map((item) =>
+                                    item.key === row.key
+                                      ? { ...item, endTime: e.target.value }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-medium text-[#526071] mb-1">
+                              Room
+                            </label>
+                            <input
+                              type="text"
+                              value={row.room}
+                              onChange={(e) =>
+                                setBatchPeriods((prev) =>
+                                  prev.map((item) =>
+                                    item.key === row.key ? { ...item, room: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="101"
+                              className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#526071] mb-1">
+                            Assigned Teacher
+                          </label>
+                          <select
+                            value={row.teacherId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              if (nextId === '__add_teacher__' && onQuickAdd) {
+                                onQuickAdd('teacher', {
+                                  onCreated: (res) =>
+                                    setBatchPeriods((prev) =>
+                                      prev.map((item) =>
+                                        item.key === row.key ? { ...item, teacherId: res.id } : item
+                                      )
+                                    ),
+                                });
+                                return;
+                              }
+                              setBatchPeriods((prev) =>
+                                prev.map((item) =>
+                                  item.key === row.key ? { ...item, teacherId: nextId } : item
+                                )
+                              );
+                            }}
+                            className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-xs"
+                          >
+                            <option value="">Unassigned</option>
+                            {bundle.teachers.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.fullName}
+                              </option>
+                            ))}
+                            {effectiveRole === 'admin' && onQuickAdd && (
+                              <option value="__add_teacher__">+ Add Teacher...</option>
+                            )}
+                          </select>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5DFD3]">
+                {!editingSlotId ? (
+                  <span className="text-[11px] text-[#526071]">
+                    Total slots to schedule:{' '}
+                    <strong className="text-[#1B4332]">
+                      {batchPeriods.length * Math.max(1, slotDays.length)}
+                    </strong>{' '}
+                    ({batchPeriods.length} period{batchPeriods.length === 1 ? '' : 's'} ×{' '}
+                    {Math.max(1, slotDays.length)} day{slotDays.length === 1 ? '' : 's'})
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTtForm(false);
+                      setEditingSlotId(null);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071] min-h-[40px]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
+                  >
+                    {editingSlotId
+                      ? 'Update Period'
+                      : `Save ${batchPeriods.length * Math.max(1, slotDays.length)} Period${
+                          batchPeriods.length * Math.max(1, slotDays.length) === 1 ? '' : 's'
+                        }`}
+                  </button>
+                </div>
               </div>
             </form>
           </FormModal>
@@ -1109,6 +1536,15 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                 </section>
               );
             })}
+          </div>
+
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+            <div className="font-semibold">
+              Sunday — Default Weekly Holiday
+            </div>
+            <div className="text-emerald-800/90">
+              Sundays and all added Calendar Holidays are automatically counted as holidays in Attendance and Analytics.
+            </div>
           </div>
         </div>
       )}

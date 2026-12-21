@@ -1,5 +1,6 @@
 import type {
   AttendanceRecord,
+  CalendarEvent,
   ClassSection,
   FeeInvoice,
   GradeRecord,
@@ -119,13 +120,14 @@ export function computeStudentAnalytics(params: {
   fees: ReadonlyArray<FeeInvoice>;
   homework: ReadonlyArray<HomeworkAssignment>;
   leaveRequests: ReadonlyArray<LeaveRequest>;
+  calendarEvents?: ReadonlyArray<CalendarEvent>;
 }): StudentAnalytics {
-  const { student, attendance, grades, fees, homework, leaveRequests } = params;
+  const { student, attendance, grades, fees, homework, leaveRequests, calendarEvents } = params;
 
   const stuAttendance = attendance
     .filter((a) => a.studentId === student.id)
     .sort((a, b) => b.date.localeCompare(a.date));
-  const attendanceSummary = computeStudentAttendanceSummary(stuAttendance);
+  const attendanceSummary = computeStudentAttendanceSummary(stuAttendance, calendarEvents);
 
   const stuGrades = grades
     .filter((g) => g.studentId === student.id)
