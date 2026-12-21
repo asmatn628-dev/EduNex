@@ -1364,6 +1364,24 @@ fun CampusApp() {
     val role = currentAuth.user.role
     val isAdmin = role == "admin"
     val canTeachOrAdmin = role == "admin" || role == "teacher"
+    val activeTeacherId = remember(currentAuth.user.teacherId, currentAuth.user.email, currentBundle.teachers, role) {
+        if (role != "teacher") {
+            null
+        } else {
+            currentAuth.user.teacherId?.takeIf { it.isNotBlank() }
+                ?: currentBundle.teachers.firstOrNull {
+                    it.email.isNotBlank() && it.email.equals(currentAuth.user.email, ignoreCase = true)
+                }?.id
+                ?: currentAuth.user.id.takeIf { id -> currentBundle.teachers.any { it.id == id } }
+        }
+    }
+    val inchargeClassIds = remember(activeTeacherId, currentBundle.classes) {
+        if (activeTeacherId.isNullOrBlank()) emptySet()
+        else currentBundle.classes.filter { it.classTeacherId == activeTeacherId }.map { it.id }.toSet()
+    }
+    val isClassIncharge = role == "teacher" && inchargeClassIds.isNotEmpty()
+    val canManageStudentsAndFees = isAdmin || isClassIncharge
+    val utcTodayIso = remember { LocalDate.now(java.time.ZoneOffset.UTC).toString() }
 
     val clipboardManager = LocalClipboardManager.current
     fun copyTempPassword(pw: String) {
@@ -1596,6 +1614,19 @@ fun CampusApp() {
     var openedClassGrade by remember { mutableStateOf<String?>(null) }
     var managingSectionId by remember { mutableStateOf<String?>(null) }
     var moreSubTab by remember { mutableIntStateOf(0) } // 0: Timetable, 1: Calendar, 2: Fees, 3: Grades & HW
+    LaunchedEffect(role, canManageStudentsAndFees, activeTab, moreSubTab) {
+        if (role == "teacher" && !canManageStudentsAndFees) {
+            if (activeTab == 2 || activeTab == 4) {
+                activeTab = 1
+            }
+            if (activeTab == 3 && moreSubTab == 2) {
+                moreSubTab = 3
+            }
+        }
+    }
+    var teacherAttDateDraft by remember { mutableStateOf(LocalDate.now(java.time.ZoneOffset.UTC).toString()) }
+    var classDefaultFeeDraft by remember { mutableStateOf("") }
+    var classDefaultFeeSavedFor by remember { mutableStateOf<String?>(null) }
 
     val allClassLabels = remember(currentBundle.institute.classCatalog, currentBundle.classes) {
         mergeClassLabels(currentBundle.institute.classCatalog, currentBundle.classes)
@@ -1657,8 +1688,24 @@ fun CampusApp() {
         return null
     }
 
+    fun getSavedDefaultFeeForClass(classId: String? = null, gradeLevel: String? = null): Double? {
+        val cls = classId?.takeIf { it.isNotBlank() }?.let { id -> currentBundle.classes.find { it.id == id } }
+        val sectionFee = cls?.defaultFee?.takeIf { it > 0.0 }
+        if (sectionFee != null) return sectionFee
+        val key = (gradeLevel?.trim().takeUnless { it.isNullOrEmpty() } ?: cls?.gradeLevel?.trim().orEmpty()).lowercase()
+        if (key.isNotEmpty()) {
+            val saved = currentBundle.institute.classDefaultFees.entries
+                .firstOrNull { it.key.trim().lowercase() == key }
+                ?.value
+            if (saved != null && saved > 0.0) return saved
+        }
+        return null
+    }
+
     fun resolveStudentFeePrefill(classId: String, gradeLevel: String?, excludeStudentId: String? = null): Double {
-        return getPreviousStudentFee(classId, excludeStudentId) ?: getDefaultStudentFeeForClass(gradeLevel)
+        return getSavedDefaultFeeForClass(classId, gradeLevel)
+            ?: getPreviousStudentFee(classId, excludeStudentId)
+            ?: getDefaultStudentFeeForClass(gradeLevel)
     }
 
     fun openStudentEditor(
@@ -1857,8 +1904,8 @@ fun CampusApp() {
                             value = selectedTeacherName,
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Class Teacher") },
-                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Class Teacher") },
+                            label = { Text("Class Incharge") },
+                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Class Incharge") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -3161,6 +3208,7 @@ fun CampusApp() {
                         val pickedCls = currentBundle.classes.find { it.id == stuClassIdDraft }
                         val stuId = editingStudentId ?: "stu-${System.currentTimeMillis()}"
                         val parsedFee = stuMonthlyFeeDraft.toDoubleOrNull()?.takeIf { it > 0.0 }
+                            ?: getSavedDefaultFeeForClass(pickedCls?.id, pickedCls?.gradeLevel ?: stuGradeDraft)
                             ?: getDefaultStudentFeeForClass(pickedCls?.gradeLevel ?: stuGradeDraft)
                         val payload = mutableMapOf<String, Any?>(
                             "id" to stuId,
@@ -3333,8 +3381,8 @@ fun CampusApp() {
                             value = selectedTeacherLabel,
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Class Teacher") },
-                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Class Teacher") },
+                            label = { Text("Class Incharge") },
+                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Class Incharge") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -3753,9 +3801,14 @@ fun CampusApp() {
                     }
 
                     Text(
-                        "Assign Class Teacher (${tchClassTeacherSectionIdsDraft.size} sections)",
+                        "Assign Class Incharge (${tchClassTeacherSectionIdsDraft.size} sections)",
                         fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        "Class incharge manages only their assigned class students. Other teachers can manage homework, tests, and grades only (no student cards).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateMuted
                     )
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -4625,7 +4678,7 @@ fun CampusApp() {
                         Text("Phone: ${tch.phone.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
                         Text("Email: ${tch.email.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
                         Text("Subjects: ${tch.subjects.joinToString(", ").ifBlank { "None" }}", style = MaterialTheme.typography.bodySmall)
-                        Text("Class Teacher Of: ${assigned.joinToString(", ") { it.name }.ifBlank { "None" }}", style = MaterialTheme.typography.bodySmall)
+                        Text("Class Incharge Of: ${assigned.joinToString(", ") { it.name }.ifBlank { "None" }}", style = MaterialTheme.typography.bodySmall)
                         Text("Section Grades Logged: $gradedCount", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
@@ -4740,13 +4793,18 @@ fun CampusApp() {
         },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf(
-                    Triple(0, "Overview", Icons.Default.Dashboard),
-                    Triple(1, "Attend", Icons.Default.CheckCircle),
-                    Triple(2, "Students", Icons.Default.School),
-                    Triple(3, "Schedule", Icons.Default.CalendarMonth),
-                    Triple(4, "Campus", Icons.Default.Apartment)
-                ).forEach { (idx, label, icon) ->
+                val navItems = buildList {
+                    add(Triple(0, "Overview", Icons.Default.Dashboard))
+                    add(Triple(1, "Attend", Icons.Default.CheckCircle))
+                    if (isAdmin || isClassIncharge || role == "parent" || role == "student") {
+                        add(Triple(2, "Students", Icons.Default.School))
+                    }
+                    add(Triple(3, "Schedule", Icons.Default.CalendarMonth))
+                    if (isAdmin || isClassIncharge) {
+                        add(Triple(4, "Campus", Icons.Default.Apartment))
+                    }
+                }
+                navItems.forEach { (idx, label, icon) ->
                     NavigationBarItem(
                         selected = activeTab == idx,
                         onClick = { navigateToTab(idx) },
@@ -4802,16 +4860,28 @@ fun CampusApp() {
                                         onClick = { navigateToTab(1) },
                                         colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
                                     ) {
-                                        Text(if (canTeachOrAdmin) "Daily Roll Call" else "Attendance", color = WarmCream)
+                                        Text(
+                                            when {
+                                                isAdmin -> "Daily Roll Call"
+                                                isClassIncharge -> "Roll Call & My Att."
+                                                role == "teacher" -> "My Attendance"
+                                                else -> "Attendance"
+                                            },
+                                            color = WarmCream
+                                        )
                                     }
-                                    OutlinedButton(onClick = { navigateToTab(2) }) {
-                                        Text("Students")
+                                    if (isAdmin || isClassIncharge || role == "parent" || role == "student") {
+                                        OutlinedButton(onClick = { navigateToTab(2) }) {
+                                            Text("Students")
+                                        }
                                     }
-                                    OutlinedButton(onClick = {
-                                        campusSubTab = 0
-                                        navigateToTab(4)
-                                    }) {
-                                        Text("Classes")
+                                    if (isAdmin || isClassIncharge) {
+                                        OutlinedButton(onClick = {
+                                            campusSubTab = 0
+                                            navigateToTab(4)
+                                        }) {
+                                            Text("Classes")
+                                        }
                                     }
                                     if (isAdmin) {
                                         OutlinedButton(onClick = {
@@ -4833,13 +4903,15 @@ fun CampusApp() {
                                     }) {
                                         Text("Timetable")
                                     }
-                                    OutlinedButton(onClick = {
-                                        moreSubTab = 2
-                                        navigateToTab(3)
-                                    }) {
-                                        Text("Fees")
+                                    if (isAdmin || isClassIncharge || role == "parent" || role == "student") {
+                                        OutlinedButton(onClick = {
+                                            moreSubTab = 2
+                                            navigateToTab(3)
+                                        }) {
+                                            Text("Fees")
+                                        }
                                     }
-                                    if (canTeachOrAdmin) {
+                                    if (isAdmin) {
                                         OutlinedButton(onClick = {
                                             noticeTitleDraft = ""
                                             noticeBodyDraft = ""
@@ -4965,6 +5037,166 @@ fun CampusApp() {
                             }
                         }
                     }
+                    if (canTeachOrAdmin) {
+                        item {
+                            val selectedLocalDate = runCatching { LocalDate.parse(teacherAttDateDraft) }.getOrElse { LocalDate.now(java.time.ZoneOffset.UTC) }
+                            val isSelectedToday = teacherAttDateDraft == utcTodayIso
+                            val visibleTeachers = if (isAdmin) {
+                                currentBundle.teachers
+                            } else {
+                                currentBundle.teachers.filter { it.id == activeTeacherId }
+                            }
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                if (isAdmin) "Faculty Attendance" else "My Attendance",
+                                                fontWeight = FontWeight.Bold,
+                                                color = SlateInk
+                                            )
+                                            Text(
+                                                if (isAdmin) "Admins can add or edit any date, including past entries."
+                                                else if (isSelectedToday) "You can add or edit your own attendance for today."
+                                                else "Read only — past and future dates cannot be edited by teachers.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SlateMuted
+                                            )
+                                        }
+                                        Text(
+                                            if (isAdmin || isSelectedToday) "Editable" else "View Only",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isAdmin || isSelectedToday) ForestGreen else SlateMuted
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { teacherAttDateDraft = selectedLocalDate.minusDays(1).toString() },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) { Text("Prev") }
+                                        Text(
+                                            teacherAttDateDraft,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SlateInk,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedButton(
+                                            onClick = { teacherAttDateDraft = utcTodayIso },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) { Text("Today") }
+                                        OutlinedButton(
+                                            onClick = { teacherAttDateDraft = selectedLocalDate.plusDays(1).toString() },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) { Text("Next") }
+                                    }
+                                    visibleTeachers.forEach { tch ->
+                                        val rec = currentBundle.teacherAttendance.find {
+                                            it.teacherId == tch.id && it.date == teacherAttDateDraft
+                                        }
+                                        val canEditRow = isAdmin || (tch.id == activeTeacherId && isSelectedToday)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(WarmCream, RoundedCornerShape(12.dp))
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(tch.fullName, fontWeight = FontWeight.SemiBold, color = SlateInk)
+                                                Text(
+                                                    (rec?.status ?: "unmarked").replaceFirstChar { it.uppercase() },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ForestGreen,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            if (canEditRow) {
+                                                Row(
+                                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    listOf("present", "late", "absent", "leave").forEach { status ->
+                                                        val picked = rec?.status == status
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                commitMutation(
+                                                                    type = "UPSERT_TEACHER_ATTENDANCE",
+                                                                    payload = mapOf(
+                                                                        "teacherId" to tch.id,
+                                                                        "date" to teacherAttDateDraft,
+                                                                        "status" to status
+                                                                    ),
+                                                                    notice = "Faculty attendance marked $status."
+                                                                )
+                                                            },
+                                                            border = BorderStroke(1.dp, if (picked) ForestGreen else HairlineBorder),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                        ) {
+                                                            Text(
+                                                                status.replaceFirstChar { it.uppercase() },
+                                                                color = if (picked) ForestGreen else SlateInk,
+                                                                style = MaterialTheme.typography.labelSmall
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val recentHistory = currentBundle.teacherAttendance
+                                        .filter { isAdmin || it.teacherId == activeTeacherId }
+                                        .sortedByDescending { it.date }
+                                        .take(6)
+                                    if (recentHistory.isNotEmpty()) {
+                                        Text(
+                                            if (isAdmin) "Recent Entries (tap to edit)" else "My Attendance History",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SlateMuted
+                                        )
+                                        recentHistory.forEach { rec ->
+                                            val tchName = currentBundle.teachers.find { it.id == rec.teacherId }?.fullName ?: "Teacher"
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "${rec.date} · $tchName · ${rec.status.replaceFirstChar { it.uppercase() }}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = SlateInk,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                if (isAdmin || rec.date == utcTodayIso) {
+                                                    TextButton(onClick = { teacherAttDateDraft = rec.date }) {
+                                                        Text(if (rec.date == utcTodayIso && !isAdmin) "Edit Today" else "Edit", color = ForestGreen)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (isAdmin || isClassIncharge || role == "parent" || role == "student") {
                     item {
                         OutlinedButton(
                             onClick = {
@@ -5026,7 +5258,7 @@ fun CampusApp() {
                                     }
                                     Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = ForestGreen, fontWeight = FontWeight.SemiBold)
                                 }
-                                if (canTeachOrAdmin) {
+                                if (isAdmin || isClassIncharge) {
                                     Row(
                                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -5081,6 +5313,7 @@ fun CampusApp() {
                                 }
                             }
                         }
+                    }
                     }
                 }
 
@@ -5340,7 +5573,9 @@ fun CampusApp() {
                     ) {
                         FilterChip(selected = moreSubTab == 0, onClick = { moreSubTab = 0 }, label = { Text("Timetable") })
                         FilterChip(selected = moreSubTab == 1, onClick = { moreSubTab = 1 }, label = { Text("Calendar") })
-                        FilterChip(selected = moreSubTab == 2, onClick = { moreSubTab = 2 }, label = { Text("Fees") })
+                        if (isAdmin || isClassIncharge || role == "parent" || role == "student") {
+                            FilterChip(selected = moreSubTab == 2, onClick = { moreSubTab = 2 }, label = { Text("Fees") })
+                        }
                         FilterChip(selected = moreSubTab == 3, onClick = { moreSubTab = 3 }, label = { Text("Grades & HW") })
                     }
                     AnimatedContent(
@@ -5382,7 +5617,7 @@ fun CampusApp() {
                                     }
                                 }
                                 1 -> {
-                                    if (canTeachOrAdmin) {
+                                    if (isAdmin) {
                                         item {
                                             Button(
                                                 onClick = {
@@ -5413,7 +5648,7 @@ fun CampusApp() {
                                                     Text(evt.title, fontWeight = FontWeight.SemiBold, color = SlateInk)
                                                     Text("${evt.date} · ${evt.location ?: "Campus"}", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
                                                 }
-                                                if (canTeachOrAdmin) {
+                                                if (isAdmin) {
                                                     IconButton(onClick = {
                                                         requestConfirmation(
                                                             title = "Delete Event?",
@@ -5474,7 +5709,8 @@ fun CampusApp() {
                                                         feeAmountDraft = if (defaultStu != null && defaultStu.monthlyFee > 0.0) {
                                                             defaultStu.monthlyFee.toInt().toString()
                                                         } else {
-                                                            getDefaultStudentFeeForClass(defaultCls?.gradeLevel).toInt().toString()
+                                                            (getSavedDefaultFeeForClass(defaultCls?.id, defaultCls?.gradeLevel)
+                                                                ?: getDefaultStudentFeeForClass(defaultCls?.gradeLevel)).toInt().toString()
                                                         }
                                                         showFeeDialog = true
                                                     },
@@ -5969,6 +6205,72 @@ fun CampusApp() {
                                     }
                                     if (isAdmin) {
                                         item {
+                                            LaunchedEffect(openGrade, currentBundle.institute.classDefaultFees) {
+                                                val savedVal = getSavedDefaultFeeForClass(gradeLevel = openGrade)
+                                                    ?: getDefaultStudentFeeForClass(openGrade)
+                                                classDefaultFeeDraft = savedVal.toInt().toString()
+                                            }
+                                            Card(
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                                border = BorderStroke(1.dp, HairlineBorder),
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(
+                                                        "Default Monthly Fee (Rs)",
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = SlateInk
+                                                    )
+                                                    Text(
+                                                        "Applied automatically when enrolling new students or creating fee invoices in $openGrade.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = SlateMuted
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        OutlinedTextField(
+                                                            value = classDefaultFeeDraft,
+                                                            onValueChange = { classDefaultFeeDraft = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                                            label = { Text("Amount (Rs)") },
+                                                            singleLine = true,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Button(
+                                                            onClick = {
+                                                                val amount = classDefaultFeeDraft.toDoubleOrNull()
+                                                                if (amount == null || amount <= 0.0) {
+                                                                    Toast.makeText(context, "Enter a valid positive fee amount.", Toast.LENGTH_SHORT).show()
+                                                                } else {
+                                                                    val nextFees = currentBundle.institute.classDefaultFees.toMutableMap()
+                                                                    nextFees[openGrade.trim().lowercase()] = amount
+                                                                    commitMutation(
+                                                                        type = "UPDATE_INSTITUTE",
+                                                                        payload = mapOf("classDefaultFees" to nextFees),
+                                                                        notice = "Default fee saved for $openGrade (Rs ${amount.toInt()})."
+                                                                    )
+                                                                    classDefaultFeeSavedFor = openGrade
+                                                                }
+                                                            },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                                        ) {
+                                                            Text("Save Fee", color = WarmCream)
+                                                        }
+                                                    }
+                                                    if (classDefaultFeeSavedFor == openGrade) {
+                                                        Text(
+                                                            "Saved as the default monthly fee for $openGrade.",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = ForestGreen
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        item {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 modifier = Modifier.fillMaxWidth()
@@ -6051,7 +6353,7 @@ fun CampusApp() {
                                                         Column(Modifier.weight(1f)) {
                                                             Text(sec.name, fontWeight = FontWeight.SemiBold, color = SlateInk)
                                                             Text(
-                                                                "Room ${sec.room.ifBlank { "—" }}${if (sec.academicYear.isNotBlank()) " · Year ${sec.academicYear}" else ""} · ${secTeacher?.fullName ?: "No class teacher"} · $stuCount students",
+                                                                "Room ${sec.room.ifBlank { "—" }}${if (sec.academicYear.isNotBlank()) " · Year ${sec.academicYear}" else ""} · ${secTeacher?.fullName ?: "No class incharge"} · $stuCount students",
                                                                 style = MaterialTheme.typography.bodySmall,
                                                                 color = SlateMuted
                                                             )
@@ -6258,7 +6560,7 @@ fun CampusApp() {
                                                         }
                                                         if (assignedSections.isNotEmpty()) {
                                                             Text(
-                                                                "Class Teacher: ${assignedSections.joinToString(", ") { it.name }}",
+                                                                "Class Incharge: ${assignedSections.joinToString(", ") { it.name }}",
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = ForestGreen,
                                                                 fontWeight = FontWeight.Medium

@@ -1,6 +1,50 @@
-import type { FeeInvoice, StudentRecord } from '../types/school';
+import type { ClassSection, FeeInvoice, Institute, StudentRecord } from '../types/school';
 
 export const DEFAULT_TEACHER_BASE_SALARY = 50000;
+
+export function getClassDefaultFeeKey(gradeLevel?: string | null): string {
+  return String(gradeLevel || '').trim().toLowerCase();
+}
+
+export function normalizeClassDefaultFees(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = getClassDefaultFeeKey(key);
+    const num = Number(val);
+    if (!cleanKey || !Number.isFinite(num) || num <= 0) continue;
+    out[cleanKey] = Math.round(num);
+  }
+  return out;
+}
+
+export function getSavedDefaultFeeForClass(params: {
+  institute?: Pick<Institute, 'classDefaultFees'> | null;
+  cls?: Pick<ClassSection, 'defaultFee' | 'gradeLevel'> | null;
+  gradeLevel?: string | null;
+}): number | null {
+  const secFee = Number(params.cls?.defaultFee);
+  if (Number.isFinite(secFee) && secFee > 0) {
+    return Math.round(secFee);
+  }
+  const map = params.institute?.classDefaultFees;
+  if (!map) return null;
+  const key = getClassDefaultFeeKey(params.gradeLevel || params.cls?.gradeLevel);
+  if (!key) return null;
+  const direct = Number(map[key]);
+  if (Number.isFinite(direct) && direct > 0) {
+    return Math.round(direct);
+  }
+  for (const [k, v] of Object.entries(map)) {
+    if (getClassDefaultFeeKey(k) === key) {
+      const parsed = Number(v);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.round(parsed);
+      }
+    }
+  }
+  return null;
+}
 
 const EARLY_YEARS_PATTERN =
   /^(pg|play\s*group|pre[\s-]*nursery|nursery|prep|preparatory|kg(\s*[-]?\s*[0-9]+)?|kinder\s*garten|montessori|ece|eyfs|toddler|foundation)\b/i;
@@ -94,7 +138,22 @@ export function resolveStudentFeePrefill(params: {
   gradeLevel?: string | null;
   excludeStudentId?: string | null;
   fees?: ReadonlyArray<FeeInvoice>;
-}): { amount: number; source: 'previous' | 'default' } {
+  institute?: Pick<Institute, 'classDefaultFees'> | null;
+  cls?: Pick<ClassSection, 'defaultFee' | 'gradeLevel'> | null;
+  configuredDefaultFee?: number | null;
+}): { amount: number; source: 'configured' | 'previous' | 'default' } {
+  const explicit = Number(params.configuredDefaultFee);
+  if (Number.isFinite(explicit) && explicit > 0) {
+    return { amount: Math.round(explicit), source: 'configured' };
+  }
+  const saved = getSavedDefaultFeeForClass({
+    institute: params.institute,
+    cls: params.cls,
+    gradeLevel: params.gradeLevel,
+  });
+  if (saved !== null) {
+    return { amount: saved, source: 'configured' };
+  }
   const previous = params.classId
     ? getPreviousStudentFee({
         students: params.students,

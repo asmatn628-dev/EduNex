@@ -55,7 +55,10 @@ import {
 } from '../utils/rollNo';
 import {
   DEFAULT_TEACHER_BASE_SALARY,
+  getClassDefaultFeeKey,
   getDefaultStudentFeeForClass,
+  getSavedDefaultFeeForClass,
+  normalizeClassDefaultFees,
   resolveStudentFeePrefill,
 } from '../utils/studentFee';
 import {
@@ -256,7 +259,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuAddress, setStuAddress] = useState('');
   const [stuMonthlyFee, setStuMonthlyFee] = useState('');
   const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
-  const [stuFeeSource, setStuFeeSource] = useState<'previous' | 'default' | null>(null);
+  const [stuFeeSource, setStuFeeSource] = useState<'configured' | 'previous' | 'default' | null>(null);
+  const [classDefaultFeeDraft, setClassDefaultFeeDraft] = useState('');
+  const [classDefaultFeeSavedBanner, setClassDefaultFeeSavedBanner] = useState<string | null>(null);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
 
@@ -327,6 +332,53 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     const key = selectedClassGroup.trim().toLowerCase();
     return classGroups.find((g) => g.gradeLevel.trim().toLowerCase() === key) || null;
   }, [classGroups, selectedClassGroup]);
+
+  const activeClassSavedFee = useMemo(() => {
+    if (!activeClassGroupObj) return null;
+    return getSavedDefaultFeeForClass({
+      institute: bundle.institute,
+      gradeLevel: activeClassGroupObj.gradeLevel,
+    });
+  }, [activeClassGroupObj, bundle.institute]);
+
+  useEffect(() => {
+    if (!activeClassGroupObj) {
+      setClassDefaultFeeDraft('');
+      setClassDefaultFeeSavedBanner(null);
+      return;
+    }
+    const saved = getSavedDefaultFeeForClass({
+      institute: bundle.institute,
+      gradeLevel: activeClassGroupObj.gradeLevel,
+    });
+    setClassDefaultFeeDraft(saved !== null ? String(saved) : '');
+    setClassDefaultFeeSavedBanner(null);
+  }, [activeClassGroupObj?.gradeLevel, bundle.institute.classDefaultFees]);
+
+  const handleSaveClassDefaultFee = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeClassGroupObj || !onUpdateInstitute) return;
+    const key = getClassDefaultFeeKey(activeClassGroupObj.gradeLevel);
+    if (!key) return;
+    const current = normalizeClassDefaultFees(bundle.institute.classDefaultFees);
+    const trimmed = classDefaultFeeDraft.trim();
+    if (!trimmed) {
+      delete current[key];
+      onUpdateInstitute({ classDefaultFees: current });
+      setClassDefaultFeeSavedBanner(
+        `Cleared custom default fee for ${activeClassGroupObj.gradeLevel}.`
+      );
+      return;
+    }
+    const amount = Math.round(Number(trimmed));
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    current[key] = amount;
+    onUpdateInstitute({ classDefaultFees: current });
+    setClassDefaultFeeDraft(String(amount));
+    setClassDefaultFeeSavedBanner(
+      `Saved default monthly fee ${formatCurrency(amount)} for ${activeClassGroupObj.gradeLevel}.`
+    );
+  };
 
   const managingSection = useMemo(
     () =>
@@ -672,6 +724,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         classId: targetCls.id,
         gradeLevel: targetCls.gradeLevel,
         fees: bundle.fees,
+        institute: bundle.institute,
+        cls: targetCls,
       });
       setStuMonthlyFee(String(prefilled.amount));
       setStuFeeAutoFilled(true);
@@ -715,6 +769,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         gradeLevel: stuCls?.gradeLevel,
         excludeStudentId: stu.id,
         fees: bundle.fees,
+        institute: bundle.institute,
+        cls: stuCls,
       });
       setStuMonthlyFee(String(prefilled.amount));
       setStuFeeAutoFilled(true);
@@ -805,7 +861,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       address: stuAddress.trim(),
       monthlyFee: stuMonthlyFee.trim()
         ? Math.max(0, Number(stuMonthlyFee))
-        : getDefaultStudentFeeForClass(cls?.gradeLevel || stuGradeLevel),
+        : getSavedDefaultFeeForClass({
+            institute: bundle.institute,
+            cls,
+            gradeLevel: cls?.gradeLevel || stuGradeLevel,
+          }) ?? getDefaultStudentFeeForClass(cls?.gradeLevel || stuGradeLevel),
       photoUrl: stuPhotoUrl,
       photoKey: stuPhotoKey,
       status: 'active',
@@ -1378,6 +1438,67 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
               </div>
 
+              {onUpdateInstitute && !teacherMode && (
+                <form
+                  onSubmit={handleSaveClassDefaultFee}
+                  className="bg-white rounded-2xl border border-[#E5DFD3] px-5 py-4 flex flex-col sm:flex-row sm:items-end justify-between gap-4"
+                >
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="class-default-fee-input"
+                        className="text-sm font-semibold text-[#1E293B]"
+                      >
+                        Default Monthly Fee ({activeClassGroupObj.gradeLevel})
+                      </label>
+                      <span className="text-xs font-mono text-[#1B4332] font-semibold">
+                        {activeClassSavedFee !== null
+                          ? `Saved: ${formatCurrency(activeClassSavedFee)}`
+                          : `Tier fallback: ${formatCurrency(getDefaultStudentFeeForClass(activeClassGroupObj.gradeLevel))}`}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#526071]">
+                      Auto-filled whenever new students are enrolled into {activeClassGroupObj.gradeLevel}.
+                    </p>
+                    {classDefaultFeeSavedBanner && (
+                      <p className="text-xs font-medium text-[#16A34A] flex items-center gap-1 pt-0.5">
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>{classDefaultFeeSavedBanner}</span>
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono text-[#526071]">
+                        Rs
+                      </span>
+                      <input
+                        id="class-default-fee-input"
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={classDefaultFeeDraft}
+                        onChange={(e) => {
+                          setClassDefaultFeeDraft(e.target.value);
+                          setClassDefaultFeeSavedBanner(null);
+                        }}
+                        placeholder={String(
+                          getDefaultStudentFeeForClass(activeClassGroupObj.gradeLevel)
+                        )}
+                        className="w-36 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-9 pr-3 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[38px]"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Save Default Fee</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
               {activeClassGroupObj.sections.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-3">
                   <BookOpen className="w-7 h-7 text-[#526071] mx-auto" />
@@ -1467,7 +1588,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               ) : null}
                             </div>
                             <div>
-                              Class Teacher:{' '}
+                              Class Incharge:{' '}
                               <strong className="text-[#1E293B]">
                                 {teacher?.fullName || 'Not assigned'}
                               </strong>
@@ -2023,7 +2144,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-[#526071] mb-1">
-              Class Teacher
+              Class Incharge
             </label>
             <select
               value={clsTeacherId}
@@ -2120,7 +2241,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Class Teacher</label>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Class Incharge</label>
               <select
                 value={secSetTeacherId}
                 onChange={(e) => {
@@ -2836,11 +2957,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="text-xs font-semibold text-[#1E293B]">
-                      Assign Class Teacher ({tchClassTeacherSectionIds.length} section
+                      Assign Class Incharge ({tchClassTeacherSectionIds.length} section
                       {tchClassTeacherSectionIds.length === 1 ? '' : 's'})
                     </span>
                     <p className="text-[11px] text-[#526071]">
-                      Assign this teacher as Class Teacher for one or more sections.
+                      Class Incharge can manage students in their assigned section(s) and access their Student Cards. Other teachers can only create homework, tests, and grades.
                     </p>
                   </div>
                   {onQuickAdd && (
@@ -2985,7 +3106,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               <div className="font-mono text-xs text-[#526071]">{tch.employeeNo}</div>
                               {assignedSections.length > 0 && (
                                 <div className="text-[11px] text-[#1B4332] font-medium mt-0.5">
-                                  Class Teacher: {assignedSections.map((s) => s.name).join(', ')}
+                                  Class Incharge: {assignedSections.map((s) => s.name).join(', ')}
                                 </div>
                               )}
                             </button>
@@ -3327,6 +3448,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                         gradeLevel: nextGrade,
                         excludeStudentId: editingStudentId,
                         fees: bundle.fees,
+                        institute: bundle.institute,
+                        cls: bundle.classes.find((c) => c.id === nextClassId) || null,
                       });
                       setStuMonthlyFee(String(prefilled.amount));
                       setStuFeeAutoFilled(true);
@@ -3402,6 +3525,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                         gradeLevel: pickedCls?.gradeLevel || stuGradeLevel,
                         excludeStudentId: editingStudentId,
                         fees: bundle.fees,
+                        institute: bundle.institute,
+                        cls: pickedCls || null,
                       });
                       setStuMonthlyFee(String(prefilled.amount));
                       setStuFeeAutoFilled(true);
@@ -3604,12 +3729,20 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   setStuFeeAutoFilled(false);
                   setStuFeeSource(null);
                 }}
-                placeholder={String(getDefaultStudentFeeForClass(stuGradeLevel))}
+                placeholder={String(
+                  getSavedDefaultFeeForClass({
+                    institute: bundle.institute,
+                    cls: selectedStuClass,
+                    gradeLevel: stuGradeLevel,
+                  }) ?? getDefaultStudentFeeForClass(stuGradeLevel)
+                )}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
               />
               {stuFeeAutoFilled && stuMonthlyFee && (
                 <p className="mt-1 text-[11px] text-[#1B4332]">
-                  {stuFeeSource === 'previous'
+                  {stuFeeSource === 'configured'
+                    ? `Saved default fee for ${stuGradeLevel || 'this class'}`
+                    : stuFeeSource === 'previous'
                     ? 'Pre-filled from previous student in this section'
                     : `Default fee for ${stuGradeLevel || 'this class'}`}
                 </p>

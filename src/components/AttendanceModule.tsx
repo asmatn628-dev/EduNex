@@ -6,8 +6,10 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   Edit3,
+  Lock,
   MessageCircle,
   Plus,
   RotateCcw,
@@ -22,6 +24,7 @@ import type {
   LeaveRequest,
   SessionUser,
   StudentRecord,
+  TeacherAttendanceRecord,
   UserRole,
 } from '../types/school';
 import {
@@ -51,6 +54,9 @@ interface AttendanceModuleProps {
   onSubmitLeave?: (leave: Partial<LeaveRequest>) => void;
   onReviewLeave?: (id: string, status: 'approved' | 'rejected', reviewNote?: string) => void;
   onOpenStudent?: (studentId: string) => void;
+  activeTeacherId?: string;
+  isClassIncharge?: boolean;
+  onMarkTeacherAttendance?: (record: Partial<TeacherAttendanceRecord>) => void;
   onQuickAdd?: (
     mode: QuickAddEntityMode,
     options: {
@@ -71,17 +77,28 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   onSubmitLeave,
   onReviewLeave,
   onOpenStudent,
+  activeTeacherId,
+  isClassIncharge = true,
+  onMarkTeacherAttendance,
   onQuickAdd,
 }) => {
-  const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
-  const [subTab, setSubTab] = useState<'rollcall' | 'leaves'>('rollcall');
-  useSystemBack(subTab !== 'rollcall', () => setSubTab('rollcall'), 20);
+  const isTeacher = effectiveRole === 'teacher';
+  const canTakeStudentRollCall = effectiveRole === 'admin' || (isTeacher && isClassIncharge);
+  const canEdit = canTakeStudentRollCall;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [subTab, setSubTab] = useState<'rollcall' | 'leaves' | 'myattendance'>(() =>
+    isTeacher && !isClassIncharge ? 'myattendance' : 'rollcall'
+  );
+  const defaultSubTab = isTeacher && !isClassIncharge ? 'myattendance' : 'rollcall';
+  useSystemBack(subTab !== defaultSubTab, () => setSubTab(defaultSubTab), 20);
+  const [myAttDate, setMyAttDate] = useState<string>(todayIso);
+  const [myAttNote, setMyAttNote] = useState<string>('');
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     if (bundle.attendance.length > 0) {
       return [...bundle.attendance].sort((a, b) => b.date.localeCompare(a.date))[0].date;
     }
-    return new Date().toISOString().slice(0, 10);
+    return todayIso;
   });
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unmarked' | AttendanceStatus>('all');
@@ -344,24 +361,39 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
-            <button
-              type="button"
-              onClick={() => setSubTab('rollcall')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-                subTab === 'rollcall' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
-              }`}
-            >
-              Daily Roll Call
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('leaves')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
-                subTab === 'leaves' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
-              }`}
-            >
-              Leave Requests ({pendingLeavesCount > 0 ? `${pendingLeavesCount} pending` : studentLeaves.length})
-            </button>
+            {(canTakeStudentRollCall || !isTeacher) && (
+              <button
+                type="button"
+                onClick={() => setSubTab('rollcall')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                  subTab === 'rollcall' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                }`}
+              >
+                Daily Roll Call
+              </button>
+            )}
+            {isTeacher && (
+              <button
+                type="button"
+                onClick={() => setSubTab('myattendance')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                  subTab === 'myattendance' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                }`}
+              >
+                My Attendance
+              </button>
+            )}
+            {(canTakeStudentRollCall || !isTeacher) && (
+              <button
+                type="button"
+                onClick={() => setSubTab('leaves')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                  subTab === 'leaves' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071]'
+                }`}
+              >
+                Leave Requests ({pendingLeavesCount > 0 ? `${pendingLeavesCount} pending` : studentLeaves.length})
+              </button>
+            )}
           </div>
 
           {subTab === 'rollcall' && canEdit && (
@@ -1069,6 +1101,242 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           </div>
         </div>
       )}
+
+      {/* SUBTAB 3: Teacher Self Attendance (Today editable, previous/other days view-only) */}
+      {subTab === 'myattendance' && isTeacher && (() => {
+        const myTeacherId = activeTeacherId || user?.teacherId || '';
+        const myLogs = [...bundle.teacherAttendance]
+          .filter((t) => !myTeacherId || t.teacherId === myTeacherId)
+          .sort((a, b) => b.date.localeCompare(a.date));
+        const selectedLog = myLogs.find((t) => t.date === myAttDate);
+        const isToday = myAttDate === todayIso;
+        const shiftMyDate = (delta: number) => {
+          const base = new Date(`${myAttDate}T12:00:00Z`);
+          if (Number.isNaN(base.getTime())) return;
+          base.setUTCDate(base.getUTCDate() + delta);
+          setMyAttDate(base.toISOString().slice(0, 10));
+          setMyAttNote('');
+        };
+
+        return (
+          <div key="subtab-myattendance" className="space-y-5 animate-view-enter">
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                    My Daily Attendance ({myAttDate})
+                  </h2>
+                  <p className="text-xs text-[#526071] mt-0.5">
+                    {isToday
+                      ? 'You can mark or edit your attendance for today.'
+                      : 'View only — past or future entries can only be edited by Admin.'}
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => shiftMyDate(-1)}
+                    aria-label="Previous day"
+                    className="inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-2 text-[#1E293B]"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <input
+                    type="date"
+                    value={myAttDate}
+                    onChange={(e) => {
+                      setMyAttDate(e.target.value);
+                      setMyAttNote('');
+                    }}
+                    className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => shiftMyDate(1)}
+                    aria-label="Next day"
+                    className="inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-2 text-[#1E293B]"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMyAttDate(todayIso);
+                      setMyAttNote('');
+                    }}
+                    className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332]"
+                  >
+                    Today
+                  </button>
+                </div>
+              </div>
+
+              {!isToday && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex items-center gap-2 text-xs text-amber-900">
+                  <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+                  <span>
+                    Attendance for <strong>{myAttDate}</strong> is locked for editing. Teachers can only add or edit their attendance on the same day. Only Admin can edit old entries.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4">
+                <div className="space-y-1">
+                  <div className="text-xs text-[#526071]">Status for {myAttDate}</div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-base font-semibold capitalize text-[#1E293B]">
+                      {selectedLog?.status || 'Not Marked'}
+                    </span>
+                    {selectedLog?.checkInTime && (
+                      <span className="inline-flex items-center gap-1 text-xs font-mono text-[#526071]">
+                        <Clock className="w-3.5 h-3.5" />
+                        {selectedLog.checkInTime}
+                      </span>
+                    )}
+                  </div>
+                  {selectedLog?.note && (
+                    <div className="text-xs text-[#526071]">Note: {selectedLog.note}</div>
+                  )}
+                </div>
+
+                {isToday && myTeacherId && onMarkTeacherAttendance ? (
+                  <div className="flex flex-col sm:items-end gap-2">
+                    <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-[#E5DFD3] rounded-xl">
+                      {(['present', 'late', 'leave', 'absent'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() =>
+                            onMarkTeacherAttendance({
+                              teacherId: myTeacherId,
+                              date: todayIso,
+                              status: st,
+                              note: myAttNote.trim() || selectedLog?.note,
+                            })
+                          }
+                          className={`px-3.5 py-2 rounded-lg text-xs font-semibold capitalize transition-colors ${
+                            selectedLog?.status === st
+                              ? 'bg-[#1B4332] text-[#FAF8F4]'
+                              : 'text-[#526071] hover:text-[#1E293B]'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                      <input
+                        type="text"
+                        value={myAttNote}
+                        onChange={(e) => setMyAttNote(e.target.value)}
+                        placeholder={selectedLog?.note || 'Optional note for today...'}
+                        className="w-full sm:w-56 rounded-lg border border-[#E5DFD3] bg-white px-3 py-1.5 text-xs focus:outline-none focus:border-[#1B4332]"
+                      />
+                      {selectedLog && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMarkTeacherAttendance({
+                              teacherId: myTeacherId,
+                              date: todayIso,
+                              status: selectedLog.status,
+                              note: myAttNote.trim(),
+                            });
+                            setMyAttNote('');
+                          }}
+                          className="rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap"
+                        >
+                          Save Note
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#526071]">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Read Only</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E5DFD3]">
+                <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                  Attendance History ({myLogs.length})
+                </h3>
+                <p className="text-xs text-[#526071]">
+                  View past attendance records. Only today&apos;s entry is editable by you.
+                </p>
+              </div>
+              {myLogs.length === 0 ? (
+                <div className="p-8 text-center text-xs text-[#526071]">
+                  No attendance entries recorded yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5DFD3]">
+                  {myLogs.map((log) => {
+                    const editable = log.date === todayIso;
+                    return (
+                      <div
+                        key={log.id}
+                        className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-semibold text-[#1E293B]">
+                              {log.date}
+                            </span>
+                            <span
+                              className={`text-xs font-semibold capitalize ${
+                                log.status === 'present'
+                                  ? 'text-[#16A34A]'
+                                  : log.status === 'absent'
+                                  ? 'text-red-700'
+                                  : log.status === 'late'
+                                  ? 'text-amber-700'
+                                  : 'text-[#1B4332]'
+                              }`}
+                            >
+                              {log.status}
+                            </span>
+                            {log.checkInTime && (
+                              <span className="font-mono text-xs text-[#526071]">
+                                · {log.checkInTime}
+                              </span>
+                            )}
+                          </div>
+                          {log.note && <div className="text-xs text-[#526071]">{log.note}</div>}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMyAttDate(log.date);
+                            setMyAttNote(log.note || '');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs font-semibold text-[#1E293B]"
+                        >
+                          {editable ? (
+                            <>
+                              <Edit3 className="w-3.5 h-3.5 text-[#1B4332]" />
+                              <span>Edit Today</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3.5 h-3.5 text-[#526071]" />
+                              <span>View Only</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
       <FormModal
         isOpen={Boolean(editingNoteTarget)}
         onClose={() => setEditingNoteTarget(null)}

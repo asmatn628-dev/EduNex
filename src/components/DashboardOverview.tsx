@@ -404,7 +404,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             {focusClassTeacher && (
               <div className="text-left md:text-right mr-1">
-                <div className="text-[11px] text-[#526071]">Class Teacher</div>
+                <div className="text-[11px] text-[#526071]">Class Incharge</div>
                 <div className="text-xs font-semibold text-[#1E293B]">{focusClassTeacher.fullName}</div>
               </div>
             )}

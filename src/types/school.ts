@@ -51,6 +51,7 @@ export interface Institute {
   logoUrl?: string;
   logoKey?: string;
   classCatalog?: string[];
+  classDefaultFees?: Record<string, number>;
   createdAt: string;
 }
 
@@ -95,6 +96,7 @@ export interface ClassSection {
   classTeacherId: string;
   room: string;
   subjects: string[];
+  defaultFee?: number;
   academicYear: string;
 }
 
@@ -242,6 +244,8 @@ export interface TeacherAttendanceRecord {
   status: 'present' | 'absent' | 'late' | 'leave';
   checkInTime?: string;
   note?: string;
+  markedBy?: string;
+  updatedAt?: string;
 }
 
 export interface CalendarEvent {

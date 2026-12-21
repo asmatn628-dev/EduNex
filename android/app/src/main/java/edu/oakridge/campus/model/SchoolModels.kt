@@ -22,7 +22,8 @@ data class Institute(
     val email: String = "",
     val academicYear: String = "",
     val logoUrl: String = "",
-    val classCatalog: List<String> = emptyList()
+    val classCatalog: List<String> = emptyList(),
+    val classDefaultFees: Map<String, Double> = emptyMap()
 )
 
 data class SessionUser(
@@ -89,6 +90,7 @@ data class ClassSection(
     val classTeacherId: String = "",
     val room: String = "",
     val subjects: List<String> = emptyList(),
+    val defaultFee: Double? = null,
     val academicYear: String = ""
 )
 
@@ -213,6 +215,18 @@ data class PayrollRecord(
     val paymentStatus: String
 )
 
+data class TeacherAttendanceRecord(
+    val id: String,
+    val instituteId: String = "",
+    val teacherId: String,
+    val date: String,
+    val status: String = "present",
+    val checkInTime: String? = null,
+    val note: String? = null,
+    val markedBy: String? = null,
+    val updatedAt: String? = null
+)
+
 data class CalendarEvent(
     val id: String,
     val instituteId: String = "",
@@ -280,6 +294,7 @@ data class InstituteBundle(
     val homework: List<HomeworkAssignment> = emptyList(),
     val fees: List<FeeInvoice> = emptyList(),
     val payroll: List<PayrollRecord> = emptyList(),
+    val teacherAttendance: List<TeacherAttendanceRecord> = emptyList(),
     val timetable: List<TimetableSlot> = emptyList(),
     val leaveRequests: List<LeaveRequest> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),

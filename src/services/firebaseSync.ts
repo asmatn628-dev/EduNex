@@ -40,7 +40,10 @@ import type {
 import { compactRecord } from '../utils/compact';
 import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { computeLetterAndGpa } from '../utils/grading';
-import { getTeacherAssignedClassIds } from '../utils/teacherScope';
+import {
+  getTeacherAssignedClassIds,
+  getTeacherInchargeClassIds,
+} from '../utils/teacherScope';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -320,6 +323,11 @@ export async function loadBundleFromFirestore(
       ...(d.data() as Omit<TimetableSlot, 'id'>),
     }));
 
+    const teacherInchargeClassList = isTeacher
+      ? getTeacherInchargeClassIds(user.teacherId, allClasses).slice(0, 30)
+      : [];
+    const teacherInchargeClassSet = new Set(teacherInchargeClassList);
+
     const teacherAssignedClassList = isTeacher
       ? getTeacherAssignedClassIds({
           teacherId: user.teacherId,
@@ -329,19 +337,19 @@ export async function loadBundleFromFirestore(
         }).slice(0, 30)
       : [];
     const teacherAssignedClassSet = new Set(teacherAssignedClassList);
+    const viewAllForGrading =
+      isTeacher && teacherInchargeClassList.length === 0 && teacherAssignedClassList.length === 0;
 
-    const studentsQuery = isAdmin
+    const studentsQuery = isAdmin || viewAllForGrading
       ? getDocs(query(collection(db, `${base}/students`), limit(100)))
       : isTeacher
-      ? teacherAssignedClassList.length > 0
-        ? getDocs(
-            query(
-              collection(db, `${base}/students`),
-              where('classId', 'in', teacherAssignedClassList),
-              limit(100)
-            )
+      ? getDocs(
+          query(
+            collection(db, `${base}/students`),
+            where('classId', 'in', teacherAssignedClassList),
+            limit(100)
           )
-        : emptySnap()
+        )
       : allowedList.length > 0
       ? getDocs(query(collection(db, `${base}/students`), where('id', 'in', allowedList), limit(10)))
       : emptySnap();
@@ -349,11 +357,11 @@ export async function loadBundleFromFirestore(
     const attendanceQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/attendance`), limit(150)))
       : isTeacher
-      ? teacherAssignedClassList.length > 0
+      ? teacherInchargeClassList.length > 0
         ? getDocs(
             query(
               collection(db, `${base}/attendance`),
-              where('classId', 'in', teacherAssignedClassList),
+              where('classId', 'in', teacherInchargeClassList),
               limit(150)
             )
           )
@@ -368,18 +376,16 @@ export async function loadBundleFromFirestore(
         )
       : emptySnap();
 
-    const gradesQuery = isAdmin
+    const gradesQuery = isAdmin || viewAllForGrading
       ? getDocs(query(collection(db, `${base}/grades`), limit(150)))
       : isTeacher
-      ? teacherAssignedClassList.length > 0
-        ? getDocs(
-            query(
-              collection(db, `${base}/grades`),
-              where('classId', 'in', teacherAssignedClassList),
-              limit(150)
-            )
+      ? getDocs(
+          query(
+            collection(db, `${base}/grades`),
+            where('classId', 'in', teacherAssignedClassList),
+            limit(150)
           )
-        : emptySnap()
+        )
       : allowedList.length > 0
       ? getDocs(
           query(
@@ -393,11 +399,11 @@ export async function loadBundleFromFirestore(
     const feesQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/fees`), limit(100)))
       : isTeacher
-      ? teacherAssignedClassList.length > 0
+      ? teacherInchargeClassList.length > 0
         ? getDocs(
             query(
               collection(db, `${base}/fees`),
-              where('classId', 'in', teacherAssignedClassList),
+              where('classId', 'in', teacherInchargeClassList),
               limit(100)
             )
           )
@@ -473,7 +479,7 @@ export async function loadBundleFromFirestore(
     }));
     const scopedStudents = isRestricted
       ? students.filter((s) => allowedIds.has(s.id))
-      : isTeacher
+      : isTeacher && !viewAllForGrading
       ? students.filter((s) => teacherAssignedClassSet.has(s.classId))
       : students;
     const scopedStudentIds = new Set(scopedStudents.map((s) => s.id));
@@ -521,8 +527,8 @@ export async function loadBundleFromFirestore(
           isAdmin
             ? true
             : isTeacher
-            ? scopedStudentIds.has(f.studentId) ||
-              Boolean(f.classId && teacherAssignedClassSet.has(f.classId))
+            ? Boolean(f.classId && teacherInchargeClassSet.has(f.classId)) ||
+              scopedStudents.some((s) => s.id === f.studentId && teacherInchargeClassSet.has(s.classId))
             : isRestricted && allowedIds.has(f.studentId)
         ),
       teachers: teachersSnap.docs.map((d) => ({
@@ -818,15 +824,37 @@ export async function syncMutationToFirestore(
       }
       case 'UPSERT_TEACHER_ATTENDANCE': {
         const rec = p as unknown as Partial<TeacherAttendanceRecord>;
-        const id = rec.id || `tatt-${rec.teacherId}-${rec.date}`;
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const teacherId = String(rec.teacherId || user.teacherId || '');
+        const date = String(rec.date || todayIso).slice(0, 10);
+        if (user.role !== 'admin') {
+          if (teacherId !== user.teacherId) {
+            throw new Error('Teachers can only mark their own attendance');
+          }
+          if (date !== todayIso) {
+            throw new Error('Teachers can only add or edit their attendance for today.');
+          }
+        }
+        const id = rec.id || `tatt-${teacherId}-${date}`;
         await setDoc(
           doc(db, `${base}/teacherAttendance`, id),
-          compactRecord({ ...rec, id, instituteId }),
+          compactRecord({
+            ...rec,
+            teacherId,
+            date,
+            id,
+            instituteId,
+            markedBy: user.displayName || user.id,
+            updatedAt: new Date().toISOString(),
+          }),
           { merge: true }
         );
         break;
       }
       case 'UPSERT_CALENDAR_EVENT': {
+        if (user.role !== 'admin') {
+          throw new Error('Administrator privileges required');
+        }
         const rec = p as unknown as Partial<CalendarEvent>;
         const id = rec.id || `evt-${Date.now()}`;
         await setDoc(
@@ -837,10 +865,16 @@ export async function syncMutationToFirestore(
         break;
       }
       case 'DELETE_CALENDAR_EVENT': {
+        if (user.role !== 'admin') {
+          throw new Error('Administrator privileges required');
+        }
         await deleteDoc(doc(db, `${base}/calendarEvents`, String(p.id || '')));
         break;
       }
       case 'CREATE_ANNOUNCEMENT': {
+        if (user.role !== 'admin') {
+          throw new Error('Administrator privileges required');
+        }
         const rec = p as unknown as Partial<Announcement>;
         const id = rec.id || `ann-${Date.now()}`;
         await setDoc(

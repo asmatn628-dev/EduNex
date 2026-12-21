@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_TEACHER_BASE_SALARY,
   getDefaultStudentFeeForClass,
+  getSavedDefaultFeeForClass,
   resolveStudentFeePrefill,
 } from '../utils/studentFee';
 import {
@@ -131,7 +132,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
   const [stuMonthlyFee, setStuMonthlyFee] = useState('');
   const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
-  const [stuFeeSource, setStuFeeSource] = useState<'previous' | 'default' | null>(null);
+  const [stuFeeSource, setStuFeeSource] = useState<'configured' | 'previous' | 'default' | null>(null);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
   // Inline sub-creators inside QuickAddEntityModal selects
@@ -210,6 +211,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           classId: nextClassId,
           gradeLevel: targetSec?.gradeLevel || nextGrade,
           fees: bundle.fees,
+          institute: bundle.institute,
+          cls: targetSec || null,
         });
         setStuMonthlyFee(String(prefilled.amount));
         setStuFeeAutoFilled(true);
@@ -396,7 +399,11 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           bloodGroup: stuBloodGroup || DEFAULT_BLOOD_GROUP,
           monthlyFee: stuMonthlyFee.trim()
             ? Math.max(0, Number(stuMonthlyFee))
-            : getDefaultStudentFeeForClass(pickedClass.gradeLevel || stuGradeLevel),
+            : getSavedDefaultFeeForClass({
+                institute: bundle.institute,
+                cls: pickedClass,
+                gradeLevel: pickedClass.gradeLevel || stuGradeLevel,
+              }) ?? getDefaultStudentFeeForClass(pickedClass.gradeLevel || stuGradeLevel),
           photoUrl: stuPhotoUrl,
           photoKey: stuPhotoKey,
           status: 'active',
@@ -681,7 +688,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-[#526071]">
-                  Class Teacher (Optional)
+                  Class Incharge (Optional)
                 </label>
                 <select
                   value={secTeacherId}
@@ -950,7 +957,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
               {bundle.classes.length > 0 && (
                 <div className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2">
                   <div className="text-xs font-semibold text-[#1E293B]">
-                    Assign Class Teacher (Optional)
+                    Assign Class Incharge (Optional)
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {bundle.classes.map((cls) => {
@@ -1112,6 +1119,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                               classId: nextSecId,
                               gradeLevel: g,
                               fees: bundle.fees,
+                              institute: bundle.institute,
+                              cls: matches[0] || null,
                             });
                             setStuMonthlyFee(String(prefilled.amount));
                             setStuFeeAutoFilled(true);
@@ -1168,6 +1177,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                               classId: val,
                               gradeLevel: pickedSec?.gradeLevel || stuGradeLevel,
                               fees: bundle.fees,
+                              institute: bundle.institute,
+                              cls: pickedSec || null,
                             });
                             setStuMonthlyFee(String(prefilled.amount));
                             setStuFeeAutoFilled(true);
@@ -1312,12 +1323,20 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                         setStuFeeAutoFilled(false);
                         setStuFeeSource(null);
                       }}
-                      placeholder={String(getDefaultStudentFeeForClass(stuGradeLevel))}
+                      placeholder={String(
+                        getSavedDefaultFeeForClass({
+                          institute: bundle.institute,
+                          cls: bundle.classes.find((c) => c.id === stuClassId) || null,
+                          gradeLevel: stuGradeLevel,
+                        }) ?? getDefaultStudentFeeForClass(stuGradeLevel)
+                      )}
                       className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                     />
                     {stuFeeAutoFilled && stuMonthlyFee && (
                       <p className="mt-1 text-[11px] text-[#1B4332]">
-                        {stuFeeSource === 'previous'
+                        {stuFeeSource === 'configured'
+                          ? `Saved default fee for ${stuGradeLevel || 'this class'}`
+                          : stuFeeSource === 'previous'
                           ? 'Pre-filled from previous student in this section'
                           : `Default fee for ${stuGradeLevel || 'this class'}`}
                       </p>

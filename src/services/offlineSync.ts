@@ -21,6 +21,7 @@ import { coalesceMutationQueue, compactRecord } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
 import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { normalizeSubjectList } from '../utils/sectionSubjects';
+import { normalizeClassDefaultFees } from '../utils/studentFee';
 
 const SESSION_KEY = 'edunex_session_v1';
 const BUNDLE_KEY_PREFIX = 'edunex_b_';
@@ -442,7 +443,14 @@ export function applyOptimisticMutation(
       const idx = next.teacherAttendance.findIndex(
         (t) => t.teacherId === rec.teacherId && t.date === rec.date
       );
-      const item = { ...rec, id: rec.id || `tatt-${rec.teacherId}-${rec.date}` };
+      const prev = idx >= 0 ? next.teacherAttendance[idx] : undefined;
+      const item: TeacherAttendanceRecord = {
+        ...prev,
+        ...rec,
+        id: prev?.id || rec.id || `tatt-${rec.teacherId}-${rec.date}`,
+        markedBy: rec.markedBy || actorName,
+        updatedAt: new Date().toISOString(),
+      };
       if (idx >= 0) next.teacherAttendance[idx] = item;
       else next.teacherAttendance.unshift(item);
       break;
@@ -536,6 +544,12 @@ export function applyOptimisticMutation(
         seenSubjectKeys.add(key);
         dedupedSubjects.push(rawSub);
       }
+      const rawDefaultFee =
+        rec.defaultFee !== undefined ? Number(rec.defaultFee) : existing?.defaultFee;
+      const defaultFee =
+        rawDefaultFee !== undefined && Number.isFinite(rawDefaultFee) && rawDefaultFee > 0
+          ? Math.round(rawDefaultFee)
+          : undefined;
       const item = {
         id,
         instituteId: bundle.institute.id,
@@ -545,6 +559,7 @@ export function applyOptimisticMutation(
         classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
         room: String(rec.room ?? existing?.room ?? ''),
         subjects: dedupedSubjects,
+        ...(defaultFee ? { defaultFee } : {}),
         academicYear: String(rec.academicYear || existing?.academicYear || bundle.institute.academicYear || `${new Date().getFullYear()}–${new Date().getFullYear() + 1}`),
       };
       const idx = next.classes.findIndex((c) => c.id === id);
@@ -795,6 +810,9 @@ export function applyOptimisticMutation(
         ...patch,
         ...(Array.isArray(patch.classCatalog)
           ? { classCatalog: normalizeClassCatalog(patch.classCatalog) }
+          : {}),
+        ...(patch.classDefaultFees !== undefined
+          ? { classDefaultFees: normalizeClassDefaultFees(patch.classDefaultFees) }
           : {}),
       };
       break;

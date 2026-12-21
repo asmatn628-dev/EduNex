@@ -13,7 +13,8 @@
         "address": { "type": "string", "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 40 },
         "email": { "type": "string", "format": "email", "maxLength": 120 },
-        "academicYear": { "type": "string", "maxLength": 30 }
+        "academicYear": { "type": "string", "maxLength": 30 },
+        "classDefaultFees": { "type": "object", "description": "Default monthly tuition fee keyed by normalized class level." }
       },
       "required": ["id", "name", "code"]
     },
@@ -29,6 +30,7 @@
         "section": { "type": "string", "maxLength": 20 },
         "classTeacherId": { "type": "string", "maxLength": 128 },
         "room": { "type": "string", "maxLength": 40 },
+        "defaultFee": { "type": "number" },
         "academicYear": { "type": "string", "maxLength": 30 }
       },
       "required": ["id", "instituteId", "name", "gradeLevel", "section"]
@@ -135,6 +137,23 @@
         "status": { "type": "string", "enum": ["paid", "partial", "unpaid", "overdue"] }
       },
       "required": ["id", "instituteId", "studentId", "title", "amountDue", "amountPaid", "dueDate", "status"]
+    },
+    "TeacherAttendanceRecord": {
+      "title": "TeacherAttendanceRecord",
+      "description": "Daily faculty attendance entry editable by admins on any date and by teachers for their own record on the current day only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["present", "absent", "late", "leave"] },
+        "checkInTime": { "type": "string", "maxLength": 24 },
+        "note": { "type": "string", "maxLength": 240 },
+        "markedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "instituteId", "teacherId", "date", "status"]
     }
   },
   "firestore": {
@@ -165,6 +184,10 @@
     "/institutes/{instituteId}/fees/{feeId}": {
       "schema": { "$ref": "#/entities/FeeInvoice" },
       "description": "Student fee invoices scoped by student and class section."
+    },
+    "/institutes/{instituteId}/teacherAttendance/{tattId}": {
+      "schema": { "$ref": "#/entities/TeacherAttendanceRecord" },
+      "description": "Daily faculty attendance entries with admin any-date edit and teacher same-day self-edit rules."
     }
   }
 }

@@ -24,7 +24,11 @@ import { compactRecord } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
 import { computeRollNoShifts, validateSectionRollNo } from '../src/utils/rollNo.ts';
 import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
-import { getTeacherAssignedClassIds } from '../src/utils/teacherScope.ts';
+import { normalizeClassDefaultFees } from '../src/utils/studentFee.ts';
+import {
+  getTeacherAssignedClassIds,
+  getTeacherInchargeClassIds,
+} from '../src/utils/teacherScope.ts';
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 
@@ -102,6 +106,9 @@ export function buildRoleScopedBundle(
           );
 
     const isAdmin = user.role === 'admin';
+    const inchargeClassIds = !isAdmin
+      ? new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes))
+      : null;
     const assignedClassIds = !isAdmin
       ? new Set(
           getTeacherAssignedClassIds({
@@ -112,18 +119,24 @@ export function buildRoleScopedBundle(
           })
         )
       : null;
+    // Subject/other teachers without any class assignments can still view rosters read-only
+    // so they can create homework, tests, and grades across classes.
+    const canViewAllStudentsForGrading =
+      !isAdmin && inchargeClassIds !== null && assignedClassIds !== null && inchargeClassIds.size === 0 && assignedClassIds.size === 0;
     const scopedStudents =
-      isAdmin || !assignedClassIds
+      isAdmin || !assignedClassIds || canViewAllStudentsForGrading
         ? bucket.students
         : bucket.students.filter((s) => assignedClassIds.has(s.classId));
     const scopedStudentIds = new Set(scopedStudents.map((s) => s.id));
     const scopedFees =
-      isAdmin || !assignedClassIds
+      isAdmin || !inchargeClassIds
         ? bucket.fees
+        : inchargeClassIds.size === 0
+        ? []
         : bucket.fees.filter(
             (f) =>
-              scopedStudentIds.has(f.studentId) ||
-              Boolean(f.classId && assignedClassIds.has(f.classId))
+              (f.classId && inchargeClassIds.has(f.classId)) ||
+              bucket.students.some((s) => s.id === f.studentId && inchargeClassIds.has(s.classId))
           );
 
     return {
@@ -134,7 +147,9 @@ export function buildRoleScopedBundle(
       students: scopedStudents,
       attendance: isAdmin
         ? bucket.attendance
-        : bucket.attendance.filter((a) => scopedStudentIds.has(a.studentId)),
+        : inchargeClassIds && inchargeClassIds.size > 0
+        ? bucket.attendance.filter((a) => inchargeClassIds.has(a.classId))
+        : [],
       leaveRequests: scopedLeaves,
       grades: isAdmin
         ? bucket.grades
@@ -322,6 +337,12 @@ export function applyInstituteMutation(
     case 'UPSERT_ATTENDANCE': {
       const rec = payload as unknown as AttendanceRecord;
       if (!rec.studentId || !rec.date || !rec.classId) return;
+      if (user.role === 'teacher') {
+        const inchargeIds = new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes));
+        if (!inchargeIds.has(String(rec.classId))) {
+          throw new Error('Only the assigned Class Incharge or Administrator can mark student attendance for this class.');
+        }
+      }
       const id = rec.id || `att-${rec.studentId}-${rec.date}`;
       const next = compactRecord({
         id,
@@ -346,9 +367,16 @@ export function applyInstituteMutation(
       const entries = Array.isArray(payload.entries)
         ? (payload.entries as Array<Partial<AttendanceRecord>>)
         : [];
+      const inchargeIds =
+        user.role === 'teacher'
+          ? new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes))
+          : null;
       const nowIso = new Date().toISOString();
       for (const rec of entries) {
         if (!rec.studentId || !rec.date || !rec.classId || !rec.status) continue;
+        if (inchargeIds && !inchargeIds.has(String(rec.classId))) {
+          throw new Error('Only the assigned Class Incharge or Administrator can mark student attendance for this class.');
+        }
         const id = rec.id || `att-${rec.studentId}-${rec.date}`;
         const next = compactRecord({
           id,
@@ -480,6 +508,9 @@ export function applyInstituteMutation(
     }
 
     case 'UPSERT_CALENDAR_EVENT': {
+      if (user.role !== 'admin') {
+        throw new Error('Administrator privileges required');
+      }
       const rec = payload as unknown as Partial<CalendarEvent>;
       if (!rec.title || !rec.date) return;
       const id = rec.id || `evt-${Date.now()}`;
@@ -504,12 +535,18 @@ export function applyInstituteMutation(
     }
 
     case 'DELETE_CALENDAR_EVENT': {
+      if (user.role !== 'admin') {
+        throw new Error('Administrator privileges required');
+      }
       const id = String(payload.id || '');
       bucket.calendarEvents = bucket.calendarEvents.filter((e) => e.id !== id);
       break;
     }
 
     case 'CREATE_ANNOUNCEMENT': {
+      if (user.role !== 'admin') {
+        throw new Error('Administrator privileges required');
+      }
       const rec = payload as unknown as Partial<Announcement>;
       if (!rec.title || !rec.body) return;
       const next: Announcement = {
@@ -528,22 +565,38 @@ export function applyInstituteMutation(
 
     case 'UPSERT_TEACHER_ATTENDANCE': {
       const rec = payload as unknown as Partial<TeacherAttendanceRecord>;
+      const todayIso = new Date().toISOString().slice(0, 10);
       const teacherId = String(rec.teacherId || user.teacherId || '');
-      const date = String(rec.date || new Date().toISOString().slice(0, 10));
+      const date = String(rec.date || todayIso).slice(0, 10);
       if (!teacherId) return;
-      if (user.role !== 'admin' && teacherId !== user.teacherId) {
-        throw new Error('Teachers can only mark their own attendance');
+      if (user.role !== 'admin') {
+        if (teacherId !== user.teacherId) {
+          throw new Error('Teachers can only mark their own attendance');
+        }
+        if (date !== todayIso) {
+          throw new Error('Teachers can only add or edit their attendance for today. Past entries can only be edited by Admin.');
+        }
       }
+      const existing = bucket.teacherAttendance.find(
+        (t) => t.teacherId === teacherId && t.date === date
+      );
+      const allowedStatus =
+        rec.status === 'absent' || rec.status === 'late' || rec.status === 'leave'
+          ? rec.status
+          : 'present';
       const next = compactRecord({
-        id: rec.id || `tatt-${teacherId}-${date}`,
+        id: existing?.id || rec.id || `tatt-${teacherId}-${date}`,
         instituteId: bucket.institute.id,
         teacherId,
         date,
-        status: rec.status || 'present',
+        status: allowedStatus,
         checkInTime:
           rec.checkInTime ||
+          existing?.checkInTime ||
           new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-        note: rec.note ? String(rec.note).slice(0, 160) : undefined,
+        note: rec.note !== undefined ? String(rec.note).trim().slice(0, 160) || undefined : existing?.note,
+        markedBy: user.displayName || user.id,
+        updatedAt: new Date().toISOString(),
       }) as unknown as TeacherAttendanceRecord;
       const idx = bucket.teacherAttendance.findIndex(
         (t) => t.teacherId === teacherId && t.date === date
@@ -560,14 +613,7 @@ export function applyInstituteMutation(
       }
       const assignedClassIds =
         user.role === 'teacher'
-          ? new Set(
-              getTeacherAssignedClassIds({
-                teacherId: user.teacherId,
-                classes: bucket.classes,
-                timetable: bucket.timetable,
-                subjects: bucket.subjects,
-              })
-            )
+          ? new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes))
           : null;
 
       if (m.type === 'UPSERT_FEE') {
@@ -644,14 +690,7 @@ export function applyInstituteMutation(
       }
       const assignedClassIds =
         user.role === 'teacher'
-          ? new Set(
-              getTeacherAssignedClassIds({
-                teacherId: user.teacherId,
-                classes: bucket.classes,
-                timetable: bucket.timetable,
-                subjects: bucket.subjects,
-              })
-            )
+          ? new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes))
           : null;
 
       if (m.type === 'UPSERT_STUDENT') {
@@ -880,6 +919,12 @@ export function applyInstituteMutation(
           seenSubjectKeys.add(key);
           subjects.push(rawSub);
         }
+        const rawDefaultFee =
+          rec.defaultFee !== undefined ? Number(rec.defaultFee) : existing?.defaultFee;
+        const defaultFee =
+          rawDefaultFee !== undefined && Number.isFinite(rawDefaultFee) && rawDefaultFee > 0
+            ? Math.round(rawDefaultFee)
+            : undefined;
         const next: ClassSection = {
           id,
           instituteId: bucket.institute.id,
@@ -889,6 +934,7 @@ export function applyInstituteMutation(
           classTeacherId: String(rec.classTeacherId ?? existing?.classTeacherId ?? ''),
           room: String(rec.room ?? existing?.room ?? '').slice(0, 40),
           subjects,
+          ...(defaultFee ? { defaultFee } : {}),
           academicYear: String(rec.academicYear || bucket.institute.academicYear),
         };
         const idx = bucket.classes.findIndex((c) => c.id === id);
@@ -1111,6 +1157,9 @@ export function applyInstituteMutation(
         if (rec.logoUrl) bucket.institute.logoUrl = String(rec.logoUrl);
         if (Array.isArray(rec.classCatalog)) {
           bucket.institute.classCatalog = normalizeClassCatalog(rec.classCatalog);
+        }
+        if (rec.classDefaultFees !== undefined) {
+          bucket.institute.classDefaultFees = normalizeClassDefaultFees(rec.classDefaultFees);
         }
       }
       break;

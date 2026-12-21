@@ -1,5 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarX2, CheckCircle2, Clock, Edit3, Plus, XCircle } from 'lucide-react';
+import {
+  CalendarX2,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Edit3,
+  Lock,
+  Plus,
+  XCircle,
+} from 'lucide-react';
 import type {
   InstituteBundle,
   LeaveRequest,
@@ -36,7 +46,14 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const today = new Date().toISOString().slice(0, 10);
+  const [selectedAttDate, setSelectedAttDate] = useState(today);
   const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const shiftAttDate = (delta: number) => {
+    const base = new Date(`${selectedAttDate}T12:00:00Z`);
+    if (Number.isNaN(base.getTime())) return;
+    base.setUTCDate(base.getUTCDate() + delta);
+    setSelectedAttDate(base.toISOString().slice(0, 10));
+  };
   const [showLeaveForm, setShowLeaveForm] = useState(false);
   const [leaveFrom, setLeaveFrom] = useState(today);
   const [leaveTo, setLeaveTo] = useState(today);
@@ -283,20 +300,54 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
         </form>
       </FormModal>
 
-      {/* Faculty Daily Attendance & Attention */}
-      <section className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
-        <div className="flex items-center justify-between gap-4">
+      {/* Faculty Daily Attendance & History */}
+      <section className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-              Daily Faculty Attendance ({today})
+              Daily Faculty Attendance ({selectedAttDate})
             </h2>
             <p className="text-xs text-[#526071] mt-0.5">
-              Staff check-in tracking and leave supervision.
+              {isAdmin
+                ? 'Admins can add or edit faculty attendance for today or any past date.'
+                : 'Teachers can mark or edit their own attendance for today only.'}
             </p>
+          </div>
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => shiftAttDate(-1)}
+              aria-label="Previous day"
+              className="inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-2 text-[#1E293B]"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <input
+              type="date"
+              aria-label="Faculty attendance date"
+              value={selectedAttDate}
+              onChange={(e) => setSelectedAttDate(e.target.value)}
+              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+            />
+            <button
+              type="button"
+              onClick={() => shiftAttDate(1)}
+              aria-label="Next day"
+              className="inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 py-2 text-[#1E293B]"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedAttDate(today)}
+              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332]"
+            >
+              Today
+            </button>
           </div>
         </div>
 
-        <div className="mt-4 divide-y divide-[#E5DFD3]">
+        <div className="divide-y divide-[#E5DFD3]">
           {visibleTeachers.length === 0 ? (
             <div className="py-6 text-center text-xs text-[#526071]">
               No faculty members added yet. Add teachers in Manage Campus to track daily check-ins.
@@ -304,12 +355,13 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
           ) : (
             visibleTeachers.map((tch) => {
             const log = bundle.teacherAttendance.find(
-              (a) => a.teacherId === tch.id && a.date === today
+              (a) => a.teacherId === tch.id && a.date === selectedAttDate
             );
             const fallbackLog =
               !log
                 ? bundle.teacherAttendance.find((a) => a.teacherId === tch.id)
                 : undefined;
+            const canEditRow = isAdmin || (tch.id === activeTeacherId && selectedAttDate === today);
 
             return (
               <div
@@ -333,11 +385,12 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                         : fallbackLog
                         ? ` · Last log ${fallbackLog.date} (${fallbackLog.status})`
                         : ''}
+                      {log?.markedBy ? ` · Updated by ${log.markedBy}` : ''}
                     </div>
                   </div>
                 </button>
 
-                {isAdmin || tch.id === activeTeacherId ? (
+                {canEditRow ? (
                   <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start sm:self-auto">
                     {(['present', 'late', 'leave', 'absent'] as const).map((st) => (
                       <button
@@ -346,7 +399,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                         onClick={() =>
                           onMarkTeacherAttendance({
                             teacherId: tch.id,
-                            date: today,
+                            date: selectedAttDate,
                             status: st,
                           })
                         }
@@ -361,8 +414,9 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <span className="text-xs font-semibold text-[#1B4332] capitalize">
-                    {log?.status || 'Scheduled'}
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#526071] capitalize">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>{log?.status || 'Not Marked'}</span>
                   </span>
                 )}
               </div>
@@ -370,6 +424,51 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
           })
           )}
         </div>
+
+        {isAdmin && bundle.teacherAttendance.length > 0 && (
+          <div className="pt-4 border-t border-[#E5DFD3] space-y-2.5">
+            <h3 className="text-xs font-semibold text-[#526071] uppercase tracking-wider">
+              Recent Attendance History (Click Edit to update old entries)
+            </h3>
+            <div className="divide-y divide-[#E5DFD3] max-h-60 overflow-y-auto rounded-xl border border-[#E5DFD3]">
+              {[...bundle.teacherAttendance]
+                .sort((a, b) => b.date.localeCompare(a.date))
+                .slice(0, 20)
+                .map((entry) => {
+                  const tch = bundle.teachers.find((t) => t.id === entry.teacherId);
+                  return (
+                    <div
+                      key={entry.id}
+                      className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-[#FAF8F4]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono font-semibold text-[#1E293B]">
+                          {entry.date}
+                        </span>{' '}
+                        ·{' '}
+                        <span className="font-medium text-[#1E293B]">
+                          {tch?.fullName || entry.teacherId}
+                        </span>{' '}
+                        ·{' '}
+                        <span className="capitalize font-semibold text-[#1B4332]">
+                          {entry.status}
+                        </span>
+                        {entry.checkInTime ? ` (${entry.checkInTime})` : ''}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAttDate(entry.date)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-1 font-semibold text-[#1B4332]"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Staff Leave Applications */}

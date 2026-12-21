@@ -56,6 +56,31 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/institutes/$(instituteId)/classes/$(classId)).data.classTeacherId == memberData(instituteId).teacherId;
     }
 
+    function pad2(n) {
+      return n < 10 ? ('0' + string(n)) : string(n);
+    }
+
+    function utcTodayStr() {
+      return string(request.time.year()) + '-' + pad2(request.time.month()) + '-' + pad2(request.time.day());
+    }
+
+    function isValidTeacherAttendance(data, instituteId, tattId) {
+      return data.keys().hasAll(['id', 'instituteId', 'teacherId', 'date', 'status'])
+        && data.keys().hasOnly([
+          'id', 'instituteId', 'teacherId', 'date', 'status',
+          'checkInTime', 'note', 'markedBy', 'updatedAt'
+        ])
+        && data.id == tattId
+        && data.instituteId == instituteId
+        && isValidId(data.teacherId)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.status in ['present', 'absent', 'late', 'leave']
+        && (!('checkInTime' in data) || (data.checkInTime is string && data.checkInTime.size() <= 24))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && (!('markedBy' in data) || (data.markedBy is string && data.markedBy.size() <= 128))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+    }
+
     function isValidFeeClassScope(instituteId, data) {
       return ('classId' in data)
         && isClassTeacher(instituteId, data.classId)
@@ -217,12 +242,10 @@ service cloud.firestore {
 
       match /students/{studentId} {
         allow get: if isValidId(studentId) && (
-          isInstituteAdmin(instituteId)
-          || isClassTeacher(instituteId, resource.data.classId)
+          isInstituteStaff(instituteId)
           || (isInstituteMember(instituteId) && studentId in memberData(instituteId).linkedStudentIds)
         );
-        allow list: if isInstituteAdmin(instituteId)
-          || (isTeacher(instituteId) && isClassTeacher(instituteId, resource.data.classId))
+        allow list: if isInstituteStaff(instituteId)
           || (isInstituteMember(instituteId) && resource.data.id in memberData(instituteId).linkedStudentIds);
         allow create: if isValidId(studentId) && (
           isInstituteAdmin(instituteId)
@@ -243,9 +266,20 @@ service cloud.firestore {
       }
 
       match /attendance/{attId} {
-        allow list, get: if isInstituteStaff(instituteId)
+        allow list, get: if isInstituteAdmin(instituteId)
+          || (isTeacher(instituteId) && ('classId' in resource.data) && isClassTeacher(instituteId, resource.data.classId))
           || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds);
-        allow create, update: if isValidId(attId) && isInstituteStaff(instituteId);
+        allow create: if isValidId(attId) && (
+          isInstituteAdmin(instituteId)
+          || (isValidId(incoming().classId) && isClassTeacher(instituteId, incoming().classId))
+        );
+        allow update: if isValidId(attId) && (
+          isInstituteAdmin(instituteId)
+          || (
+            ('classId' in existing()) && isClassTeacher(instituteId, existing().classId)
+            && ('classId' in incoming()) && isValidId(incoming().classId) && isClassTeacher(instituteId, incoming().classId)
+          )
+        );
         allow delete: if isValidId(attId) && isInstituteAdmin(instituteId);
       }
 
@@ -315,18 +349,48 @@ service cloud.firestore {
 
       match /teacherAttendance/{tattId} {
         allow list, get: if isInstituteAdmin(instituteId)
-          || (isInstituteStaff(instituteId) && resource.data.teacherId == memberData(instituteId).teacherId);
-        allow create, update: if isValidId(tattId) && isInstituteStaff(instituteId);
+          || (
+            isTeacher(instituteId)
+            && ('teacherId' in memberData(instituteId))
+            && resource.data.teacherId == memberData(instituteId).teacherId
+          );
+        allow create: if isValidId(tattId)
+          && isValidTeacherAttendance(incoming(), instituteId, tattId)
+          && (
+            isInstituteAdmin(instituteId)
+            || (
+              isTeacher(instituteId)
+              && ('teacherId' in memberData(instituteId))
+              && incoming().teacherId == memberData(instituteId).teacherId
+              && incoming().date == utcTodayStr()
+            )
+          );
+        allow update: if isValidId(tattId)
+          && isValidTeacherAttendance(incoming(), instituteId, tattId)
+          && incoming().id == existing().id
+          && incoming().instituteId == existing().instituteId
+          && (
+            isInstituteAdmin(instituteId)
+            || (
+              isTeacher(instituteId)
+              && ('teacherId' in memberData(instituteId))
+              && existing().teacherId == memberData(instituteId).teacherId
+              && incoming().teacherId == memberData(instituteId).teacherId
+              && existing().date == utcTodayStr()
+              && incoming().date == utcTodayStr()
+            )
+          );
+        allow delete: if isValidId(tattId) && isInstituteAdmin(instituteId);
       }
 
       match /calendarEvents/{eventId} {
         allow read: if isInstituteMember(instituteId);
-        allow write: if isValidId(eventId) && isInstituteStaff(instituteId);
+        allow write: if isValidId(eventId) && isInstituteAdmin(instituteId);
       }
 
       match /announcements/{annId} {
         allow read: if isInstituteMember(instituteId);
-        allow write: if isValidId(annId) && isInstituteStaff(instituteId);
+        allow write: if isValidId(annId) && isInstituteAdmin(instituteId);
       }
     }
   }

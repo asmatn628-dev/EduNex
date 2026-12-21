@@ -66,6 +66,8 @@ interface PersonOverviewModalProps {
   onOpenStudent?: (studentId: string) => void;
   onOpenTeacher?: (teacherId: string) => void;
   onShowToast?: (message: string) => void;
+  canAccessStudentCards?: boolean;
+  canManageFees?: boolean;
 }
 
 const ATT_DOT_COLOR: Record<string, string> = {
@@ -90,6 +92,8 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
   onOpenStudent,
   onOpenTeacher,
   onShowToast,
+  canAccessStudentCards = true,
+  canManageFees = true,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'info' | 'activity'>('overview');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -286,7 +290,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#1B4332] hover:underline"
                   >
                     <Users className="h-3 w-3" />
-                    Class Teacher: {classTeacher.fullName}
+                    Class Incharge: {classTeacher.fullName}
                   </button>
                 )}
               </div>
@@ -604,26 +608,30 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                   >
                     Open Grades
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onNavigate('fees');
-                    }}
-                    className="rounded-xl border border-[#1E293B]/12 bg-white px-3 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-slate-50"
-                  >
-                    Open Fees
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onNavigate('cards');
-                    }}
-                    className="rounded-xl border border-[#1E293B]/12 bg-white px-3 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-slate-50"
-                  >
-                    Open ID Cards
-                  </button>
+                  {canManageFees && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onNavigate('fees');
+                      }}
+                      className="rounded-xl border border-[#1E293B]/12 bg-white px-3 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-slate-50"
+                    >
+                      Open Fees
+                    </button>
+                  )}
+                  {canAccessStudentCards && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onNavigate('cards');
+                      }}
+                      className="rounded-xl border border-[#1E293B]/12 bg-white px-3 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-slate-50"
+                    >
+                      Open ID Cards
+                    </button>
+                  )}
                 </div>
               )}
             </>
@@ -1215,7 +1223,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Class Teacher Of</dt>
+                    <dt className="text-slate-500">Class Incharge Of</dt>
                     <dd className="mt-0.5 font-semibold text-[#1E293B]">
                       {stats.assignedSections
                         .filter((s) => s.isClassTeacher)

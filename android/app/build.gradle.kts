@@ -12,12 +12,12 @@ android {
         applicationId = "edu.oakridge.campus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         // Primary production EduNex API (edunexpro.vercel.app) + dev/emulator presets configurable at runtime
         buildConfigField("String", "API_BASE_URL", "\"https://edunexpro.vercel.app\"")
-        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-n45srjvvpcwtaurgrzwjvk-241299492085.asia-east1.run.app\"")
+        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-b5qdiqa2nfhrtohr5sw6hm-569248213700.asia-southeast1.run.app\"")
         buildConfigField("String", "LOCAL_API_BASE_URL", "\"http://10.0.2.2:3000\"")
     }
 

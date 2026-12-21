@@ -29,6 +29,24 @@ export function getClassTeacherSectionIds(
 }
 
 /**
+ * Alias matching the "Class Incharge" role terminology: returns ONLY sections
+ * where the teacher is explicitly assigned as classTeacherId (no timetable/subject fallback).
+ */
+export function getTeacherInchargeClassIds(
+  teacherId: string | null | undefined,
+  classes: ClassSection[]
+): string[] {
+  return getClassTeacherSectionIds(teacherId, classes);
+}
+
+export function isTeacherClassIncharge(
+  teacherId: string | null | undefined,
+  classes: ClassSection[]
+): boolean {
+  return getClassTeacherSectionIds(teacherId, classes).length > 0;
+}
+
+/**
  * Resolves the class/section IDs assigned to a teacher.
  * Prefers explicit `classTeacherId` assignments; falls back to sections where
  * the teacher is scheduled in the timetable or assigned via subjects.

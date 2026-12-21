@@ -82,7 +82,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   onQuickAdd,
   onAddSubjectToSection,
 }) => {
-  const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
+  const canEdit = effectiveRole === 'admin';
   const canManageTimetable = effectiveRole === 'admin';
   const canSaveTimetable = Boolean(onSaveTimetableSlots || onSaveTimetableSlot);
   const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
