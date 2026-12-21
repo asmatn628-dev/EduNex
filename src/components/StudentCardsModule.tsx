@@ -422,11 +422,10 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Student Phone Number (Use for login)
+                Student Phone Number (Optional)
               </label>
               <input
                 type="text"
-                required
                 value={studentPhone}
                 onChange={(e) => setStudentPhone(e.target.value)}
                 placeholder="03001234567"

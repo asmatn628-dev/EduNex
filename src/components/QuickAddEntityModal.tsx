@@ -924,7 +924,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
-                      Student Phone Number (Use for login)
+                      Student Phone Number (Optional)
                     </label>
                     <input
                       type="text"

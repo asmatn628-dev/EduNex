@@ -2538,7 +2538,8 @@ fun CampusApp() {
                     OutlinedTextField(
                         value = stuPhoneDraft,
                         onValueChange = { stuPhoneDraft = it },
-                        label = { Text("Student Phone Number (Use for login)") },
+                        label = { Text("Student Phone Number (Optional)") },
+                        placeholder = { Text("03001234567") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

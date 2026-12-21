@@ -2994,11 +2994,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Student Phone Number (Use for login)
+                Student Phone Number (Optional)
               </label>
               <input
                 type="text"
-                required
                 value={stuPhone}
                 onChange={(e) => setStuPhone(e.target.value)}
                 placeholder="03001234567"
