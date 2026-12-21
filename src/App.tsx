@@ -1634,8 +1634,8 @@ export default function App() {
     },
     {
       id: 'grades',
-      label: 'Grades & HW',
-      mobileLabel: 'Grades',
+      label: 'Tests & HW',
+      mobileLabel: 'Tests',
       group: 'Daily Workspace',
       icon: BookOpen,
       roles: ['admin', 'teacher', 'parent', 'student'],

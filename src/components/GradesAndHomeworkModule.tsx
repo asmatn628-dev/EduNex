@@ -151,13 +151,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     () => bundle.classes.find((c) => c.id === studentOwnClassId) || null,
     [bundle.classes, studentOwnClassId]
   );
-  const [subTab, setSubTab] = useState<'grades' | 'homework'>(
-    effectiveRole === 'student' ? 'homework' : 'grades'
+  const [subTab, setSubTab] = useState<'tests' | 'grades' | 'homework'>(
+    effectiveRole === 'student' ? 'homework' : 'tests'
   );
-  const [gradeViewSection, setGradeViewSection] = useState<'entries' | 'cards' | 'standings'>(
-    'entries'
+  const [testViewSection, setTestViewSection] = useState<'list' | 'cards' | 'standings'>(
+    'list'
   );
-  const defaultSubTab = isStudent ? 'homework' : 'grades';
+  const defaultSubTab = isStudent ? 'homework' : 'tests';
   useSystemBack(subTab !== defaultSubTab, () => setSubTab(defaultSubTab), 20);
   const [selectedClassId, setSelectedClassId] = useState<string>(bundle.classes[0]?.id || 'all');
   const effectiveClassId = isStudent ? (studentOwnClassId || 'all') : selectedClassId;
@@ -872,7 +872,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     }
 
     setTestNotice(noticeMsg);
-    setSubTab('grades');
+    setSubTab('tests');
+    setTestViewSection('list');
     setTestStatusFilter('all');
     if (selectedClassId !== 'all' && selectedClassId !== testClassId) {
       setSelectedClassId(testClassId);
@@ -1284,14 +1285,23 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Marks, Report Cards &amp; Assignments
+            Class Tests, Grades, Report Cards &amp; Assignments
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Grades &amp; Homework
+            Tests &amp; Homework
           </h1>
         </div>
 
         <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start overflow-x-auto max-w-full">
+          <button
+            type="button"
+            onClick={() => setSubTab('tests')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+              subTab === 'tests' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
+            }`}
+          >
+            Class Tests{canEdit ? ` (${resolvedTests.length})` : ''}
+          </button>
           <button
             type="button"
             onClick={() => setSubTab('grades')}
@@ -1299,7 +1309,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               subTab === 'grades' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
             }`}
           >
-            Grades &amp; Tests{canEdit ? ` (${resolvedTests.length})` : ''}
+            Grades ({filteredGrades.length})
           </button>
           <button
             type="button"
@@ -1468,7 +1478,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 setPage(1);
               }}
               placeholder={
-                subTab === 'homework' ? 'Search assignment or subject...' : 'Search student or test...'
+                subTab === 'homework'
+                  ? 'Search assignment or subject...'
+                  : subTab === 'grades'
+                  ? 'Search student or grade...'
+                  : 'Search test or student...'
               }
               className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-8 pr-8 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
             />
@@ -1525,7 +1539,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               }}
             />
           )}
-          {subTab === 'grades' && (
+          {(subTab === 'tests' || subTab === 'grades') && (
             <button
               type="button"
               onClick={handleExportTestingCsv}
@@ -1535,7 +1549,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               <span>CSV</span>
             </button>
           )}
-          {subTab === 'grades' && activeClassObj && (
+          {(subTab === 'tests' || subTab === 'grades') && activeClassObj && (
             <PdfExportButton
               label="Section PDF"
               designerTitle={`Section Report — ${activeClassObj.name}`}
@@ -1556,13 +1570,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               }
             />
           )}
-          {subTab === 'grades' && canEdit && (
+          {subTab === 'tests' && canEdit && (
             <button
               type="button"
               onClick={openCreateClassTestModal}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332] bg-white hover:bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] whitespace-nowrap min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
             >
-              <ClipboardCheck className="w-4 h-4" />
+              <Plus className="w-4 h-4" />
               <span>New Class Test</span>
             </button>
           )}
@@ -2234,14 +2248,14 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         </form>
       </FormModal>
 
-      {/* UNIFIED TAB: Grades & Class Tests */}
-      {subTab === 'grades' && (
-        <div key="subtab-grades" className="space-y-6 animate-view-enter">
-          {/* View Switcher inside unified Grades & Tests */}
+      {/* SUBTAB 1: Class Tests, Report Cards & Section Standings */}
+      {subTab === 'tests' && (
+        <div key="subtab-tests" className="space-y-6 animate-view-enter">
+          {/* View Switcher inside Class Tests */}
           <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
             {(
               [
-                { key: 'entries', label: `Grade Entries (${filteredGrades.length})` },
+                { key: 'list', label: `All Tests (${filteredSavedTests.length})` },
                 { key: 'cards', label: `Report Cards (${reportCardStudents.length})` },
                 { key: 'standings', label: `Section Standings (${sectionTestingRows.length})` },
               ] as const
@@ -2249,9 +2263,9 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               <button
                 key={item.key}
                 type="button"
-                onClick={() => setGradeViewSection(item.key)}
+                onClick={() => setTestViewSection(item.key)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                  gradeViewSection === item.key
+                  testViewSection === item.key
                     ? 'bg-white text-[#1B4332] shadow-sm'
                     : 'text-[#526071] hover:text-[#1E293B]'
                 }`}
@@ -2262,7 +2276,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           </div>
 
           {/* Quick Automated Report Card Exporter Strip */}
-          {gradeViewSection === 'cards' && (
+          {testViewSection === 'cards' && (
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -2374,9 +2388,12 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             )}
           </div>
           )}
+        </div>
+      )}
 
-          {/* Paginated Grades Table */}
-          {gradeViewSection === 'entries' && (
+      {/* SUBTAB 2: Standalone Grade Entries */}
+      {subTab === 'grades' && (
+        <div key="subtab-grades" className="space-y-6 animate-view-enter">
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -2513,9 +2530,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               </div>
             )}
           </div>
-          )}
+        </div>
+      )}
 
-          {/* Unified Class Tests & Saved Grade Titles */}
+          {/* Class Test Modal (available from any tab) */}
           <FormModal
             isOpen={showClassTestForm && canEdit}
             onClose={() => setShowClassTestForm(false)}
@@ -3109,6 +3127,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </form>
           </FormModal>
 
+      {/* Class Tests List & Section Standings */}
+      {subTab === 'tests' && testViewSection !== 'cards' && (
+        <div key={`tests-panel-${testViewSection}`} className="space-y-6 animate-subview-enter">
+          {testViewSection === 'list' && (
+            <>
           {/* Summary KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {[
@@ -3130,15 +3153,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             ))}
           </div>
 
-          {/* Saved Grade Titles & Class Tests List (All created, scheduled & legacy tests) */}
+          {/* Class Tests List */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="p-5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                  Saved Grade Titles &amp; Class Tests
+                  Class Tests
                 </h2>
                 <p className="text-xs text-[#526071]">
-                  View every saved grade title and test in one place — leave marks blank now and record scores anytime later.
+                  Create single or multi-subject tests, save titles for later, and enter marks anytime.
                 </p>
               </div>
               <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
@@ -3555,8 +3578,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               </div>
             )}
           </div>
+            </>
+          )}
 
-          {gradeViewSection === 'standings' && (
+          {testViewSection === 'standings' && (
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
           <div className="p-5 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-4">
             <div>

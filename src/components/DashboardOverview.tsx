@@ -469,7 +469,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
               <BookOpen className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span>Grades &amp; Homework</span>
+              <span>Tests &amp; Homework</span>
             </button>
             <button
               type="button"
