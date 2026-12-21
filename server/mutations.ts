@@ -22,7 +22,7 @@ import type {
 } from '../src/types/school.ts';
 import { compactRecord } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
-import { computeRollNoShifts, getNextSectionRollNo } from '../src/utils/rollNo.ts';
+import { computeRollNoShifts, validateSectionRollNo } from '../src/utils/rollNo.ts';
 import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
@@ -928,15 +928,16 @@ export function applyInstituteMutation(
         const cls = bucket.classes.find((c) => c.id === rec.classId);
         const targetClassId = String(rec.classId);
         const requestedRoll = String(rec.rollNo ?? '').trim();
-        const resolvedRollNo =
-          requestedRoll ||
-          (existing && existing.classId === targetClassId && existing.rollNo
-            ? existing.rollNo
-            : getNextSectionRollNo({
-                students: bucket.students,
-                classId: targetClassId,
-                excludeStudentId: existing ? id : undefined,
-              }));
+        const rollValidation = validateSectionRollNo({
+          students: bucket.students,
+          classId: targetClassId,
+          targetRollNo: requestedRoll,
+          excludeStudentId: existing ? id : undefined,
+        });
+        if (!rollValidation.valid) {
+          throw new Error(rollValidation.error || 'Invalid roll number for this section.');
+        }
+        const resolvedRollNo = rollValidation.normalizedRollNo;
         const rollShifts = computeRollNoShifts({
           students: bucket.students,
           classId: targetClassId,

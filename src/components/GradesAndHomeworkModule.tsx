@@ -40,6 +40,11 @@ import { PdfExportButton } from './PdfExportButton';
 import { downloadCsv } from '../utils/csv';
 import { getOrderedClassLabels } from '../utils/classLevels';
 import {
+  groupStudentsBySection,
+  sortStudentsByClassAndRoll,
+  sortStudentsByRollNo,
+} from '../utils/rollNo';
+import {
   getLatestTestTemplate,
   loadLatestTestTemplate,
   saveLatestTestTemplate,
@@ -367,7 +372,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const previewComp = computeLetterAndGpa(Number(gScore || 0), Number(gMaxScore || 100));
 
   const testSectionStudents = useMemo(
-    () => bundle.students.filter((s) => s.classId === testClassId),
+    () => bundle.students.filter((s) => s.classId === testClassId).sort(sortStudentsByRollNo),
     [bundle.students, testClassId]
   );
 
@@ -424,15 +429,20 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
   const reportCardStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return bundle.students.filter((s) => {
-      if (focusedStudentId && !canEdit && s.id !== focusedStudentId) return false;
-      if (selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
-      if (q && !s.fullName.toLowerCase().includes(q) && !s.admissionNo.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-  }, [bundle.students, focusedStudentId, canEdit, selectedClassId, searchQuery]);
+    const classInfoMap = new Map(
+      bundle.classes.map((c) => [c.id, { gradeLevel: c.gradeLevel, section: c.section, name: c.name }])
+    );
+    return bundle.students
+      .filter((s) => {
+        if (focusedStudentId && !canEdit && s.id !== focusedStudentId) return false;
+        if (selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
+        if (q && !s.fullName.toLowerCase().includes(q) && !s.admissionNo.toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => sortStudentsByClassAndRoll(a, b, classInfoMap));
+  }, [bundle.students, bundle.classes, focusedStudentId, canEdit, selectedClassId, searchQuery]);
 
   const visibleReportCardStudents = showAllReportCards
     ? reportCardStudents
@@ -989,10 +999,14 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
                 {bundle.students.length === 0 && <option value="">Select Student...</option>}
-                {bundle.students.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.fullName} ({s.admissionNo})
-                  </option>
+                {groupStudentsBySection(bundle.students, bundle.classes).map((group) => (
+                  <optgroup key={`grd-stu-${group.classId || group.label}`} label={group.label}>
+                    {group.students.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Roll {s.rollNo} · {s.fullName} ({s.admissionNo})
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
                 {effectiveRole === 'admin' && onQuickAdd && (
                   <option value="__add_student__">+ Add Student...</option>

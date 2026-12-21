@@ -19,7 +19,7 @@ import type {
 } from '../types/school';
 import { coalesceMutationQueue, compactRecord } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
-import { computeRollNoShifts, getNextSectionRollNo } from '../utils/rollNo';
+import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { normalizeSubjectList } from '../utils/sectionSubjects';
 
 const SESSION_KEY = 'edunex_session_v1';
@@ -712,15 +712,16 @@ export function applyOptimisticMutation(
       const prev = idx >= 0 ? next.students[idx] : undefined;
       const targetClassId = String(rec.classId || prev?.classId || '');
       const requestedRoll = String(rec.rollNo ?? '').trim();
-      const resolvedRollNo =
-        requestedRoll ||
-        (prev && prev.classId === targetClassId && prev.rollNo
-          ? prev.rollNo
-          : getNextSectionRollNo({
-              students: next.students,
-              classId: targetClassId,
-              excludeStudentId: prev ? id : undefined,
-            }));
+      const rollValidation = validateSectionRollNo({
+        students: next.students,
+        classId: targetClassId,
+        targetRollNo: requestedRoll,
+        excludeStudentId: prev ? id : undefined,
+      });
+      if (!rollValidation.valid) {
+        throw new Error(rollValidation.error || 'Invalid roll number for this section.');
+      }
+      const resolvedRollNo = rollValidation.normalizedRollNo;
       const rollShifts = computeRollNoShifts({
         students: next.students,
         classId: targetClassId,

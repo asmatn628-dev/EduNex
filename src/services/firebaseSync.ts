@@ -38,7 +38,7 @@ import type {
   UserRole,
 } from '../types/school';
 import { compactRecord } from '../utils/compact';
-import { computeRollNoShifts, getNextSectionRollNo } from '../utils/rollNo';
+import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { computeLetterAndGpa } from '../utils/grading';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -769,15 +769,16 @@ export async function syncMutationToFirestore(
           });
           const existingDoc = sectionStudents.find((s) => s.id === id);
           const requestedRoll = String(rec.rollNo ?? '').trim();
-          const resolvedRollNo =
-            requestedRoll ||
-            (existingDoc?.rollNo
-              ? existingDoc.rollNo
-              : getNextSectionRollNo({
-                  students: sectionStudents,
-                  classId: targetClassId,
-                  excludeStudentId: existingDoc ? id : undefined,
-                }));
+          const rollValidation = validateSectionRollNo({
+            students: sectionStudents,
+            classId: targetClassId,
+            targetRollNo: requestedRoll,
+            excludeStudentId: existingDoc ? id : undefined,
+          });
+          if (!rollValidation.valid) {
+            throw new Error(rollValidation.error || 'Invalid roll number for this section.');
+          }
+          const resolvedRollNo = rollValidation.normalizedRollNo;
           const rollShifts = computeRollNoShifts({
             students: sectionStudents,
             classId: targetClassId,

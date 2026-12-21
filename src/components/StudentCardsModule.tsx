@@ -10,8 +10,12 @@ import {
 import { getOrderedClassLabels } from '../utils/classLevels';
 import {
   computeRollNoShifts,
+  formatRollNumber,
   getNextSectionRollNo,
+  getSectionRollBounds,
+  groupStudentsBySection,
   sortStudentsByClassAndRoll,
+  validateSectionRollNo,
 } from '../utils/rollNo';
 import { getPreviousStudentFee } from '../utils/studentFee';
 import { AvatarBox } from './AvatarBox';
@@ -90,7 +94,9 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const activeClass = bundle.classes.find((c) => c.id === activeStudent?.classId);
 
   const filteredStudents = useMemo(() => {
-    const classNameMap = new Map(bundle.classes.map((c) => [c.id, c.name || c.gradeLevel]));
+    const classInfoMap = new Map(
+      bundle.classes.map((c) => [c.id, { gradeLevel: c.gradeLevel, section: c.section, name: c.name }])
+    );
     const q = studentSearch.trim().toLowerCase();
     const list = !q
       ? [...bundle.students]
@@ -102,27 +108,49 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             (cls?.name || '').toLowerCase().includes(q)
           );
         });
-    return list.sort((a, b) => sortStudentsByClassAndRoll(a, b, classNameMap));
+    return list.sort((a, b) => sortStudentsByClassAndRoll(a, b, classInfoMap));
   }, [bundle.students, bundle.classes, studentSearch]);
 
+  const groupedStudents = useMemo(
+    () => groupStudentsBySection(filteredStudents, bundle.classes),
+    [filteredStudents, bundle.classes]
+  );
+
+  const rollBounds = useMemo(
+    () =>
+      getSectionRollBounds({
+        students: bundle.students,
+        classId,
+        excludeStudentId: editingStudentId,
+      }),
+    [bundle.students, classId, editingStudentId]
+  );
+
+  const rollValidation = useMemo(
+    () =>
+      validateSectionRollNo({
+        students: bundle.students,
+        classId,
+        targetRollNo: rollNo,
+        excludeStudentId: editingStudentId,
+      }),
+    [bundle.students, classId, rollNo, editingStudentId]
+  );
+
   const rollShifts = useMemo(() => {
-    if (!classId || !rollNo.trim()) return [];
+    if (!classId || !rollNo.trim() || !rollValidation.valid) return [];
     return computeRollNoShifts({
       students: bundle.students,
       classId,
       targetRollNo: rollNo,
       excludeStudentId: editingStudentId,
     });
-  }, [bundle.students, classId, rollNo, editingStudentId]);
+  }, [bundle.students, classId, rollNo, editingStudentId, rollValidation.valid]);
 
   const nextRollHint = useMemo(() => {
-    if (!classId) return '01';
-    return getNextSectionRollNo({
-      students: bundle.students,
-      classId,
-      excludeStudentId: editingStudentId,
-    });
-  }, [bundle.students, classId, editingStudentId]);
+    if (!classId) return 'Select section';
+    return rollBounds.nextRollNo;
+  }, [classId, rollBounds.nextRollNo]);
 
   const compressFallbackPhoto = async (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -198,7 +226,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setRollNo(
       defaultClassId
         ? getNextSectionRollNo({ students: bundle.students, classId: defaultClassId })
-        : '01'
+        : ''
     );
     setRollAutoFilled(Boolean(defaultClassId));
     setStudentPhone('');
@@ -254,14 +282,14 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
 
   const handleCreateStudent = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !classId) return;
+    if (!fullName.trim() || !classId || !rollValidation.valid) return;
     const cls = bundle.classes.find((c) => c.id === classId);
     onSaveStudent({
       id: editingStudentId || undefined,
       fullName: fullName.trim(),
       classId,
       section: cls?.section || 'A',
-      rollNo: rollNo.trim() || nextRollHint,
+      rollNo: rollValidation.normalizedRollNo,
       phone: studentPhone.trim(),
       guardianName: guardianName.trim() || 'Parent / Guardian',
       guardianPhone: guardianPhone.trim(),
@@ -377,15 +405,28 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                   const matches = bundle.classes.filter(
                     (c) => (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
                   );
-                  const nextClassId = matches.length === 1 ? matches[0].id : matches[0]?.id || '';
+                  const nextClassId = matches[0]?.id || '';
                   setClassId(nextClassId);
-                  if (!editingStudentId && (rollAutoFilled || !rollNo.trim())) {
-                    setRollNo(
-                      nextClassId
-                        ? getNextSectionRollNo({ students: bundle.students, classId: nextClassId })
-                        : '01'
-                    );
-                    setRollAutoFilled(Boolean(nextClassId));
+                  const editingOrig = editingStudentId
+                    ? bundle.students.find((s) => s.id === editingStudentId)
+                    : undefined;
+                  if (nextClassId) {
+                    if (editingOrig && editingOrig.classId === nextClassId) {
+                      setRollNo(editingOrig.rollNo);
+                      setRollAutoFilled(false);
+                    } else {
+                      setRollNo(
+                        getNextSectionRollNo({
+                          students: bundle.students,
+                          classId: nextClassId,
+                          excludeStudentId: editingStudentId,
+                        })
+                      );
+                      setRollAutoFilled(true);
+                    }
+                  } else {
+                    setRollNo('');
+                    setRollAutoFilled(false);
                   }
                   if (!editingStudentId || feeAutoFilled || !monthlyFee.trim()) {
                     const prefilled = nextClassId
@@ -428,13 +469,26 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                     return;
                   }
                   setClassId(val);
-                  if (!editingStudentId && (rollAutoFilled || !rollNo.trim())) {
-                    setRollNo(
-                      val
-                        ? getNextSectionRollNo({ students: bundle.students, classId: val })
-                        : '01'
-                    );
-                    setRollAutoFilled(Boolean(val));
+                  const editingOrig = editingStudentId
+                    ? bundle.students.find((s) => s.id === editingStudentId)
+                    : undefined;
+                  if (val) {
+                    if (editingOrig && editingOrig.classId === val) {
+                      setRollNo(editingOrig.rollNo);
+                      setRollAutoFilled(false);
+                    } else {
+                      setRollNo(
+                        getNextSectionRollNo({
+                          students: bundle.students,
+                          classId: val,
+                          excludeStudentId: editingStudentId,
+                        })
+                      );
+                      setRollAutoFilled(true);
+                    }
+                  } else {
+                    setRollNo('');
+                    setRollAutoFilled(false);
                   }
                   if (!editingStudentId || feeAutoFilled || !monthlyFee.trim()) {
                     const prefilled = val
@@ -468,19 +522,30 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               <label className="block text-xs font-medium text-[#526071] mb-1">Roll No</label>
               <input
                 type="text"
+                inputMode="numeric"
                 required
+                disabled={!classId}
                 value={rollNo}
                 onChange={(e) => {
                   setRollNo(e.target.value);
                   setRollAutoFilled(false);
                 }}
                 placeholder={nextRollHint}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
+                className={`w-full rounded-xl border bg-[#FAF8F4] disabled:bg-[#F3EFE6]/60 px-3 py-2 text-sm font-mono ${
+                  classId && rollNo.trim() && !rollValidation.valid
+                    ? 'border-red-500 text-red-700 focus:outline-none focus:border-red-600'
+                    : 'border-[#E5DFD3]'
+                }`}
               />
-              {rollShifts.length > 0 ? (
+              {classId && rollNo.trim() && !rollValidation.valid ? (
+                <p className="mt-1 text-[11px] font-medium text-red-700 leading-snug">
+                  {rollValidation.error}
+                </p>
+              ) : rollShifts.length > 0 ? (
                 <p className="mt-1 text-[11px] font-medium text-amber-700 leading-snug">
-                  Roll {rollNo.trim()} is used — saving shifts {rollShifts.length}{' '}
-                  {rollShifts.length === 1 ? 'student' : 'students'} by +1 (
+                  Roll {rollValidation.normalizedRollNo} is used — saving shifts {rollShifts.length}{' '}
+                  {rollShifts.length === 1 ? 'student' : 'students'} by{' '}
+                  {rollShifts[0].delta > 0 ? '+1' : '-1'} (
                   {rollShifts[0].previousRollNo}→{rollShifts[0].nextRollNo}
                   {rollShifts.length > 1
                     ? ` … ${rollShifts[rollShifts.length - 1].previousRollNo}→${rollShifts[rollShifts.length - 1].nextRollNo}`
@@ -489,9 +554,22 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                 </p>
               ) : rollAutoFilled && classId ? (
                 <p className="mt-1 text-[11px] text-[#1B4332]">
-                  Auto-prefilled: last roll + 1
+                  {rollBounds.lastRoll === 0
+                    ? 'First student in section — roll 01'
+                    : `Auto-filled: ${rollBounds.nextRollNo} (last roll ${formatRollNumber(rollBounds.lastRoll, rollBounds.width)} + 1)`}
                 </p>
-              ) : null}
+              ) : classId ? (
+                <p className="mt-1 text-[11px] text-[#526071]">
+                  Allowed: 01–{formatRollNumber(rollBounds.maxAllowed, rollBounds.width)}
+                  {rollBounds.lastRoll > 0
+                    ? ` · Last roll: ${formatRollNumber(rollBounds.lastRoll, rollBounds.width)}`
+                    : ''}
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] text-[#526071]">
+                  Select class &amp; section to auto-fill roll
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
@@ -600,7 +678,12 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-xs font-semibold text-[#FAF8F4]"
+              disabled={
+                !fullName.trim() ||
+                !classId ||
+                Boolean(rollNo.trim() && !rollValidation.valid)
+              }
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 text-xs font-semibold text-[#FAF8F4]"
             >
               {editingStudentId ? 'Update Student' : 'Save Student'}
             </button>
@@ -668,40 +751,49 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                   ) : null}
                 </div>
               ) : (
-                filteredStudents.map((s) => {
-                  const cls = bundle.classes.find((c) => c.id === s.classId);
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedId(s.id);
-                        setUploadError(null);
-                      }}
-                      className={`w-full text-left p-4 flex items-center justify-between gap-3 transition-colors ${
-                        activeStudent?.id === s.id ? 'bg-[#F3EFE6]' : 'hover:bg-[#FAF8F4]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <AvatarBox
-                          name={s.fullName}
-                          src={s.photoUrl}
-                          r2Key={s.photoKey}
-                          token={token}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-[#1E293B] truncate">
-                            {s.fullName}
+                groupedStudents.map((group) => (
+                  <div key={`dir-grp-${group.classId || group.label}`}>
+                    <div className="sticky top-0 z-[1] px-4 py-2 bg-[#F3EFE6]/95 border-b border-[#E5DFD3] flex items-center justify-between text-[11px] font-semibold text-[#1B4332]">
+                      <span>{group.label}</span>
+                      <span className="font-mono text-[#526071] font-normal">
+                        {group.students.length} · Last Roll {group.lastRollNo}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-[#E5DFD3]">
+                      {group.students.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedId(s.id);
+                            setUploadError(null);
+                          }}
+                          className={`w-full text-left p-4 flex items-center justify-between gap-3 transition-colors ${
+                            activeStudent?.id === s.id ? 'bg-[#FAF8F4]' : 'hover:bg-[#FAF8F4]/70'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <AvatarBox
+                              name={s.fullName}
+                              src={s.photoUrl}
+                              r2Key={s.photoKey}
+                              token={token}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-[#1E293B] truncate">
+                                {s.fullName}
+                              </div>
+                              <div className="text-xs text-[#526071] truncate font-mono tabular-nums">
+                                Roll {s.rollNo} · {s.admissionNo}
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-xs text-[#526071] truncate font-mono tabular-nums">
-                            {s.admissionNo} · {cls?.name || s.section}
-                          </div>
-                        </div>
-                      </div>
-                      <CreditCard className="w-4 h-4 text-[#1B4332] shrink-0" />
-                    </button>
-                  );
-                })
+                          <CreditCard className="w-4 h-4 text-[#1B4332] shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))
               )}
             </div>
           </section>

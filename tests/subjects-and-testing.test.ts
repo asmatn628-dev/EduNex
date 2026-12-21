@@ -1029,7 +1029,7 @@ describe('Role-scoped bundles & optimistic client updates', () => {
         id: 'stu-no-bg',
         fullName: 'Zainab Ali',
         classId: 'cls-10a',
-        rollNo: '09',
+        rollNo: '03',
       })
     );
     assert.equal(bucket.students.find((s) => s.id === 'stu-no-bg')?.bloodGroup, 'Not Set');
@@ -1042,7 +1042,7 @@ describe('Role-scoped bundles & optimistic client updates', () => {
         id: 'stu-with-bg',
         fullName: 'Omar Khan',
         classId: 'cls-10a',
-        rollNo: '10',
+        rollNo: '04',
         bloodGroup: 'AB-',
       })
     );
@@ -1090,7 +1090,7 @@ describe('Role-scoped bundles & optimistic client updates', () => {
         id: 'stu-opt-bg',
         fullName: 'Hina Raza',
         classId: 'cls-10a',
-        rollNo: '11',
+        rollNo: '05',
       }),
       admin.displayName
     );
@@ -1597,7 +1597,7 @@ describe('Student monthly fee prefill & persistence', () => {
         fullName: 'Amina Tariq',
         classId: 'cls-10a',
         section: 'A',
-        rollNo: '15',
+        rollNo: '03',
         monthlyFee: 3499.6,
       })
     );
@@ -2038,6 +2038,168 @@ describe('Section Roll No prefill, +1 shifting & sorting', () => {
     assert.equal(bucket.students.find((s) => s.id === 's-23')?.rollNo, '25');
     assert.equal(bucket.students.find((s) => s.id === 's-25')?.rollNo, '26'); // unchanged
     assert.equal(bucket.students.find((s) => s.id === 's-30')?.rollNo, '31'); // unchanged
+  });
+
+  it('rejects skipped roll numbers, enforces 01 for empty sections, shifts down on reorder, and groups by section', async () => {
+    const {
+      groupStudentsBySection,
+      validateSectionRollNo,
+    } = await import('../src/utils/rollNo.ts');
+
+    const { store, bucket, admin } = createFixtures();
+    bucket.classes = [
+      { id: 'cls-10b', instituteId: bucket.institute.id, name: 'Grade 10 - B', gradeLevel: 'Grade 10', section: 'B', classTeacherId: '', room: '102', subjects: [], academicYear: '2026-2027' },
+      { id: 'cls-9a', instituteId: bucket.institute.id, name: 'Grade 9 - A', gradeLevel: 'Grade 9', section: 'A', classTeacherId: '', room: '91', subjects: [], academicYear: '2026-2027' },
+      { id: 'cls-10a', instituteId: bucket.institute.id, name: 'Grade 10 - A', gradeLevel: 'Grade 10', section: 'A', classTeacherId: '', room: '101', subjects: [], academicYear: '2026-2027' },
+      { id: 'cls-empty', instituteId: bucket.institute.id, name: 'Grade 8 - A', gradeLevel: 'Grade 8', section: 'A', classTeacherId: '', room: '81', subjects: [], academicYear: '2026-2027' },
+    ];
+    bucket.students = Array.from({ length: 30 }, (_, i) => ({
+      id: `s-${i + 1}`,
+      instituteId: bucket.institute.id,
+      admissionNo: `ADM-${100 + i + 1}`,
+      fullName: `Student ${i + 1}`,
+      classId: 'cls-10a',
+      section: 'A',
+      rollNo: String(i + 1).padStart(2, '0'),
+      guardianName: 'Parent',
+      guardianEmail: '',
+      guardianPhone: `0300000${String(i + 1).padStart(4, '0')}`,
+      bloodGroup: 'Not Set',
+      dob: '2010-01-01',
+      address: '',
+      status: 'active',
+    }));
+    bucket.students.push(
+      {
+        id: 'sb-1',
+        instituteId: bucket.institute.id,
+        admissionNo: 'ADM-201',
+        fullName: 'Sec B Student',
+        classId: 'cls-10b',
+        section: 'B',
+        rollNo: '01',
+        guardianName: 'Parent',
+        guardianEmail: '',
+        guardianPhone: '03001112222',
+        bloodGroup: 'Not Set',
+        dob: '2010-01-01',
+        address: '',
+        status: 'active',
+      },
+      {
+        id: 's9-1',
+        instituteId: bucket.institute.id,
+        admissionNo: 'ADM-301',
+        fullName: 'Grade 9 Student',
+        classId: 'cls-9a',
+        section: 'A',
+        rollNo: '01',
+        guardianName: 'Parent',
+        guardianEmail: '',
+        guardianPhone: '03002223333',
+        bloodGroup: 'Not Set',
+        dob: '2011-01-01',
+        address: '',
+        status: 'active',
+      }
+    );
+
+    // Last roll is 30 -> cannot add 32 (missing 31)
+    const skipCheck = validateSectionRollNo({
+      students: bucket.students,
+      classId: 'cls-10a',
+      targetRollNo: '32',
+    });
+    assert.equal(skipCheck.valid, false);
+    assert.match(skipCheck.error || '', /31/);
+
+    // Last roll is 30 -> adding 31 is valid
+    const nextCheck = validateSectionRollNo({
+      students: bucket.students,
+      classId: 'cls-10a',
+      targetRollNo: '31',
+    });
+    assert.equal(nextCheck.valid, true);
+    assert.equal(nextCheck.normalizedRollNo, '31');
+
+    // Server mutation rejects roll 32
+    assert.throws(() => {
+      applyInstituteMutation(
+        bucket,
+        admin,
+        makeMutation('UPSERT_STUDENT', {
+          id: 's-skip',
+          fullName: 'Skipper',
+          classId: 'cls-10a',
+          section: 'A',
+          rollNo: '32',
+        })
+      );
+    }, /31/);
+
+    // Optimistic client reducer rejects roll 32
+    const initialBundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    assert.throws(() => {
+      applyOptimisticMutation(
+        initialBundle,
+        makeMutation('UPSERT_STUDENT', {
+          id: 's-skip',
+          fullName: 'Skipper',
+          classId: 'cls-10a',
+          section: 'A',
+          rollNo: '32',
+        }),
+        admin.id
+      );
+    }, /31/);
+
+    // Empty section rejects roll 02, accepts 01
+    const emptySkip = validateSectionRollNo({
+      students: bucket.students,
+      classId: 'cls-empty',
+      targetRollNo: '02',
+    });
+    assert.equal(emptySkip.valid, false);
+    assert.match(emptySkip.error || '', /01/);
+
+    // Editing student 20 in 01..30 to jump to 31 is rejected
+    const editJump = validateSectionRollNo({
+      students: bucket.students,
+      classId: 'cls-10a',
+      targetRollNo: '31',
+      excludeStudentId: 's-20',
+    });
+    assert.equal(editJump.valid, false);
+
+    // Moving existing student 20 -> 25 shifts 21..25 down to 20..24 (zero gaps)
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 's-20',
+        fullName: 'Student 20',
+        classId: 'cls-10a',
+        rollNo: '25',
+      })
+    );
+    assert.equal(bucket.students.find((s) => s.id === 's-20')?.rollNo, '25');
+    assert.equal(bucket.students.find((s) => s.id === 's-21')?.rollNo, '20');
+    assert.equal(bucket.students.find((s) => s.id === 's-25')?.rollNo, '24');
+    assert.equal(bucket.students.find((s) => s.id === 's-26')?.rollNo, '26');
+    assert.equal(bucket.students.find((s) => s.id === 's-30')?.rollNo, '30');
+
+    // groupStudentsBySection orders Grade 9 A -> Grade 10 A -> Grade 10 B with zero gaps
+    const groups = groupStudentsBySection(bucket.students, bucket.classes);
+    assert.deepEqual(
+      groups.map((g) => g.classId),
+      ['cls-9a', 'cls-10a', 'cls-10b']
+    );
+    assert.equal(groups[1].lastRollNo, '30');
+    assert.deepEqual(groups[1].missingRolls, []);
+    assert.equal(groups[1].students[19].rollNo, '20');
+    assert.equal(groups[1].students[19].id, 's-21');
+    assert.equal(groups[1].students[24].rollNo, '25');
+    assert.equal(groups[1].students[24].id, 's-20');
   });
 });
 

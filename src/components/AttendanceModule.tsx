@@ -31,7 +31,7 @@ import {
 import { downloadCsv } from '../utils/csv';
 import { exportAttendanceReportPdf } from '../services/pdfGenerator';
 import { getHolidayForDate } from '../utils/holidays';
-import { sortStudentsByRollNo } from '../utils/rollNo';
+import { groupStudentsBySection, sortStudentsByRollNo } from '../utils/rollNo';
 import type { PdfDesignSettings } from '../types/pdfTheme';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
@@ -876,10 +876,14 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                     className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
                   >
                     {bundle.students.length === 0 && <option value="">Select Student...</option>}
-                    {bundle.students.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.fullName} ({s.admissionNo})
-                      </option>
+                    {groupStudentsBySection(bundle.students, bundle.classes).map((group) => (
+                      <optgroup key={`att-lv-${group.classId || group.label}`} label={group.label}>
+                        {group.students.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            Roll {s.rollNo} · {s.fullName} ({s.admissionNo})
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                     {effectiveRole === 'admin' && onQuickAdd && (
                       <option value="__add_student__">+ Add Student...</option>

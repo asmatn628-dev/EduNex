@@ -6,6 +6,7 @@ import {
   computeStudentGpaSummary,
 } from '../utils/grading';
 import { exportStudentReportCardPdf } from '../services/pdfGenerator';
+import { groupStudentsBySection } from '../utils/rollNo';
 import { FileText } from 'lucide-react';
 
 interface AnalyticsModuleProps {
@@ -125,10 +126,14 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
               onChange={(e) => setSelectedStudentId(e.target.value)}
               className="rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm font-medium focus:outline-none focus:border-[#1B4332]"
             >
-              {bundle.students.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.fullName} ({s.admissionNo})
-                </option>
+              {groupStudentsBySection(bundle.students, bundle.classes).map((group) => (
+                <optgroup key={`an-stu-${group.classId || group.label}`} label={group.label}>
+                  {group.students.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Roll {s.rollNo} · {s.fullName} ({s.admissionNo})
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           )}

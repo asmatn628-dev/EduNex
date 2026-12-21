@@ -677,7 +677,13 @@ export default function App() {
         queuedAt: new Date().toISOString(),
       };
 
-      const optimisticBundle = applyOptimisticMutation(bundle, mutation, user.displayName);
+      let optimisticBundle: InstituteBundle;
+      try {
+        optimisticBundle = applyOptimisticMutation(bundle, mutation, user.displayName);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to save this change.');
+        return;
+      }
       bundleRef.current = optimisticBundle;
       setBundle(optimisticBundle);
       saveCachedBundle(user.instituteId, user.id, optimisticBundle);

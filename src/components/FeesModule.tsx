@@ -14,6 +14,7 @@ import type { FeeInvoice, InstituteBundle, UserRole } from '../types/school';
 import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
 import { getOrderedClassLabels } from '../utils/classLevels';
+import { groupStudentsBySection } from '../utils/rollNo';
 import { exportFeeLedgerPdf, exportFeeReceiptPdf } from '../services/pdfGenerator';
 import type { PdfDesignSettings } from '../types/pdfTheme';
 import { FormModal } from './FormModal';
@@ -397,10 +398,14 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
               >
                 {bundle.students.length === 0 && <option value="">Select Student...</option>}
-                {bundle.students.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.fullName} ({s.admissionNo})
-                  </option>
+                {groupStudentsBySection(bundle.students, bundle.classes).map((group) => (
+                  <optgroup key={`fee-stu-${group.classId || group.label}`} label={group.label}>
+                    {group.students.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Roll {s.rollNo} · {s.fullName} ({s.admissionNo})
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
                 {isAdmin && onQuickAdd && (
                   <option value="__add_student__">+ Add Student...</option>

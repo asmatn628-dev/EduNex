@@ -9,7 +9,13 @@ import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPres
 import { useSystemBack } from '../hooks/useSystemBack';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
 import { BLOOD_GROUP_OPTIONS, DEFAULT_BLOOD_GROUP } from '../utils/bloodGroups';
-import { computeRollNoShifts, getNextSectionRollNo } from '../utils/rollNo';
+import {
+  computeRollNoShifts,
+  formatRollNumber,
+  getNextSectionRollNo,
+  getSectionRollBounds,
+  validateSectionRollNo,
+} from '../utils/rollNo';
 import { getPreviousStudentFee } from '../utils/studentFee';
 import {
   EARLY_YEARS_CLASS_OPTIONS,
@@ -148,7 +154,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       const nextClassId = targetSec?.id || '';
       const nextRoll = nextClassId
         ? getNextSectionRollNo({ students: bundle.students, classId: nextClassId })
-        : '01';
+        : '';
       setStuFullName('');
       setStuGradeLevel(nextGrade);
       setStuClassId(nextClassId);
@@ -184,6 +190,21 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       .filter((c) => (c.gradeLevel || c.name).trim().toLowerCase() === key)
       .sort((a, b) => a.section.localeCompare(b.section));
   }, [bundle.classes, stuGradeLevel]);
+
+  const stuRollBounds = useMemo(
+    () => getSectionRollBounds({ students: bundle.students, classId: stuClassId }),
+    [bundle.students, stuClassId]
+  );
+
+  const stuRollValidation = useMemo(
+    () =>
+      validateSectionRollNo({
+        students: bundle.students,
+        classId: stuClassId,
+        targetRollNo: stuRollNo,
+      }),
+    [bundle.students, stuClassId, stuRollNo]
+  );
 
   if (!mounted || typeof document === 'undefined') return null;
 
@@ -285,7 +306,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
     if (mode === 'student') {
       const fullName = stuFullName.trim();
       const pickedClass = bundle.classes.find((c) => c.id === stuClassId);
-      if (!fullName || !pickedClass) return;
+      if (!fullName || !pickedClass || !stuRollValidation.valid) return;
       const id = `stu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       onEnqueueMutation(
         'UPSERT_STUDENT',
@@ -295,9 +316,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           admissionNo: `ADM-${Date.now().toString().slice(-4)}`,
           classId: pickedClass.id,
           section: pickedClass.section,
-          rollNo:
-            stuRollNo.trim() ||
-            getNextSectionRollNo({ students: bundle.students, classId: pickedClass.id }),
+          rollNo: stuRollValidation.normalizedRollNo,
           phone: stuPhone.trim(),
           guardianName: stuGuardianName.trim() || 'Parent',
           guardianPhone: stuGuardianPhone.trim(),
@@ -840,20 +859,29 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      disabled={!stuClassId}
                       value={stuRollNo}
                       onChange={(e) => {
                         setStuRollNo(e.target.value);
                         setStuRollAutoFilled(false);
                       }}
-                      placeholder={
-                        stuClassId
-                          ? getNextSectionRollNo({ students: bundle.students, classId: stuClassId })
-                          : '01'
-                      }
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+                      placeholder={stuClassId ? stuRollBounds.nextRollNo : 'Select section'}
+                      className={`w-full rounded-xl border bg-white disabled:bg-[#F3EFE6]/60 px-3 py-2 text-sm font-mono ${
+                        stuClassId && stuRollNo.trim() && !stuRollValidation.valid
+                          ? 'border-red-500 text-red-700 focus:outline-none focus:border-red-600'
+                          : 'border-[#E5DFD3]'
+                      }`}
                     />
                     {(() => {
-                      const shifts = stuClassId && stuRollNo.trim()
+                      if (stuClassId && stuRollNo.trim() && !stuRollValidation.valid) {
+                        return (
+                          <p className="mt-1 text-[11px] font-medium text-red-700 leading-snug">
+                            {stuRollValidation.error}
+                          </p>
+                        );
+                      }
+                      const shifts = stuClassId && stuRollNo.trim() && stuRollValidation.valid
                         ? computeRollNoShifts({
                             students: bundle.students,
                             classId: stuClassId,
@@ -863,8 +891,9 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       if (shifts.length > 0) {
                         return (
                           <p className="mt-1 text-[11px] font-medium text-amber-700 leading-snug">
-                            Roll {stuRollNo.trim()} is used — saving shifts {shifts.length}{' '}
-                            {shifts.length === 1 ? 'student' : 'students'} by +1 (
+                            Roll {stuRollValidation.normalizedRollNo} is used — saving shifts{' '}
+                            {shifts.length} {shifts.length === 1 ? 'student' : 'students'} by{' '}
+                            {shifts[0].delta > 0 ? '+1' : '-1'} (
                             {shifts[0].previousRollNo}→{shifts[0].nextRollNo}
                             {shifts.length > 1
                               ? ` … ${shifts[shifts.length - 1].previousRollNo}→${shifts[shifts.length - 1].nextRollNo}`
@@ -876,11 +905,27 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       if (stuRollAutoFilled && stuClassId) {
                         return (
                           <p className="mt-1 text-[11px] text-[#1B4332]">
-                            Auto-prefilled: last roll + 1
+                            {stuRollBounds.lastRoll === 0
+                              ? 'First student in section — roll 01'
+                              : `Auto-filled: ${stuRollBounds.nextRollNo} (last roll ${formatRollNumber(stuRollBounds.lastRoll, stuRollBounds.width)} + 1)`}
                           </p>
                         );
                       }
-                      return null;
+                      if (stuClassId) {
+                        return (
+                          <p className="mt-1 text-[11px] text-[#526071]">
+                            Allowed: 01–{formatRollNumber(stuRollBounds.maxAllowed, stuRollBounds.width)}
+                            {stuRollBounds.lastRoll > 0
+                              ? ` · Last roll: ${formatRollNumber(stuRollBounds.lastRoll, stuRollBounds.width)}`
+                              : ''}
+                          </p>
+                        );
+                      }
+                      return (
+                        <p className="mt-1 text-[11px] text-[#526071]">
+                          Select class &amp; section to auto-fill roll
+                        </p>
+                      );
                     })()}
                   </div>
                   <div>
@@ -898,14 +943,12 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                         );
                         const nextSecId = matches[0]?.id || '';
                         setStuClassId(nextSecId);
-                        if (stuRollAutoFilled || !stuRollNo.trim()) {
-                          setStuRollNo(
-                            nextSecId
-                              ? getNextSectionRollNo({ students: bundle.students, classId: nextSecId })
-                              : '01'
-                          );
-                          setStuRollAutoFilled(Boolean(nextSecId));
-                        }
+                        setStuRollNo(
+                          nextSecId
+                            ? getNextSectionRollNo({ students: bundle.students, classId: nextSecId })
+                            : ''
+                        );
+                        setStuRollAutoFilled(Boolean(nextSecId));
                         if (stuFeeAutoFilled || !stuMonthlyFee.trim()) {
                           const prefilled = nextSecId
                             ? getPreviousStudentFee({
@@ -938,14 +981,12 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       onChange={(e) => {
                         const val = e.target.value;
                         setStuClassId(val);
-                        if (stuRollAutoFilled || !stuRollNo.trim()) {
-                          setStuRollNo(
-                            val
-                              ? getNextSectionRollNo({ students: bundle.students, classId: val })
-                              : '01'
-                          );
-                          setStuRollAutoFilled(Boolean(val));
-                        }
+                        setStuRollNo(
+                          val
+                            ? getNextSectionRollNo({ students: bundle.students, classId: val })
+                            : ''
+                        );
+                        setStuRollAutoFilled(Boolean(val));
                         if (stuFeeAutoFilled || !stuMonthlyFee.trim()) {
                           const prefilled = val
                             ? getPreviousStudentFee({
@@ -1081,7 +1122,10 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                   !manualClassInput.trim()) ||
                 (mode === 'section' && (!secGradeLevel.trim() || !secSection.trim())) ||
                 (mode === 'teacher' && (!tchFullName.trim() || !tchPhone.trim())) ||
-                (mode === 'student' && (!stuFullName.trim() || !stuClassId))
+                (mode === 'student' &&
+                  (!stuFullName.trim() ||
+                    !stuClassId ||
+                    Boolean(stuRollNo.trim() && !stuRollValidation.valid)))
               }
               className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
             >

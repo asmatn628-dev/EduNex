@@ -44,9 +44,13 @@ import {
 } from '../utils/bloodGroups';
 import {
   computeRollNoShifts,
+  formatRollNumber,
   getNextSectionRollNo,
+  getSectionRollBounds,
+  groupStudentsBySection,
   sortStudentsByClassAndRoll,
   sortStudentsByRollNo,
+  validateSectionRollNo,
 } from '../utils/rollNo';
 import { getPreviousStudentFee } from '../utils/studentFee';
 import {
@@ -561,7 +565,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuClassId(targetCls?.id || '');
     const nextRoll = targetCls
       ? getNextSectionRollNo({ students: bundle.students, classId: targetCls.id })
-      : '01';
+      : '';
     setStuRollNo(nextRoll);
     setStuRollAutoFilled(Boolean(targetCls));
     setStuPhone('');
@@ -641,28 +645,49 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       )
     : '';
 
+  const stuRollBounds = useMemo(
+    () =>
+      getSectionRollBounds({
+        students: bundle.students,
+        classId: stuClassId,
+        excludeStudentId: editingStudentId,
+      }),
+    [bundle.students, stuClassId, editingStudentId]
+  );
+
+  const stuRollValidation = useMemo(
+    () =>
+      validateSectionRollNo({
+        students: bundle.students,
+        classId: stuClassId,
+        targetRollNo: stuRollNo,
+        excludeStudentId: editingStudentId,
+      }),
+    [bundle.students, stuClassId, stuRollNo, editingStudentId]
+  );
+
   const stuRollShifts = useMemo(() => {
-    if (!stuClassId || !stuRollNo.trim()) return [];
+    if (!stuClassId || !stuRollNo.trim() || !stuRollValidation.valid) return [];
     return computeRollNoShifts({
       students: bundle.students,
       classId: stuClassId,
       targetRollNo: stuRollNo,
       excludeStudentId: editingStudentId,
     });
-  }, [bundle.students, stuClassId, stuRollNo, editingStudentId]);
+  }, [bundle.students, stuClassId, stuRollNo, editingStudentId, stuRollValidation.valid]);
 
   const stuNextRollHint = useMemo(() => {
-    if (!stuClassId) return '01';
-    return getNextSectionRollNo({
-      students: bundle.students,
-      classId: stuClassId,
-      excludeStudentId: editingStudentId,
-    });
-  }, [bundle.students, stuClassId, editingStudentId]);
+    if (!stuClassId) return 'Select section';
+    return stuRollBounds.nextRollNo;
+  }, [stuClassId, stuRollBounds.nextRollNo]);
 
   const handleStudentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stuFullName.trim() || !stuClassId) return;
+    if (!stuRollValidation.valid) {
+      setStatusNotice(stuRollValidation.error || 'Enter a valid sequential roll number.');
+      return;
+    }
     const cls = bundle.classes.find((c) => c.id === stuClassId);
     onSaveStudent({
       id: editingStudentId || undefined,
@@ -670,7 +695,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       admissionNo: stuAdmissionNo.trim() || undefined,
       classId: stuClassId,
       section: cls?.section || 'A',
-      rollNo: stuRollNo.trim() || stuNextRollHint,
+      rollNo: stuRollValidation.normalizedRollNo,
       phone: stuPhone.trim(),
       guardianName: stuGuardianName.trim() || 'Parent',
       guardianPhone: stuGuardianPhone.trim(),
@@ -905,7 +930,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   };
 
   const filteredStudents = useMemo(() => {
-    const classNameMap = new Map(bundle.classes.map((c) => [c.id, c.name || c.gradeLevel]));
+    const classInfoMap = new Map(
+      bundle.classes.map((c) => [c.id, { gradeLevel: c.gradeLevel, section: c.section, name: c.name }])
+    );
     return bundle.students
       .filter((s) => {
         if (stuFilterClassId !== 'all' && s.classId !== stuFilterClassId) return false;
@@ -920,8 +947,13 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         }
         return true;
       })
-      .sort((a, b) => sortStudentsByClassAndRoll(a, b, classNameMap));
+      .sort((a, b) => sortStudentsByClassAndRoll(a, b, classInfoMap));
   }, [bundle.classes, bundle.students, stuFilterClassId, stuSearch]);
+
+  const groupedFilteredStudents = useMemo(
+    () => groupStudentsBySection(filteredStudents, bundle.classes),
+    [filteredStudents, bundle.classes]
+  );
 
   const filteredTeachers = useMemo(() => {
     const q = tchSearch.trim().toLowerCase();
@@ -2053,160 +2085,193 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredStudents.map((stu) => {
-                      const cls = bundle.classes.find((c) => c.id === stu.classId);
-                      const stuStatus = bundle.credentialStatuses?.[`student:${stu.id}`];
-                      const parStatus = bundle.credentialStatuses?.[`parent:${stu.id}`];
-                      const stuTemp = buildStudentTempPassword(
-                        cls?.gradeLevel || stu.section,
-                        stu.rollNo,
-                        stu.fullName
-                      );
-                      const parTemp = buildParentTempPassword(
-                        cls?.gradeLevel || stu.section,
-                        stu.rollNo,
-                        stu.guardianName || 'Parent'
-                      );
-
-                      return (
-                        <tr key={stu.id} className="hover:bg-[#FAF8F4]/70 align-top">
-                          <td className="py-3.5 px-4">
-                            <button
-                              type="button"
-                              onClick={() => onOpenStudent?.(stu.id)}
-                              className="flex items-center gap-2.5 text-left group w-full"
-                            >
-                              <AvatarBox
-                                name={stu.fullName}
-                                src={stu.photoUrl}
-                                r2Key={stu.photoKey}
-                                token={token}
-                                sizeClass="w-9 h-9"
-                                roundedClass="rounded-lg"
-                              />
-                              <div className="min-w-0">
-                                <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
-                                  {stu.fullName}
-                                </div>
-                                <div className="font-mono text-xs text-[#526071]">{stu.admissionNo}</div>
+                    groupedFilteredStudents.map((group) => (
+                      <React.Fragment key={`grp-${group.classId || group.label}`}>
+                        <tr className="bg-[#F3EFE6]/70 border-y border-[#E5DFD3]">
+                          <td colSpan={5} className="py-2 px-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="font-semibold text-[#1B4332]">
+                                {group.label}
+                                {group.classSection?.room ? (
+                                  <span className="ml-2 font-normal text-[#526071]">
+                                    Room {group.classSection.room}
+                                  </span>
+                                ) : null}
                               </div>
-                            </button>
-                          </td>
-                          <td className="py-3.5 px-4 text-xs">
-                            <div className="font-medium text-[#1E293B]">
-                              {cls?.name || `Sec ${stu.section}`}
-                            </div>
-                            <div className="font-mono text-[#526071]">Roll {stu.rollNo}</div>
-                          </td>
-                          <td className="py-3.5 px-4 text-xs space-y-1">
-                            <div className="font-mono text-[#1E293B]">
-                              {stu.phone || stu.guardianPhone || 'No phone'}
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              {stuStatus && !stuStatus.mustChangePassword ? (
-                                <span className="font-mono text-emerald-700 font-medium">
-                                  Password set
+                              <div className="flex items-center gap-3 font-mono text-[11px] text-[#526071]">
+                                <span>
+                                  {group.students.length}{' '}
+                                  {group.students.length === 1 ? 'student' : 'students'}
                                 </span>
-                              ) : (
-                                <>
-                                  <span className="font-mono text-amber-800">
-                                    Temp: {stuTemp}
+                                {group.lastRollNo !== '00' && (
+                                  <span>Last Roll: {group.lastRollNo}</span>
+                                )}
+                                {group.missingRolls.length > 0 && (
+                                  <span className="text-amber-700 font-semibold">
+                                    Missing: {group.missingRolls.slice(0, 4).map((r) => formatRollNumber(r)).join(', ')}
+                                    {group.missingRolls.length > 4 ? '…' : ''}
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => copyText(`s-${stu.id}`, stuTemp)}
-                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                    title="Copy temp password"
-                                  >
-                                    {copiedKey === `s-${stu.id}` ? (
-                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                    ) : (
-                                      <Copy className="w-3.5 h-3.5" />
-                                    )}
-                                  </button>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleResetTempPassword('student', stu.id, stu.fullName)
-                                }
-                                className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                title="Reset student password to temp default"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                              </button>
+                                )}
+                              </div>
                             </div>
-                          </td>
-                          <td className="py-3.5 px-4 text-xs space-y-1">
-                            <div className="font-medium text-[#1E293B]">{stu.guardianName}</div>
-                            <div className="font-mono text-[#526071]">
-                              {stu.guardianPhone || 'No phone'}
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              {parStatus && !parStatus.mustChangePassword ? (
-                                <span className="font-mono text-emerald-700 font-medium">
-                                  Password set
-                                </span>
-                              ) : (
-                                <>
-                                  <span className="font-mono text-amber-800">
-                                    Temp: {parTemp}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => copyText(`p-${stu.id}`, parTemp)}
-                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                    title="Copy parent temp password"
-                                  >
-                                    {copiedKey === `p-${stu.id}` ? (
-                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                    ) : (
-                                      <Copy className="w-3.5 h-3.5" />
-                                    )}
-                                  </button>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleResetTempPassword(
-                                    'parent',
-                                    stu.id,
-                                    `${stu.guardianName} (Parent)`
-                                  )
-                                }
-                                className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                title="Reset parent password to temp default"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openEditStudent(stu)}
-                              className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
-                              title="Edit student"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onDeleteStudent(stu.id);
-                                setStatusNotice(`Removed student "${stu.fullName}".`);
-                              }}
-                              className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
-                              title="Remove student"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
                           </td>
                         </tr>
-                      );
-                    })
+                        {group.students.map((stu) => {
+                          const cls = group.classSection || bundle.classes.find((c) => c.id === stu.classId);
+                          const stuStatus = bundle.credentialStatuses?.[`student:${stu.id}`];
+                          const parStatus = bundle.credentialStatuses?.[`parent:${stu.id}`];
+                          const stuTemp = buildStudentTempPassword(
+                            cls?.gradeLevel || stu.section,
+                            stu.rollNo,
+                            stu.fullName
+                          );
+                          const parTemp = buildParentTempPassword(
+                            cls?.gradeLevel || stu.section,
+                            stu.rollNo,
+                            stu.guardianName || 'Parent'
+                          );
+
+                          return (
+                            <tr key={stu.id} className="hover:bg-[#FAF8F4]/70 align-top">
+                              <td className="py-3.5 px-4">
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenStudent?.(stu.id)}
+                                  className="flex items-center gap-2.5 text-left group w-full"
+                                >
+                                  <AvatarBox
+                                    name={stu.fullName}
+                                    src={stu.photoUrl}
+                                    r2Key={stu.photoKey}
+                                    token={token}
+                                    sizeClass="w-9 h-9"
+                                    roundedClass="rounded-lg"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
+                                      {stu.fullName}
+                                    </div>
+                                    <div className="font-mono text-xs text-[#526071]">{stu.admissionNo}</div>
+                                  </div>
+                                </button>
+                              </td>
+                              <td className="py-3.5 px-4 text-xs">
+                                <div className="font-medium text-[#1E293B]">
+                                  {cls?.name || `Sec ${stu.section}`}
+                                </div>
+                                <div className="font-mono text-[#526071]">Roll {stu.rollNo}</div>
+                              </td>
+                              <td className="py-3.5 px-4 text-xs space-y-1">
+                                <div className="font-mono text-[#1E293B]">
+                                  {stu.phone || stu.guardianPhone || 'No phone'}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {stuStatus && !stuStatus.mustChangePassword ? (
+                                    <span className="font-mono text-emerald-700 font-medium">
+                                      Password set
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <span className="font-mono text-amber-800">
+                                        Temp: {stuTemp}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(`s-${stu.id}`, stuTemp)}
+                                        className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                        title="Copy temp password"
+                                      >
+                                        {copiedKey === `s-${stu.id}` ? (
+                                          <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleResetTempPassword('student', stu.id, stu.fullName)
+                                    }
+                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                    title="Reset student password to temp default"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-4 text-xs space-y-1">
+                                <div className="font-medium text-[#1E293B]">{stu.guardianName}</div>
+                                <div className="font-mono text-[#526071]">
+                                  {stu.guardianPhone || 'No phone'}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {parStatus && !parStatus.mustChangePassword ? (
+                                    <span className="font-mono text-emerald-700 font-medium">
+                                      Password set
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <span className="font-mono text-amber-800">
+                                        Temp: {parTemp}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(`p-${stu.id}`, parTemp)}
+                                        className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                        title="Copy parent temp password"
+                                      >
+                                        {copiedKey === `p-${stu.id}` ? (
+                                          <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleResetTempPassword(
+                                        'parent',
+                                        stu.id,
+                                        `${stu.guardianName} (Parent)`
+                                      )
+                                    }
+                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                    title="Reset parent password to temp default"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditStudent(stu)}
+                                  className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                  title="Edit student"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteStudent(stu.id);
+                                    setStatusNotice(`Removed student "${stu.fullName}".`);
+                                  }}
+                                  className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                                  title="Remove student"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))
                   )}
                 </tbody>
               </table>
@@ -2918,16 +2983,26 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     : [];
                   const nextClassId = matchingSecs.length === 1 ? matchingSecs[0].id : '';
                   setStuClassId(nextClassId);
-                  if (!editingStudentId && (stuRollAutoFilled || !stuRollNo.trim())) {
-                    setStuRollNo(
-                      nextClassId
-                        ? getNextSectionRollNo({
-                            students: bundle.students,
-                            classId: nextClassId,
-                          })
-                        : '01'
-                    );
-                    setStuRollAutoFilled(Boolean(nextClassId));
+                  const editingOrig = editingStudentId
+                    ? bundle.students.find((s) => s.id === editingStudentId)
+                    : undefined;
+                  if (nextClassId) {
+                    if (editingOrig && editingOrig.classId === nextClassId) {
+                      setStuRollNo(editingOrig.rollNo);
+                      setStuRollAutoFilled(false);
+                    } else {
+                      setStuRollNo(
+                        getNextSectionRollNo({
+                          students: bundle.students,
+                          classId: nextClassId,
+                          excludeStudentId: editingStudentId,
+                        })
+                      );
+                      setStuRollAutoFilled(true);
+                    }
+                  } else {
+                    setStuRollNo('');
+                    setStuRollAutoFilled(false);
                   }
                   if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
                     const prefilled = nextClassId
@@ -2968,22 +3043,34 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                         if (res.gradeLevel) setStuGradeLevel(res.gradeLevel);
                         setStuClassId(res.id);
                         setStuPresetSectionId(res.id);
+                        setStuRollNo('01');
+                        setStuRollAutoFilled(true);
                       },
                     });
                     return;
                   }
                   setStuClassId(val);
                   setStuPresetSectionId(null);
-                  if (!editingStudentId && (stuRollAutoFilled || !stuRollNo.trim())) {
-                    setStuRollNo(
-                      val
-                        ? getNextSectionRollNo({
-                            students: bundle.students,
-                            classId: val,
-                          })
-                        : '01'
-                    );
-                    setStuRollAutoFilled(Boolean(val));
+                  const editingOrig = editingStudentId
+                    ? bundle.students.find((s) => s.id === editingStudentId)
+                    : undefined;
+                  if (val) {
+                    if (editingOrig && editingOrig.classId === val) {
+                      setStuRollNo(editingOrig.rollNo);
+                      setStuRollAutoFilled(false);
+                    } else {
+                      setStuRollNo(
+                        getNextSectionRollNo({
+                          students: bundle.students,
+                          classId: val,
+                          excludeStudentId: editingStudentId,
+                        })
+                      );
+                      setStuRollAutoFilled(true);
+                    }
+                  } else {
+                    setStuRollNo('');
+                    setStuRollAutoFilled(false);
                   }
                   if (!editingStudentId || stuFeeAutoFilled || !stuMonthlyFee.trim()) {
                     const prefilled = val
@@ -3036,19 +3123,30 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               <label className="block text-xs font-medium text-[#526071] mb-1">Roll No</label>
               <input
                 type="text"
+                inputMode="numeric"
                 required
+                disabled={!stuClassId}
                 value={stuRollNo}
                 onChange={(e) => {
                   setStuRollNo(e.target.value);
                   setStuRollAutoFilled(false);
                 }}
                 placeholder={stuNextRollHint}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+                className={`w-full rounded-xl border bg-white disabled:bg-[#F3EFE6]/60 px-3 py-2 text-sm font-mono ${
+                  stuClassId && stuRollNo.trim() && !stuRollValidation.valid
+                    ? 'border-red-500 text-red-700 focus:outline-none focus:border-red-600'
+                    : 'border-[#E5DFD3]'
+                }`}
               />
-              {stuRollShifts.length > 0 ? (
+              {stuClassId && stuRollNo.trim() && !stuRollValidation.valid ? (
+                <p className="mt-1 text-[11px] font-medium text-red-700 leading-snug">
+                  {stuRollValidation.error}
+                </p>
+              ) : stuRollShifts.length > 0 ? (
                 <p className="mt-1 text-[11px] font-medium text-amber-700 leading-snug">
-                  Roll {stuRollNo.trim()} is used — saving shifts {stuRollShifts.length}{' '}
-                  {stuRollShifts.length === 1 ? 'student' : 'students'} by +1 (
+                  Roll {stuRollValidation.normalizedRollNo} is used — saving shifts{' '}
+                  {stuRollShifts.length} {stuRollShifts.length === 1 ? 'student' : 'students'} by{' '}
+                  {stuRollShifts[0].delta > 0 ? '+1' : '-1'} (
                   {stuRollShifts[0].previousRollNo}→{stuRollShifts[0].nextRollNo}
                   {stuRollShifts.length > 1
                     ? ` … ${stuRollShifts[stuRollShifts.length - 1].previousRollNo}→${stuRollShifts[stuRollShifts.length - 1].nextRollNo}`
@@ -3057,9 +3155,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </p>
               ) : stuRollAutoFilled && stuClassId ? (
                 <p className="mt-1 text-[11px] text-[#1B4332]">
-                  Auto-prefilled: last roll + 1
+                  {stuRollBounds.lastRoll === 0
+                    ? 'First student in section — roll 01'
+                    : `Auto-filled: ${stuRollBounds.nextRollNo} (last roll ${formatRollNumber(stuRollBounds.lastRoll, stuRollBounds.width)} + 1)`}
                 </p>
-              ) : null}
+              ) : stuClassId ? (
+                <p className="mt-1 text-[11px] text-[#526071]">
+                  Allowed: 01–{formatRollNumber(stuRollBounds.maxAllowed, stuRollBounds.width)}
+                  {stuRollBounds.lastRoll > 0
+                    ? ` · Last roll: ${formatRollNumber(stuRollBounds.lastRoll, stuRollBounds.width)}`
+                    : ''}
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] text-[#526071]">
+                  Select class &amp; section to auto-fill roll
+                </p>
+              )}
             </div>
           </div>
 
@@ -3206,7 +3317,12 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+              disabled={
+                !stuFullName.trim() ||
+                !stuClassId ||
+                Boolean(stuRollNo.trim() && !stuRollValidation.valid)
+              }
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 text-xs font-semibold text-[#FAF8F4]"
             >
               {editingStudentId ? 'Update Student' : 'Save Student & Provision Accounts'}
             </button>
