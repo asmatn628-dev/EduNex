@@ -1371,7 +1371,10 @@ export default function App() {
           return {
             variant: 'save',
             title: `${p.status === 'approved' ? 'Approve' : 'Reject'} Leave Request?`,
-            description: `Mark this leave request as ${String(p.status || 'reviewed')}?`,
+            description:
+              p.status === 'approved'
+                ? 'Approve this leave request and automatically mark requested school days as Leave (any absent marks on those days will switch to Leave and remain editable)?'
+                : 'Mark this leave request as rejected?',
             confirmLabel: p.status === 'approved' ? 'Approve Leave' : 'Reject Leave',
           };
         case 'UPDATE_INSTITUTE': {

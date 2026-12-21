@@ -29,6 +29,7 @@ import {
   normalizeGuardianRelation,
   resolveStudentAdmissionNo,
 } from '../utils/studentIdentity';
+import { applyApprovedLeaveToAttendance } from '../utils/leaveAttendance';
 
 const SESSION_KEY = 'edunex_session_v1';
 const BUNDLE_KEY_PREFIX = 'edunex_b_';
@@ -268,17 +269,29 @@ export function applyOptimisticMutation(
       const id = String(p.id || '');
       const status = p.status === 'approved' ? 'approved' : 'rejected';
       const reviewNote = typeof p.reviewNote === 'string' && p.reviewNote.trim() ? p.reviewNote.trim() : undefined;
-      next.leaveRequests = next.leaveRequests.map((lr) =>
-        lr.id === id
-          ? {
-              ...lr,
-              status,
-              reviewedBy: actorName,
-              reviewedAt: new Date().toISOString().slice(0, 10),
-              ...(reviewNote ? { reviewNote } : {}),
-            }
-          : lr
-      );
+      let updatedLeave: LeaveRequest | undefined;
+      next.leaveRequests = next.leaveRequests.map((lr) => {
+        if (lr.id !== id) return lr;
+        updatedLeave = {
+          ...lr,
+          status,
+          reviewedBy: actorName,
+          reviewedAt: new Date().toISOString().slice(0, 10),
+          ...(reviewNote ? { reviewNote } : {}),
+        };
+        return updatedLeave;
+      });
+      if (status === 'approved' && updatedLeave) {
+        const applied = applyApprovedLeaveToAttendance({
+          attendance: next.attendance,
+          leave: updatedLeave,
+          students: next.students,
+          instituteId: bundle.institute.id,
+          markedBy: actorName,
+          calendarEvents: next.calendarEvents,
+        });
+        next.attendance = applied.attendance;
+      }
       break;
     }
     case 'UPSERT_TIMETABLE_SLOT': {

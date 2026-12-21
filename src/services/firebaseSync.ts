@@ -50,6 +50,7 @@ import {
   normalizeGuardianRelation,
   resolveStudentAdmissionNo,
 } from '../utils/studentIdentity';
+import { enumerateWorkingLeaveDates } from '../utils/leaveAttendance';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -682,13 +683,95 @@ export async function syncMutationToFirestore(
       }
       case 'REVIEW_LEAVE_REQUEST': {
         const id = String(p.id || '');
+        const nextStatus = p.status === 'approved' ? 'approved' : 'rejected';
         const patch = compactRecord({
-          status: p.status === 'approved' ? 'approved' : 'rejected',
+          status: nextStatus,
           reviewedBy: user.displayName,
           reviewedAt: new Date().toISOString().slice(0, 10),
           reviewNote: typeof p.reviewNote === 'string' ? p.reviewNote.trim().slice(0, 200) : undefined,
         });
-        await updateDoc(doc(db, `${base}/leaveRequests`, id), patch);
+        const leaveRef = doc(db, `${base}/leaveRequests`, id);
+        await updateDoc(leaveRef, patch);
+
+        if (nextStatus === 'approved') {
+          const leaveSnap = await getDoc(leaveRef);
+          const leaveData = leaveSnap.exists() ? (leaveSnap.data() as Partial<LeaveRequest>) : null;
+          if (
+            leaveData &&
+            leaveData.requesterRole !== 'teacher' &&
+            leaveData.studentId &&
+            leaveData.startDate &&
+            leaveData.endDate
+          ) {
+            const stuRef = doc(db, `${base}/students`, leaveData.studentId);
+            const [stuSnap, calSnap] = await Promise.all([
+              getDoc(stuRef),
+              getDocs(query(collection(db, `${base}/calendarEvents`), where('category', '==', 'holiday'))),
+            ]);
+            const classId = stuSnap.exists() ? String((stuSnap.data() as Partial<StudentRecord>).classId || '') : '';
+            if (classId) {
+              const holidays = calSnap.docs.map((d) => d.data() as CalendarEvent);
+              const workingDates = enumerateWorkingLeaveDates(
+                leaveData.startDate,
+                leaveData.endDate,
+                holidays
+              );
+              if (workingDates.length > 0) {
+                const nowIso = new Date().toISOString();
+                const cleanReason = leaveData.reason?.trim().slice(0, 160);
+                const autoNote = cleanReason ? `Approved leave: ${cleanReason}` : 'Approved leave';
+                const attSnaps = await Promise.all(
+                  workingDates.map((dateIso) =>
+                    getDoc(doc(db, `${base}/attendance`, `att-${leaveData.studentId}-${dateIso}`))
+                  )
+                );
+                const batch = writeBatch(db);
+                let writes = 0;
+                workingDates.forEach((dateIso, idx) => {
+                  const snap = attSnaps[idx];
+                  const attRef = doc(db, `${base}/attendance`, `att-${leaveData.studentId}-${dateIso}`);
+                  if (snap.exists()) {
+                    const existing = snap.data() as Partial<AttendanceRecord>;
+                    if (existing.status === 'absent') {
+                      batch.set(
+                        attRef,
+                        compactRecord({
+                          ...existing,
+                          status: 'excused',
+                          note: existing.note?.trim() ? existing.note : autoNote,
+                          markedBy: user.teacherId || user.id,
+                          updatedAt: nowIso,
+                        }),
+                        { merge: true }
+                      );
+                      writes += 1;
+                    }
+                  } else {
+                    batch.set(
+                      attRef,
+                      compactRecord({
+                        id: `att-${leaveData.studentId}-${dateIso}`,
+                        instituteId,
+                        studentId: leaveData.studentId!,
+                        classId,
+                        date: dateIso,
+                        status: 'excused',
+                        note: autoNote,
+                        markedBy: user.teacherId || user.id,
+                        updatedAt: nowIso,
+                      }),
+                      { merge: true }
+                    );
+                    writes += 1;
+                  }
+                });
+                if (writes > 0) {
+                  await batch.commit();
+                }
+              }
+            }
+          }
+        }
         break;
       }
       case 'UPSERT_TIMETABLE_SLOT': {

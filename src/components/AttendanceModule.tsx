@@ -42,6 +42,11 @@ import { FormModal } from './FormModal';
 import { PdfExportButton } from './PdfExportButton';
 import { useSystemBack } from '../hooks/useSystemBack';
 import { getGuardianRelationLabel } from '../utils/studentIdentity';
+import {
+  formatAttendanceStatusLabel,
+  formatLeaveRequestStatusLabel,
+  getStudentLeaveForDate,
+} from '../utils/leaveAttendance';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface AttendanceModuleProps {
@@ -218,15 +223,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     return bundle.attendance.find((a) => a.studentId === studentId && a.date === selectedDate);
   };
 
-  const getApprovedLeaveForDate = (studentId: string): LeaveRequest | undefined => {
-    return (bundle.leaveRequests || []).find(
-      (lv) =>
-        lv.requesterRole !== 'teacher' &&
-        lv.studentId === studentId &&
-        lv.status === 'approved' &&
-        lv.startDate <= selectedDate &&
-        lv.endDate >= selectedDate
-    );
+  const getLeaveForDate = (studentId: string): LeaveRequest | undefined => {
+    return getStudentLeaveForDate(bundle.leaveRequests, studentId, selectedDate);
   };
 
   const dailyStats = useMemo(() => {
@@ -289,7 +287,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         stu.fullName,
         cls?.name || stu.section,
         selectedDate,
-        rec?.status || 'unmarked',
+        formatAttendanceStatusLabel(rec?.status, 'Unmarked'),
         rec?.note || '',
         `${summary.rate}%`,
       ];
@@ -585,7 +583,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 <option value="present">Present</option>
                 <option value="late">Late</option>
                 <option value="absent">Absent</option>
-                <option value="excused">Excused</option>
+                <option value="excused">Leave</option>
               </select>
             )}
 
@@ -652,7 +650,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 <span className="font-mono text-[#526071] tabular-nums">
                   {selectedDateHoliday.isHoliday
                     ? `Holiday · ${dailyStats.total} students exempted`
-                    : `${dailyStats.marked}/${dailyStats.total} marked · ${dailyStats.present} Present · ${dailyStats.late} Late · ${dailyStats.absent} Absent · ${dailyStats.excused} Excused`}
+                    : `${dailyStats.marked}/${dailyStats.total} marked · ${dailyStats.present} Present · ${dailyStats.late} Late · ${dailyStats.absent} Absent · ${dailyStats.excused} Leave`}
                 </span>
               </div>
               <div className="h-2 rounded-full bg-[#F3EFE6] overflow-hidden">
@@ -702,7 +700,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 {pagedStudents.map((student) => {
                   const currentRecord = getRecordForDate(student.id);
                   const currentStatus = currentRecord?.status || null;
-                  const approvedLeave = getApprovedLeaveForDate(student.id);
+                  const leaveForDate = getLeaveForDate(student.id);
                   const noteValue = currentRecord?.note ?? '';
                   const summary = computeStudentAttendanceSummary(
                     bundle.attendance.filter((a) => a.studentId === student.id),
@@ -712,7 +710,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                     .filter((a) => a.studentId === student.id && a.date < selectedDate)
                     .sort((a, b) => b.date.localeCompare(a.date))[0];
                   const previousStatusLabel = previousRecord
-                    ? previousRecord.status.charAt(0).toUpperCase() + previousRecord.status.slice(1)
+                    ? formatAttendanceStatusLabel(previousRecord.status)
                     : null;
 
                   return (
@@ -739,9 +737,19 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                             <span className="font-mono text-xs text-[#526071] tabular-nums">
                               {student.admissionNo}
                             </span>
-                            {approvedLeave && (
-                              <span className="text-[11px] font-semibold text-[#1B4332] underline decoration-[#1B4332]/40">
-                                Approved Leave ({approvedLeave.reason})
+                            {leaveForDate && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                  leaveForDate.status === 'approved'
+                                    ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                    : leaveForDate.status === 'rejected'
+                                    ? 'bg-red-50 text-red-700 border border-red-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                }`}
+                                title={`${leaveForDate.startDate} → ${leaveForDate.endDate}: ${leaveForDate.reason}`}
+                              >
+                                {formatLeaveRequestStatusLabel(leaveForDate.status)}
+                                {leaveForDate.reason ? ` (${leaveForDate.reason})` : ''}
                               </span>
                             )}
                           </div>
@@ -759,7 +767,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                                     ? 'text-red-700'
                                     : previousRecord.status === 'late'
                                     ? 'text-amber-700'
-                                    : 'text-[#1E293B]'
+                                    : 'text-sky-700'
                                 }`}
                               >
                                 {previousStatusLabel} ({previousRecord.date})
@@ -779,7 +787,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                                 { id: 'present', label: 'Present', active: 'bg-[#16A34A] text-white' },
                                 { id: 'late', label: 'Late', active: 'bg-amber-600 text-white' },
                                 { id: 'absent', label: 'Absent', active: 'bg-red-600 text-white' },
-                                { id: 'excused', label: 'Excused', active: 'bg-slate-700 text-white' },
+                                { id: 'excused', label: 'Leave', active: 'bg-sky-700 text-white' },
                               ] as const
                             ).map((opt) => (
                               <button
@@ -807,15 +815,17 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                           </div>
                         ) : (
                           <span
-                            className={`text-xs font-semibold capitalize ${
+                            className={`text-xs font-semibold ${
                               currentStatus === 'present'
                                 ? 'text-[#16A34A]'
                                 : currentStatus === 'absent'
                                 ? 'text-red-700'
+                                : currentStatus === 'excused'
+                                ? 'text-sky-700'
                                 : 'text-amber-700'
                             }`}
                           >
-                            {currentStatus || 'Not Marked'}
+                            {formatAttendanceStatusLabel(currentStatus)}
                             {currentRecord?.note ? ` — ${currentRecord.note}` : ''}
                           </span>
                         )}
@@ -842,7 +852,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                               href={buildWhatsAppLink(
                                 student.guardianPhone,
                                 `Hello ${student.guardianName || getGuardianRelationLabel(student)}, attendance update from ${bundle.institute.name} for ${student.fullName} (${selectedDate}): Status is ${
-                                  currentStatus ? currentStatus.toUpperCase() : 'UNMARKED'
+                                  currentStatus ? formatAttendanceStatusLabel(currentStatus).toUpperCase() : 'UNMARKED'
                                 }. Term attendance is ${summary.rate}%.`
                               )}
                               target="_blank"
@@ -1076,15 +1086,15 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                             {lv.startDate} → {lv.endDate} · {lv.category}
                           </span>
                           <span
-                            className={`text-xs font-semibold capitalize ${
+                            className={`text-xs font-semibold ${
                               lv.status === 'approved'
-                                ? 'text-[#16A34A]'
+                                ? 'text-sky-700'
                                 : lv.status === 'rejected'
                                 ? 'text-red-700'
                                 : 'text-amber-700'
                             }`}
                           >
-                            {lv.status}
+                            {formatLeaveRequestStatusLabel(lv.status)}
                           </span>
                         </div>
                         <p className="text-xs text-[#526071]">{lv.reason}</p>
@@ -1415,7 +1425,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 <option value="present">Present</option>
                 <option value="late">Late</option>
                 <option value="absent">Absent</option>
-                <option value="excused">Excused</option>
+                <option value="excused">Leave</option>
               </select>
             </div>
             <div>

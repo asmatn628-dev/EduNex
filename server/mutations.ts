@@ -39,6 +39,7 @@ import {
 } from '../src/utils/teacherScope.ts';
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
+import { applyApprovedLeaveToAttendance } from '../src/utils/leaveAttendance.ts';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -343,6 +344,17 @@ export function applyInstituteMutation(
       target.reviewedAt = new Date().toISOString().slice(0, 10);
       if (typeof payload.reviewNote === 'string' && payload.reviewNote.trim()) {
         target.reviewNote = payload.reviewNote.trim().slice(0, 200);
+      }
+      if (status === 'approved' && target.requesterRole !== 'teacher' && target.studentId) {
+        const applied = applyApprovedLeaveToAttendance({
+          attendance: bucket.attendance,
+          leave: target,
+          students: bucket.students,
+          instituteId: bucket.institute.id,
+          markedBy: user.teacherId || user.id,
+          calendarEvents: bucket.calendarEvents,
+        });
+        bucket.attendance = applied.attendance;
       }
       break;
     }

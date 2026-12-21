@@ -932,14 +932,14 @@ export function exportAttendanceReportPdf(params: {
       { label: 'Present', value: String(stats.present), tone: 'primary' },
       { label: 'Late', value: String(stats.late), tone: 'accent' },
       { label: 'Absent', value: String(stats.absent), tone: 'secondary' },
-      { label: 'Excused', value: String(stats.excused), tone: 'primary' },
+      { label: 'Leave', value: String(stats.excused), tone: 'primary' },
     ]);
   } else {
     doc.setTextColor(...INK_RGB);
     doc.setFont(theme.font, 'normal');
     doc.setFontSize(9.5);
     doc.text(
-      `Present: ${stats.present}   ·   Late: ${stats.late}   ·   Absent: ${stats.absent}   ·   Excused: ${stats.excused}   ·   Unmarked: ${stats.unmarked}`,
+      `Present: ${stats.present}   ·   Late: ${stats.late}   ·   Absent: ${stats.absent}   ·   Leave: ${stats.excused}   ·   Unmarked: ${stats.unmarked}`,
       40,
       y + 4
     );
@@ -955,7 +955,7 @@ export function exportAttendanceReportPdf(params: {
       r.studentName,
       r.parentName || '—',
       r.className,
-      r.status.toUpperCase(),
+      (r.status === 'excused' ? 'LEAVE' : r.status.toUpperCase()),
       r.note || '—',
     ]),
     ...getAutoTableTheme(theme, 8.5, 6),

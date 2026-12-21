@@ -47,6 +47,7 @@ import {
 import { useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
 import { getGuardianRelationLabel } from '../utils/studentIdentity';
+import { formatAttendanceStatusLabel } from '../utils/leaveAttendance';
 import { AvatarBox } from './AvatarBox';
 
 export type OverviewTarget =
@@ -309,7 +310,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
 
           {/* Quick Actions Bar */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            {waPhone && (
+            {canManageAcademics && waPhone && (
               <>
                 <a
                   href={`tel:${waPhone}`}
@@ -480,7 +481,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                   </div>
                   <div className="rounded-xl bg-sky-50 py-2">
                     <div className="font-bold text-sky-700">{att.excusedDays}</div>
-                    <div className="text-[10px] text-slate-600">Excused</div>
+                    <div className="text-[10px] text-slate-600">Leave</div>
                   </div>
                   <div className="rounded-xl bg-red-50 py-2">
                     <div className="font-bold text-red-700">{att.absentDays}</div>
@@ -497,7 +498,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     {stats.recentAttendance.map((rec) => (
                       <div
                         key={rec.id}
-                        title={`${rec.date}: ${rec.status}${rec.note ? ` (${rec.note})` : ''}`}
+                        title={`${rec.date}: ${formatAttendanceStatusLabel(rec.status)}${rec.note ? ` (${rec.note})` : ''}`}
                         className="flex flex-col items-center gap-0.5"
                       >
                         <span
@@ -961,7 +962,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
 
           {/* Quick Actions Bar */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            {tch.phone && (
+            {canManageAcademics && tch.phone && (
               <>
                 <a
                   href={`tel:${tch.phone}`}

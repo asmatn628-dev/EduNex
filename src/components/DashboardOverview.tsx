@@ -423,20 +423,6 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 <div className="text-xs font-semibold text-[#1E293B]">{focusClassTeacher.fullName}</div>
               </div>
             )}
-            {focusClassTeacher?.phone && (
-              <a
-                href={buildWhatsAppLink(
-                  focusClassTeacher.phone,
-                  `Hello ${focusClassTeacher.fullName}, I am reaching out regarding ${focusStudent.fullName} (${focusClass?.name || focusStudent.section}, Roll ${focusStudent.rollNo}) at ${bundle.institute.name}.`
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/25 bg-[#FAF8F4] hover:bg-[#1B4332] hover:text-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] transition-colors whitespace-nowrap min-h-[40px]"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span>Message Teacher</span>
-              </a>
-            )}
             <button
               type="button"
               onClick={() => onNavigate('cards')}
