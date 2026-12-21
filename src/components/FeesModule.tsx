@@ -497,7 +497,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5DFD3] text-sm">
+            <tbody key={`fees-${filterStatus}`} className="divide-y divide-[#E5DFD3] text-sm animate-fade-in">
               {filteredInvoices.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 px-4 text-center space-y-2.5">

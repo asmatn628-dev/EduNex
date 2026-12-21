@@ -391,7 +391,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
             </div>
             {logoStatus && (
               <div
-                className={`rounded-xl border px-3 py-2 text-xs font-medium flex items-center justify-between gap-2 ${
+                className={`rounded-xl border px-3 py-2 text-xs font-medium flex items-center justify-between gap-2 animate-slide-down ${
                   logoStatus.kind === 'error'
                     ? 'border-red-200 bg-red-50 text-red-800'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-900'
@@ -665,7 +665,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
               </div>
             </div>
             {versionNotice && (
-              <div className="text-xs font-medium text-[#1B4332]">{versionNotice}</div>
+              <div className="text-xs font-medium text-[#1B4332] animate-slide-down">{versionNotice}</div>
             )}
           </div>
         </section>

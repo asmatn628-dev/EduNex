@@ -866,7 +866,11 @@ export default function App() {
   );
 
   if (!token || !user) {
-    return <AuthGate onAuthenticated={handleAuthenticated} />;
+    return (
+      <div key="auth-gate" className="animate-fade-in">
+        <AuthGate onAuthenticated={handleAuthenticated} />
+      </div>
+    );
   }
 
   if (user.mustChangePassword) {
@@ -1046,7 +1050,10 @@ export default function App() {
   const roleLabel = `${effectiveRole.charAt(0).toUpperCase()}${effectiveRole.slice(1)}`;
 
   return (
-    <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col lg:flex-row">
+    <div
+      key={`workspace-${user.id}`}
+      className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col lg:flex-row animate-fade-in"
+    >
       {/* Desktop Left Sidebar (256px) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 border-r border-[#E5DFD3] bg-white z-30 no-print">
         <div className="p-5 border-b border-[#E5DFD3] flex items-center gap-3">
@@ -1260,7 +1267,7 @@ export default function App() {
 
         {/* Contextual Admin Preview & Sync Alert Banners */}
         {user.role === 'admin' && previewRole && (
-          <div className="bg-[#1B4332] text-[#FAF8F4] px-4 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="bg-[#1B4332] text-[#FAF8F4] px-4 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 no-print animate-slide-down">
             <span>
               Previewing portal as <strong className="capitalize">{previewRole}</strong>. Some admin modules and controls are hidden in this preview.
             </span>
@@ -1280,7 +1287,7 @@ export default function App() {
         {syncError && (
           <div
             role="alert"
-            className="bg-amber-50 border-b border-amber-200 px-4 lg:px-8 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3 no-print"
+            className="bg-amber-50 border-b border-amber-200 px-4 lg:px-8 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3 no-print animate-slide-down"
           >
             <span>{syncError}</span>
             <div className="flex items-center gap-3 shrink-0">
@@ -1305,7 +1312,7 @@ export default function App() {
 
         {/* Main Scroll Viewport */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          <div key={activeTab} className="animate-view-enter">
+          <div key={`${activeTab}:${effectiveRole}`} className="animate-view-enter">
             {activeTab === 'overview' && (
               <DashboardOverview
                 bundle={bundle}
@@ -1334,6 +1341,9 @@ export default function App() {
                 onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id }, 'Student removed.')}
                 onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.')}
                 onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.')}
+                onUpdateInstitute={(patch) =>
+                  enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.')
+                }
                 onBundleUpdated={(nextBundle) => {
                   bundleRef.current = nextBundle;
                   setBundle(nextBundle);
@@ -1593,7 +1603,7 @@ export default function App() {
               }`}
             >
               {active && (
-                <span className="absolute top-0 w-7 h-0.5 rounded-full bg-[#1B4332]" />
+                <span className="absolute top-0 w-7 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator" />
               )}
               <Icon className="w-5 h-5" />
               <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">
@@ -1611,7 +1621,7 @@ export default function App() {
           }`}
         >
           {(mobileMenuOpen || isOverflowTabActive) && (
-            <span className="absolute top-0 w-7 h-0.5 rounded-full bg-[#1B4332]" />
+            <span className="absolute top-0 w-7 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator" />
           )}
           <Menu className="w-5 h-5" />
           <span className="text-[10px] mt-1 tracking-tight">More</span>

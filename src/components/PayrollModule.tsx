@@ -172,7 +172,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
       </div>
 
       {/* KPI Summary Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <section key={`pay-kpi-${selectedMonth}`} className="grid grid-cols-2 lg:grid-cols-4 gap-4 animate-fade-in">
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">{isAdmin ? 'Faculty Members' : 'My Profile'}</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
@@ -476,7 +476,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                 {isAdmin && <th className="py-3 px-4 text-right">Action</th>}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5DFD3] text-sm">
+            <tbody key={`pay-rows-${selectedMonth}`} className="divide-y divide-[#E5DFD3] text-sm animate-fade-in">
               {visibleTeachers.length === 0 ? (
                 <tr>
                   <td colSpan={isAdmin ? 7 : 6} className="py-8 text-center text-xs text-[#526071]">

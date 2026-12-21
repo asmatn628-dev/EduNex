@@ -342,7 +342,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       </div>
 
       {subTab === 'rollcall' && (
-        <div className="space-y-6 animate-view-enter">
+        <div key="subtab-rollcall" className="space-y-6 animate-view-enter">
           {/* Interactive Section Attendance Filter Cards (Admin/Teacher) */}
           {canEdit && classSummaries.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -539,7 +539,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 )}
               </div>
             ) : (
-              <div className="divide-y divide-[#E5DFD3]">
+              <div
+                key={`att-roster-${selectedDate}-${page}-${selectedClassId}-${statusFilter}`}
+                className="divide-y divide-[#E5DFD3] animate-fade-in"
+              >
                 {pagedStudents.map((student) => {
                   const cls = bundle.classes.find((c) => c.id === student.classId);
                   const currentRecord = getRecordForDate(student.id);
@@ -709,7 +712,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
           {/* Automated Alert Feed */}
           {canEdit && alerts.length > 0 && (
-            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 animate-slide-down">
               <h2 className="font-display text-lg font-semibold text-[#1E293B]">
                 Triggered Attendance Alerts ({alerts.length})
               </h2>
@@ -749,7 +752,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
       {/* SUBTAB 2: Student Leave Requests */}
       {subTab === 'leaves' && (
-        <div className="space-y-5 animate-view-enter">
+        <div key="subtab-leaves" className="space-y-5 animate-view-enter">
           <FormModal
             isOpen={showLeaveForm && Boolean(onSubmitLeave)}
             onClose={() => setShowLeaveForm(false)}

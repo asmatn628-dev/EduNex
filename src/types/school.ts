@@ -50,6 +50,7 @@ export interface Institute {
   academicYear: string;
   logoUrl?: string;
   logoKey?: string;
+  classCatalog?: string[];
   createdAt: string;
 }
 

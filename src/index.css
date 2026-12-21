@@ -62,6 +62,20 @@
   textarea:focus {
     border-color: #1B4332;
   }
+
+  button,
+  a[href] {
+    transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 150ms ease,
+      border-color 150ms ease,
+      color 150ms ease,
+      opacity 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.985);
+  }
 }
 
 .tabular-nums {
@@ -105,11 +119,77 @@
 @keyframes fadeSlideUp {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes subviewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes slideDownEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cardSwap {
+  from {
+    opacity: 0;
+    transform: perspective(900px) rotateY(-4deg) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(900px) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes navIndicatorIn {
+  from {
+    opacity: 0;
+    transform: scaleX(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes commandIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes commandOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.975);
   }
 }
 
@@ -155,6 +235,37 @@
 
 .animate-view-enter {
   animation: fadeSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-subview-enter {
+  animation: subviewEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-slide-down {
+  animation: slideDownEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-card-swap {
+  animation: cardSwap 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-nav-indicator {
+  animation: navIndicatorIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: center;
+}
+
+.animate-command-in {
+  animation: commandIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-command-out {
+  animation: commandOut 140ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
 }
 
 .animate-popup-backdrop-in {
@@ -209,7 +320,22 @@
     scroll-behavior: auto;
   }
 
+  button,
+  a[href] {
+    transition: none !important;
+  }
+
+  button:not(:disabled):active {
+    transform: none !important;
+  }
+
   .animate-view-enter,
+  .animate-subview-enter,
+  .animate-slide-down,
+  .animate-card-swap,
+  .animate-nav-indicator,
+  .animate-command-in,
+  .animate-command-out,
   .animate-popup-backdrop-in,
   .animate-popup-backdrop-out,
   .animate-popup-in,

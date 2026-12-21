@@ -27,6 +27,22 @@ const LEGACY_BUNDLE_KEY_PREFIX = 'oakridge_bundle_cache_v1_';
 const LEGACY_QUEUE_KEY_PREFIX = 'oakridge_sync_queue_v1_';
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+function normalizeClassCatalog(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const label = String(item ?? '').trim().slice(0, 40);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+    if (out.length >= 80) break;
+  }
+  return out;
+}
+
 export interface SavedAuthSession {
   token: string;
   user: SessionUser;
@@ -529,6 +545,12 @@ export function applyOptimisticMutation(
       const idx = next.classes.findIndex((c) => c.id === id);
       if (idx >= 0) next.classes[idx] = item;
       else next.classes.push(item);
+      if (Array.isArray(next.institute.classCatalog)) {
+        next.institute = {
+          ...next.institute,
+          classCatalog: normalizeClassCatalog([...next.institute.classCatalog, item.gradeLevel]),
+        };
+      }
       break;
     }
     case 'DELETE_CLASS': {
@@ -679,7 +701,14 @@ export function applyOptimisticMutation(
       break;
     }
     case 'UPDATE_INSTITUTE': {
-      next.institute = { ...next.institute, ...(p as Partial<Institute>) };
+      const patch = p as Partial<Institute>;
+      next.institute = {
+        ...next.institute,
+        ...patch,
+        ...(Array.isArray(patch.classCatalog)
+          ? { classCatalog: normalizeClassCatalog(patch.classCatalog) }
+          : {}),
+      };
       break;
     }
   }

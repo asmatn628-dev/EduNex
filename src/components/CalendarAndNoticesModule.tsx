@@ -377,7 +377,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 
       {/* ==================== CALENDAR & NOTICES ==================== */}
       {subTab === 'calendar' && (
-        <div className="space-y-6 animate-view-enter">
+        <div key="subtab-calendar" className="space-y-6 animate-view-enter">
           <FormModal
             isOpen={showAddEvent && canEdit}
             onClose={() => {
@@ -590,7 +590,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                 ))}
               </div>
 
-              <div className="grid grid-cols-7 gap-1">
+              <div key={`cal-grid-${monthPrefix}`} className="grid grid-cols-7 gap-1 animate-fade-in">
                 {calendarCells.map((cell, idx) => {
                   if (!cell.day || !cell.iso) {
                     return <div key={`empty-${idx}`} className="h-20 rounded-xl bg-[#FAF8F4]/50" />;
@@ -641,7 +641,10 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               </div>
 
               {/* Upcoming Agenda */}
-              <div className="mt-6 pt-5 border-t border-[#E5DFD3] space-y-3">
+              <div
+                key={`agenda-${selectedDate || monthPrefix}`}
+                className="mt-6 pt-5 border-t border-[#E5DFD3] space-y-3 animate-subview-enter"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-[#526071]">
                     {selectedDate
@@ -782,7 +785,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 
       {/* ==================== WEEKLY CLASS TIMETABLE ==================== */}
       {subTab === 'timetable' && (
-        <div className="space-y-5 animate-view-enter">
+        <div key="subtab-timetable" className="space-y-5 animate-view-enter">
           <FormModal
             isOpen={showTtForm && canEdit && Boolean(onSaveTimetableSlot)}
             onClose={() => {
@@ -976,7 +979,10 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
           </div>
 
           {/* Mon–Sat Schedule Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div
+            key={`tt-grid-${ttClassId}`}
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 animate-subview-enter"
+          >
             {WEEKDAYS.map((dayObj) => {
               const daySlots = filteredSlots.filter((s) => s.dayOfWeek === dayObj.key);
               const isTodayDay = todayWeekdayKey === dayObj.key;

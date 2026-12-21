@@ -134,7 +134,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   ).slice(0, 5);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-view-enter">
       {/* Header Banner */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
@@ -194,7 +194,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       {/* Compact Daily Jump Strip */}
       <div
         aria-label="Daily shortcuts"
-        className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
+        className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar animate-slide-down"
       >
         {(effectiveRole === 'admin' || effectiveRole === 'teacher') ? (
           <>

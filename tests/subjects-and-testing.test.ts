@@ -939,6 +939,50 @@ describe('Role-scoped bundles & optimistic client updates', () => {
     );
     assert.equal(bucket.grades.find((g) => g.id === 'grd-urdu-1')?.subject, 'Urdu');
   });
+
+  it('persists separate classCatalog entries (PG, numbered, manual) independently of sections', () => {
+    const { bucket, admin, store } = createFixtures();
+
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPDATE_INSTITUTE', {
+        classCatalog: ['PG', 'Class 11', 'class 11', 'Class 12', 'O-Levels'],
+      })
+    );
+
+    assert.deepEqual(bucket.institute.classCatalog, ['PG', 'Class 11', 'Class 12', 'O-Levels']);
+    assert.equal(
+      bucket.classes.some((c) => c.gradeLevel === 'Class 11'),
+      false,
+      'Adding classes should not auto-create sections'
+    );
+
+    // Adding a section separately under Class 11 preserves classCatalog and links section
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_CLASS', {
+        id: 'cls-11a',
+        gradeLevel: 'Class 11',
+        section: 'A',
+        subjects: ['Urdu', 'English'],
+      })
+    );
+    assert.equal(bucket.classes.find((c) => c.id === 'cls-11a')?.gradeLevel, 'Class 11');
+    assert.deepEqual(bucket.classes.find((c) => c.id === 'cls-11a')?.subjects, ['Urdu', 'English']);
+
+    // Mirror optimistic classCatalog update on client bundle
+    const bundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    const opt = applyOptimisticMutation(
+      bundle,
+      makeMutation('UPDATE_INSTITUTE', {
+        classCatalog: ['PG', 'Nursery', 'Class 11', 'Class 12', 'Class 12'],
+      }),
+      admin.displayName
+    );
+    assert.deepEqual(opt.institute.classCatalog, ['PG', 'Nursery', 'Class 11', 'Class 12']);
+  });
 });
 
 describe('Express API surface', () => {

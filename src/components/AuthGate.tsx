@@ -515,7 +515,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           </div>
 
           {/* Contextual Guide Body (Seamless Dark Forest Surface, No Nested Cards) */}
-          <div className="p-6 sm:p-8 pt-4 flex-1 flex flex-col justify-between gap-6">
+          <div
+            key={`aside-${mode}-${mode === 'login' ? loginRole : 'create'}`}
+            className="p-6 sm:p-8 pt-4 flex-1 flex flex-col justify-between gap-6 animate-subview-enter"
+          >
             <div className="space-y-5">
               <p className="text-sm text-slate-200 leading-relaxed">
                 {mode === 'create'
@@ -612,7 +615,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
             {/* ==================== PORTAL SIGN IN VIEW ==================== */}
             {mode === 'login' && pendingSelection && (
-              <div className="space-y-6">
+              <div key="campus-selection" className="space-y-6 animate-view-enter">
                 <div className="border-b border-[#E5DFD3] pb-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-semibold text-[#1B4332]">
@@ -641,7 +644,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                 {error && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed"
+                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
                   >
                     {error}
                   </div>
@@ -689,7 +692,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
             )}
 
             {mode === 'login' && !pendingSelection && (
-              <div className="space-y-6">
+              <div key="auth-login-view" className="space-y-6 animate-view-enter">
                 {/* 4-Role Selector */}
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2">
@@ -739,7 +742,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                 </div>
 
                 {/* Role Context Header */}
-                <div className="flex items-start justify-between gap-4 border-b border-[#E5DFD3] pb-4">
+                <div
+                  key={`role-header-${loginRole}`}
+                  className="flex items-start justify-between gap-4 border-b border-[#E5DFD3] pb-4 animate-subview-enter"
+                >
                   <div className="space-y-1">
                     <h2 className="font-display text-2xl font-semibold text-[#1E293B] flex items-center gap-2.5">
                       <ActiveRoleIcon className="w-5 h-5 text-[#1B4332] shrink-0" />
@@ -754,7 +760,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                 </div>
 
                 {activeGuide.formula && (
-                  <div className="lg:hidden rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-xs">
+                  <div
+                    key={`mobile-formula-${loginRole}`}
+                    className="lg:hidden rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-xs animate-subview-enter"
+                  >
                     <button
                       type="button"
                       onClick={() => setShowMobileFormula((v) => !v)}
@@ -766,7 +775,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       </span>
                     </button>
                     {showMobileFormula && (
-                      <div className="mt-2.5 pt-2.5 border-t border-[#E5DFD3] space-y-2 text-[#526071]">
+                      <div className="mt-2.5 pt-2.5 border-t border-[#E5DFD3] space-y-2 text-[#526071] animate-slide-down">
                         <div className="font-mono text-[#1E293B] font-semibold">
                           {activeGuide.formula.pattern}
                         </div>
@@ -863,7 +872,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
                 {/* Google Sign-In strictly for Administrators */}
                 {loginRole === 'admin' && (
-                  <div className="space-y-3 pt-2">
+                  <div className="space-y-3 pt-2 animate-subview-enter">
                     <div className="relative flex items-center">
                       <div className="flex-grow border-t border-[#E5DFD3]" />
                       <span className="mx-3 text-xs text-[#526071]">
@@ -892,7 +901,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
             {/* ==================== CREATE ADMIN ACCOUNT VIEW ==================== */}
             {mode === 'create' && (
-              <form onSubmit={handleCreateInstitute} className="space-y-6">
+              <form
+                key="auth-create-view"
+                onSubmit={handleCreateInstitute}
+                className="space-y-6 animate-view-enter"
+              >
                 <div className="border-b border-[#E5DFD3] pb-4 flex flex-wrap items-end justify-between gap-4">
                   <div>
                     <p className="text-xs font-semibold text-[#1B4332]">
@@ -917,7 +930,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                 </div>
 
                 {googleProfile && (
-                  <div className="border-b border-emerald-200 bg-emerald-50/70 rounded-xl px-4 py-3 space-y-2">
+                  <div className="border-b border-emerald-200 bg-emerald-50/70 rounded-xl px-4 py-3 space-y-2 animate-slide-down">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
                         <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -1003,7 +1016,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                   </div>
 
                   {instType === 'Other' && (
-                    <div>
+                    <div className="animate-slide-down">
                       <label
                         htmlFor="custom-inst-type"
                         className="block text-xs font-medium text-[#526071] mb-1.5"

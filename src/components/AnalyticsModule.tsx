@@ -151,22 +151,23 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
       </div>
 
       {/* Summary Strip */}
+      <div key={`analytics-${student.id}`} className="space-y-6 animate-view-enter">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Cumulative GPA</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1B4332] tabular-nums">
             {gpaSummary.gpa.toFixed(2)} / 4.0
           </div>
           <div className="mt-1 text-xs text-[#526071]">{gpaSummary.standing}</div>
         </div>
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Weighted Average</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
             {gpaSummary.averagePercentage}%
           </div>
           <div className="mt-1 text-xs text-[#526071]">Overall Letter: {gpaSummary.letterGrade}</div>
         </div>
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Attendance Rate</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
             {attSummary.rate}%
@@ -175,7 +176,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
             {attSummary.presentDays} present · {attSummary.absentDays} absent
           </div>
         </div>
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive">
           <div className="text-xs text-[#526071]">Evaluated Assessments</div>
           <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
             {studentGrades.length}
@@ -200,7 +201,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
               </p>
             </div>
             {activePoint && (
-              <div className="text-right text-xs">
+              <div key={activePoint.term} className="text-right text-xs animate-fade-in">
                 <div className="font-semibold text-[#1B4332]">{activePoint.term}</div>
                 <div className="font-mono text-[#526071] tabular-nums">
                   {activePoint.avg}% · GPA {activePoint.gpa.toFixed(2)} ({activePoint.letter})
@@ -409,6 +410,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
           </div>
         </section>
       )}
+      </div>
     </div>
   );
 };

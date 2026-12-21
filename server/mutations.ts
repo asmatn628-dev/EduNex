@@ -27,6 +27,22 @@ import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+function normalizeClassCatalog(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const label = String(item ?? '').trim().slice(0, 40);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+    if (out.length >= 80) break;
+  }
+  return out;
+}
+
 export function toSessionUser(u: StoredUser): SessionUser {
   return {
     id: u.id,
@@ -698,6 +714,12 @@ export function applyInstituteMutation(
         const idx = bucket.classes.findIndex((c) => c.id === id);
         if (idx >= 0) bucket.classes[idx] = next;
         else bucket.classes.push(next);
+        if (Array.isArray(bucket.institute.classCatalog)) {
+          bucket.institute.classCatalog = normalizeClassCatalog([
+            ...bucket.institute.classCatalog,
+            next.gradeLevel,
+          ]);
+        }
       } else if (m.type === 'DELETE_CLASS') {
         const id = String(payload.id || '');
         bucket.classes = bucket.classes.filter((c) => c.id !== id);
@@ -932,6 +954,9 @@ export function applyInstituteMutation(
         if (rec.academicYear) bucket.institute.academicYear = String(rec.academicYear).slice(0, 30);
         if (rec.logoKey) bucket.institute.logoKey = String(rec.logoKey);
         if (rec.logoUrl) bucket.institute.logoUrl = String(rec.logoUrl);
+        if (Array.isArray(rec.classCatalog)) {
+          bucket.institute.classCatalog = normalizeClassCatalog(rec.classCatalog);
+        }
       }
       break;
     }

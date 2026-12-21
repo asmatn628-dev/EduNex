@@ -21,6 +21,7 @@ import {
 import type {
   AdminAccountSummary,
   ClassSection,
+  Institute,
   InstituteBundle,
   SessionUser,
   StudentRecord,
@@ -41,6 +42,41 @@ import {
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
 
+const EARLY_YEARS_CLASS_OPTIONS = ['PG', 'Nursery', 'Prep'] as const;
+const NUMBERED_CLASS_OPTIONS = Array.from({ length: 12 }, (_, idx) => `Class ${idx + 1}`);
+
+function getClassSortRank(label: string): [number, number, string] {
+  const norm = label.trim().toLowerCase();
+  if (norm === 'pg' || norm === 'playgroup') return [0, 0, norm];
+  if (norm === 'nursery') return [0, 1, norm];
+  if (norm === 'prep' || norm === 'kg' || norm === 'kindergarten') return [0, 2, norm];
+  const numMatch = norm.match(/^(?:class|grade)?\s*(\d+)$/);
+  if (numMatch) return [1, Number(numMatch[1]), norm];
+  return [2, 0, norm];
+}
+
+function sortClassLabels(a: string, b: string): number {
+  const [ga, na, sa] = getClassSortRank(a);
+  const [gb, nb, sb] = getClassSortRank(b);
+  if (ga !== gb) return ga - gb;
+  if (na !== nb) return na - nb;
+  return sa.localeCompare(sb);
+}
+
+function mergeClassLabels(labels: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of labels) {
+    const clean = raw.trim().slice(0, 40);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
 interface CampusManagementModuleProps {
   bundle: InstituteBundle;
   currentUser: SessionUser;
@@ -51,6 +87,7 @@ interface CampusManagementModuleProps {
   onDeleteStudent: (id: string) => void;
   onSaveTeacher: (tch: Partial<TeacherProfile>) => void;
   onDeleteTeacher: (id: string) => void;
+  onUpdateInstitute?: (patch: Partial<Institute>) => void;
   onBundleUpdated: (nextBundle: InstituteBundle) => void;
   onOpenChangePassword?: () => void;
 }
@@ -67,6 +104,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   onDeleteStudent,
   onSaveTeacher,
   onDeleteTeacher,
+  onUpdateInstitute,
   onBundleUpdated,
   onOpenChangePassword,
 }) => {
@@ -79,10 +117,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [selectedClassGroup, setSelectedClassGroup] = useState<string | null>(null);
   const [managingSectionId, setManagingSectionId] = useState<string | null>(null);
 
-  // Class & Section form state
+  // Add Class (only Class, separate from Sections) modal state
+  const [showAddClassOnlyModal, setShowAddClassOnlyModal] = useState(false);
+  const [pendingNewClasses, setPendingNewClasses] = useState<string[]>([]);
+  const [manualClassInput, setManualClassInput] = useState('');
+
+  // Section form state
   const [showClassForm, setShowClassForm] = useState(false);
   const [editingClassId, setEditingClassId] = useState<string | null>(null);
   const [clsGradeLevel, setClsGradeLevel] = useState('');
+  const [clsGradeLocked, setClsGradeLocked] = useState(false);
   const [clsSection, setClsSection] = useState('');
   const [clsName, setClsName] = useState('');
   const [clsRoom, setClsRoom] = useState('');
@@ -151,29 +195,36 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
   // --- Class & Section Grouping ---
   const classGroups = useMemo(() => {
-    const map = new Map<string, ClassSection[]>();
+    const map = new Map<string, { label: string; sections: ClassSection[] }>();
+    for (const rawCatalogLabel of bundle.institute.classCatalog || []) {
+      const label = rawCatalogLabel.trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (!map.has(key)) map.set(key, { label, sections: [] });
+    }
     for (const cls of bundle.classes) {
       const label = (cls.gradeLevel || cls.name || 'Class').trim();
-      const list = map.get(label) || [];
-      list.push(cls);
-      map.set(label, list);
+      const key = label.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.sections.push(cls);
+      } else {
+        map.set(key, { label, sections: [cls] });
+      }
     }
-    return Array.from(map.entries())
-      .map(([gradeLevel, sections]) => ({
-        gradeLevel,
+    return Array.from(map.values())
+      .map(({ label, sections }) => ({
+        gradeLevel: label,
         sections: [...sections].sort((a, b) => a.section.localeCompare(b.section)),
       }))
-      .sort((a, b) => a.gradeLevel.localeCompare(b.gradeLevel));
-  }, [bundle.classes]);
+      .sort((a, b) => sortClassLabels(a.gradeLevel, b.gradeLevel));
+  }, [bundle.classes, bundle.institute.classCatalog]);
 
   const activeClassGroupObj = useMemo(() => {
     if (!selectedClassGroup) return null;
     const key = selectedClassGroup.trim().toLowerCase();
-    const sections = bundle.classes
-      .filter((c) => (c.gradeLevel || c.name || '').trim().toLowerCase() === key)
-      .sort((a, b) => a.section.localeCompare(b.section));
-    return sections.length > 0 ? { gradeLevel: selectedClassGroup, sections } : null;
-  }, [bundle.classes, selectedClassGroup]);
+    return classGroups.find((g) => g.gradeLevel.trim().toLowerCase() === key) || null;
+  }, [classGroups, selectedClassGroup]);
 
   const managingSection = useMemo(
     () =>
@@ -183,10 +234,71 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     [bundle.classes, managingSectionId]
   );
 
-  // --- Class Handlers ---
+  // --- Add Class Only Handlers ---
+  const openAddClassOnlyModal = () => {
+    setPendingNewClasses([]);
+    setManualClassInput('');
+    setShowAddClassOnlyModal(true);
+  };
+
+  const togglePendingNewClass = (label: string) => {
+    const key = label.trim().toLowerCase();
+    if (!key) return;
+    setPendingNewClasses((prev) =>
+      prev.some((p) => p.toLowerCase() === key)
+        ? prev.filter((p) => p.toLowerCase() !== key)
+        : [...prev, label.trim()]
+    );
+  };
+
+  const addManualClassToPending = () => {
+    const parts = manualClassInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setPendingNewClasses((prev) => mergeClassLabels([...prev, ...parts]));
+    setManualClassInput('');
+  };
+
+  const handleAddClassOnlySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const typedExtras = manualClassInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const additions = mergeClassLabels([...pendingNewClasses, ...typedExtras]);
+    if (additions.length === 0) return;
+
+    const existingLabels = classGroups.map((g) => g.gradeLevel);
+    const nextCatalog = mergeClassLabels([...existingLabels, ...additions]);
+    onUpdateInstitute?.({ classCatalog: nextCatalog });
+    setShowAddClassOnlyModal(false);
+    setPendingNewClasses([]);
+    setManualClassInput('');
+    setStatusNotice(
+      `Added ${additions.join(', ')}. Open ${additions.length === 1 ? 'it' : 'a class'} to add sections separately.`
+    );
+  };
+
+  const handleRemoveEmptyClass = (gradeLevel: string) => {
+    const key = gradeLevel.trim().toLowerCase();
+    const remaining = classGroups
+      .filter((g) => g.gradeLevel.trim().toLowerCase() !== key)
+      .map((g) => g.gradeLevel);
+    onUpdateInstitute?.({ classCatalog: remaining });
+    if (selectedClassGroup?.trim().toLowerCase() === key) {
+      setSelectedClassGroup(null);
+      setManagingSectionId(null);
+    }
+    setStatusNotice(`Removed empty class "${gradeLevel}".`);
+  };
+
+  // --- Section Handlers ---
   const openCreateClass = (defaultGradeLevel?: string) => {
     setEditingClassId(null);
     setClsGradeLevel(defaultGradeLevel || '');
+    setClsGradeLocked(Boolean(defaultGradeLevel));
     setClsSection('');
     setClsName('');
     setClsRoom('');
@@ -199,6 +311,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const openEditClass = (cls: ClassSection) => {
     setEditingClassId(cls.id);
     setClsGradeLevel(cls.gradeLevel);
+    setClsGradeLocked(false);
     setClsSection(cls.section);
     setClsName(cls.name);
     setClsRoom(cls.room);
@@ -389,20 +502,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
   // --- Student Handlers ---
   const studentClassGrades = useMemo(
-    () =>
-      Array.from(
-        new Set(bundle.classes.map((c) => (c.gradeLevel || '').trim()).filter(Boolean))
-      ).sort(),
-    [bundle.classes]
+    () => classGroups.map((g) => g.gradeLevel),
+    [classGroups]
   );
 
   const studentSectionOptions = useMemo(() => {
     const g = stuGradeLevel.trim().toLowerCase();
     if (!g) return bundle.classes;
-    const filtered = bundle.classes.filter(
+    return bundle.classes.filter(
       (c) => (c.gradeLevel || '').trim().toLowerCase() === g
     );
-    return filtered.length > 0 ? filtered : bundle.classes;
   }, [bundle.classes, stuGradeLevel]);
 
   const openCreateStudent = (preselectedClassId?: string) => {
@@ -728,7 +837,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl self-start">
           {(
             [
-              { id: 'classes', label: `Classes (${bundle.classes.length})`, icon: BookOpen },
+              { id: 'classes', label: `Classes (${classGroups.length})`, icon: BookOpen },
               { id: 'students', label: `Students (${bundle.students.length})`, icon: GraduationCap },
               { id: 'teachers', label: `Teachers (${bundle.teachers.length})`, icon: Users },
               { id: 'admins', label: `Admins (${bundle.admins?.length ?? 1})`, icon: ShieldCheck },
@@ -757,7 +866,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       </div>
 
       {statusNotice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3 animate-slide-down">
           <span>{statusNotice}</span>
           <button
             type="button"
@@ -770,7 +879,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       )}
 
       {errorNotice && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 flex items-center justify-between gap-3">
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 flex items-center justify-between gap-3 animate-slide-down">
           <span>{errorNotice}</span>
           <button
             type="button"
@@ -784,21 +893,21 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 1: CLASSES -> SECTIONS & SUBJECTS DRILLDOWN */}
       {tab === 'classes' && (
-        <div className="space-y-5">
+        <div key="tab-classes" className="space-y-5 animate-view-enter">
           {/* LEVEL 1: CLASSES LIST */}
           {!activeClassGroupObj && (
-            <>
+            <div key="classes-list" className="space-y-5 animate-subview-enter">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-[#526071]">
-                  Open a Class to manage its Sections, Students, per-section Subjects, and Faculty assignments.
+                  Add Classes first (PG, Class 1–12, or custom), then open a Class to add its Sections and configure subjects.
                 </p>
                 <button
                   type="button"
-                  onClick={() => openCreateClass()}
+                  onClick={openAddClassOnlyModal}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Add Class / Section</span>
+                  <span>Add Class</span>
                 </button>
               </div>
 
@@ -806,18 +915,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-3">
                   <BookOpen className="w-7 h-7 text-[#526071] mx-auto" />
                   <p className="text-sm font-semibold text-[#1E293B]">
-                    No classes or sections added yet
+                    No classes added yet
                   </p>
                   <p className="text-xs text-[#526071]">
-                    Create your first class and section to enroll students, customize subjects, and track attendance.
+                    Add PG, numbered classes (Class 1 – Class 12), or custom class names, then open each class to add sections.
                   </p>
                   <button
                     type="button"
-                    onClick={() => openCreateClass()}
+                    onClick={openAddClassOnlyModal}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add Class / Section</span>
+                    <span>Add Class</span>
                   </button>
                 </div>
               ) : (
@@ -834,7 +943,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     return (
                       <div
                         key={gradeLevel}
-                        className="bg-white rounded-2xl border border-[#E5DFD3] hover:border-[#1B4332]/50 transition-colors p-5 flex flex-col justify-between gap-4"
+                        className="bg-white rounded-2xl border border-[#E5DFD3] hover:border-[#1B4332]/50 card-interactive p-5 flex flex-col justify-between gap-4"
                       >
                         <div className="space-y-3">
                           <div className="flex items-start justify-between gap-2">
@@ -847,21 +956,36 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                 {gradeLevel}
                               </h3>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedClassGroup(gradeLevel);
-                                setManagingSectionId(null);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
-                            >
-                              <span>Open</span>
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              {sections.length === 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveEmptyClass(gradeLevel)}
+                                  className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                                  title={`Remove empty class ${gradeLevel}`}
+                                  aria-label={`Remove empty class ${gradeLevel}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedClassGroup(gradeLevel);
+                                  setManagingSectionId(null);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                              >
+                                <span>Open</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
                           <div className="text-xs font-mono text-[#526071] truncate">
-                            {sections.map((sec) => `Sec ${sec.section}`).join(' · ')}
+                            {sections.length > 0
+                              ? sections.map((sec) => `Sec ${sec.section}`).join(' · ')
+                              : 'No sections yet — open to add sections'}
                           </div>
 
                           <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E5DFD3] text-xs text-[#526071]">
@@ -884,12 +1008,15 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   })}
                 </div>
               )}
-            </>
+            </div>
           )}
 
           {/* LEVEL 2: OPENED CLASS -> SECTIONS + SUBJECTS */}
           {activeClassGroupObj && !managingSection && (
-            <div className="space-y-5">
+            <div
+              key={`class-${activeClassGroupObj.gradeLevel}`}
+              className="space-y-5 animate-view-enter"
+            >
               <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
                   <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs">
@@ -913,7 +1040,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   <p className="text-xs text-[#526071]">
                     {activeClassGroupObj.sections.length}{' '}
                     {activeClassGroupObj.sections.length === 1 ? 'Section' : 'Sections'} ·
-                    Manage section students or configure subjects separately in each section&apos;s Settings.
+                    Add sections separately and customize subjects in each section&apos;s Settings.
                   </p>
                 </div>
 
@@ -929,101 +1056,124 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {activeClassGroupObj.sections.map((cls) => {
-                  const teacher = bundle.teachers.find((t) => t.id === cls.classTeacherId);
-                  const studentCount = bundle.students.filter(
-                    (s) => s.classId === cls.id
-                  ).length;
-                  const displaySubjects = getEffectiveSectionSubjects(cls);
+              {activeClassGroupObj.sections.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-3">
+                  <BookOpen className="w-7 h-7 text-[#526071] mx-auto" />
+                  <p className="text-sm font-semibold text-[#1E293B]">
+                    No sections added in {activeClassGroupObj.gradeLevel} yet
+                  </p>
+                  <p className="text-xs text-[#526071]">
+                    Add a section (e.g., Section A, Section B) to assign a room, class teacher, subjects, and enroll students.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openCreateClass(activeClassGroupObj.gradeLevel)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add First Section</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {activeClassGroupObj.sections.map((cls) => {
+                    const teacher = bundle.teachers.find((t) => t.id === cls.classTeacherId);
+                    const studentCount = bundle.students.filter(
+                      (s) => s.classId === cls.id
+                    ).length;
+                    const displaySubjects = getEffectiveSectionSubjects(cls);
 
-                  return (
-                    <div
-                      key={cls.id}
-                      className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col justify-between gap-4"
-                    >
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <span className="font-mono text-[11px] text-[#1B4332] font-semibold">
-                              {cls.gradeLevel} · Sec {cls.section}
-                            </span>
-                            <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-0.5">
-                              {cls.name}
-                            </h3>
+                    return (
+                      <div
+                        key={cls.id}
+                        className="bg-white rounded-2xl border border-[#E5DFD3] card-interactive p-5 flex flex-col justify-between gap-4"
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <span className="font-mono text-[11px] text-[#1B4332] font-semibold">
+                                {cls.gradeLevel} · Sec {cls.section}
+                              </span>
+                              <h3 className="font-display text-lg font-semibold text-[#1E293B] mt-0.5">
+                                {cls.name}
+                              </h3>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditClass(cls)}
+                                className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
+                                title="Edit section"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteClass(cls.id);
+                                  setStatusNotice(`Removed section "${cls.name}".`);
+                                }}
+                                className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
+                                title="Delete section"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditClass(cls)}
-                              className="p-1.5 rounded-lg text-[#526071] hover:text-[#1B4332] hover:bg-[#FAF8F4]"
-                              title="Edit section"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onDeleteClass(cls.id);
-                                setStatusNotice(`Removed section "${cls.name}".`);
-                              }}
-                              className="p-1.5 rounded-lg text-[#526071] hover:text-red-700 hover:bg-red-50"
-                              title="Delete section"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+
+                          <div className="mt-3 space-y-1.5 text-xs text-[#526071]">
+                            <div>
+                              Room: <strong className="text-[#1E293B]">{cls.room || '—'}</strong> ·{' '}
+                              <strong className="text-[#1E293B]">{studentCount}</strong> students
+                            </div>
+                            <div>
+                              Class Teacher:{' '}
+                              <strong className="text-[#1E293B]">
+                                {teacher?.fullName || 'Not assigned'}
+                              </strong>
+                            </div>
+                            <div className="pt-1 text-[11px] leading-relaxed">
+                              Subjects ({displaySubjects.length}):{' '}
+                              <strong className="text-[#1E293B]">
+                                {displaySubjects.join(', ')}
+                              </strong>
+                            </div>
                           </div>
                         </div>
 
-                        <div className="mt-3 space-y-1.5 text-xs text-[#526071]">
-                          <div>
-                            Room: <strong className="text-[#1E293B]">{cls.room || '—'}</strong> ·{' '}
-                            <strong className="text-[#1E293B]">{studentCount}</strong> students
-                          </div>
-                          <div>
-                            Class Teacher:{' '}
-                            <strong className="text-[#1E293B]">
-                              {teacher?.fullName || 'Not assigned'}
-                            </strong>
-                          </div>
-                          <div className="pt-1 text-[11px] leading-relaxed">
-                            Subjects ({displaySubjects.length}):{' '}
-                            <strong className="text-[#1E293B]">
-                              {displaySubjects.join(', ')}
-                            </strong>
-                          </div>
+                        <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setManagingSectionId(cls.id)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-2 text-xs font-semibold text-[#FAF8F4]"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            <span>Manage Students ({studentCount})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openSectionSettings(cls)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B]"
+                            title="Section Settings & Subjects"
+                          >
+                            <Settings className="w-3.5 h-3.5 text-[#1B4332]" />
+                            <span>Settings</span>
+                          </button>
                         </div>
                       </div>
-
-                      <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setManagingSectionId(cls.id)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-2 text-xs font-semibold text-[#FAF8F4]"
-                        >
-                          <Users className="w-3.5 h-3.5" />
-                          <span>Manage Students ({studentCount})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openSectionSettings(cls)}
-                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B]"
-                          title="Section Settings & Subjects"
-                        >
-                          <Settings className="w-3.5 h-3.5 text-[#1B4332]" />
-                          <span>Settings</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
           {/* LEVEL 3: SECTION -> MANAGE STUDENTS ROSTER */}
           {activeClassGroupObj && managingSection && (
-            <div className="space-y-5">
+            <div
+              key={`section-${managingSection.id}`}
+              className="space-y-5 animate-view-enter"
+            >
               <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
                   <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs flex-wrap">
@@ -1194,11 +1344,174 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         </div>
       )}
 
-      {/* SHARED CLASS/SECTION CREATE & EDIT MODAL */}
+      {/* ADD CLASS ONLY MODAL (PG / Numbered Classes 1–12 / Manual Entry) */}
+      <FormModal
+        open={showAddClassOnlyModal}
+        onClose={() => setShowAddClassOnlyModal(false)}
+        title="Add Class"
+        subtitle="Add classes only. Open any added class afterward to create its sections."
+        size="lg"
+      >
+        <form onSubmit={handleAddClassOnlySubmit} className="space-y-5">
+          {/* PG & Early Years */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-[#1E293B]">
+              Early Years / PG Options
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {EARLY_YEARS_CLASS_OPTIONS.map((label) => {
+                const exists = classGroups.some(
+                  (g) => g.gradeLevel.toLowerCase() === label.toLowerCase()
+                );
+                const selected = pendingNewClasses.some(
+                  (p) => p.toLowerCase() === label.toLowerCase()
+                );
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={exists}
+                    onClick={() => togglePendingNewClass(label)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                      exists
+                        ? 'border-[#E5DFD3] bg-[#F3EFE6] text-[#526071] opacity-60 cursor-not-allowed'
+                        : selected
+                        ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                        : 'border-[#E5DFD3] bg-white hover:border-[#1B4332] text-[#1E293B]'
+                    }`}
+                  >
+                    {selected && <Check className="w-3.5 h-3.5" />}
+                    <span>{label}</span>
+                    {exists && <span className="text-[10px]">(Added)</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Numbered Classes 1 to 12 */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-[#1E293B]">
+              Add by Class Number (1 – 12)
+            </label>
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+              {NUMBERED_CLASS_OPTIONS.map((label) => {
+                const exists = classGroups.some(
+                  (g) => g.gradeLevel.toLowerCase() === label.toLowerCase()
+                );
+                const selected = pendingNewClasses.some(
+                  (p) => p.toLowerCase() === label.toLowerCase()
+                );
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={exists}
+                    onClick={() => togglePendingNewClass(label)}
+                    className={`inline-flex items-center justify-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                      exists
+                        ? 'border-[#E5DFD3] bg-[#F3EFE6] text-[#526071] opacity-60 cursor-not-allowed'
+                        : selected
+                        ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                        : 'border-[#E5DFD3] bg-white hover:border-[#1B4332] text-[#1E293B]'
+                    }`}
+                  >
+                    {selected && <Check className="w-3.5 h-3.5" />}
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Add Manually */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-[#1E293B]">
+              Add Class Manually
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={manualClassInput}
+                onChange={(e) => setManualClassInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addManualClassToPending();
+                  }
+                }}
+                placeholder="e.g., O-Levels, Matric Part 1, Hifz..."
+                className="flex-1 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+              />
+              <button
+                type="button"
+                onClick={addManualClassToPending}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add</span>
+              </button>
+            </div>
+          </div>
+
+          {pendingNewClasses.length > 0 && (
+            <div className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2">
+              <div className="text-[11px] font-medium text-[#526071]">
+                Classes to create ({pendingNewClasses.length}):
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {pendingNewClasses.map((clsLabel) => (
+                  <span
+                    key={clsLabel}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#1B4332]/25 bg-[#FAF8F4] px-2.5 py-1 text-xs font-semibold text-[#1B4332]"
+                  >
+                    <span>{clsLabel}</span>
+                    <button
+                      type="button"
+                      onClick={() => togglePendingNewClass(clsLabel)}
+                      className="text-[#526071] hover:text-red-700"
+                      aria-label={`Remove ${clsLabel}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+            <button
+              type="button"
+              onClick={() => setShowAddClassOnlyModal(false)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={pendingNewClasses.length === 0 && !manualClassInput.trim()}
+              className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 text-xs font-semibold text-[#FAF8F4]"
+            >
+              {pendingNewClasses.length > 1
+                ? `Add ${pendingNewClasses.length} Classes`
+                : 'Add Class'}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      {/* SECTION CREATE & EDIT MODAL */}
       <FormModal
         open={showClassForm}
         onClose={() => setShowClassForm(false)}
-        title={editingClassId ? 'Edit Class & Section' : 'Create New Class & Section'}
+        title={
+          editingClassId
+            ? `Edit Section · ${clsGradeLevel}`
+            : clsGradeLocked
+            ? `Add Section · ${clsGradeLevel}`
+            : 'Add Section'
+        }
         subtitle="Urdu and English are prefilled for each section. Add or edit subjects separately per section."
         size="lg"
       >
@@ -1206,16 +1519,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
-                Class / Grade Level
+                Class
               </label>
-              <input
-                type="text"
-                required
-                value={clsGradeLevel}
-                onChange={(e) => setClsGradeLevel(e.target.value)}
-                placeholder="Grade 10"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-              />
+              {clsGradeLocked && !editingClassId ? (
+                <div className="w-full rounded-xl border border-[#E5DFD3] bg-[#F3EFE6]/60 px-3 py-2 text-sm font-semibold text-[#1E293B]">
+                  {clsGradeLevel}
+                </div>
+              ) : (
+                <input
+                  type="text"
+                  required
+                  value={clsGradeLevel}
+                  onChange={(e) => setClsGradeLevel(e.target.value)}
+                  placeholder="Class 11"
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                />
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
@@ -1239,7 +1558,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 placeholder={
                   clsGradeLevel && clsSection
                     ? `${clsGradeLevel} - Section ${clsSection}`
-                    : 'Grade 10 - Section A'
+                    : 'Class 11 - Section A'
                 }
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               />
@@ -1298,7 +1617,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               type="submit"
               className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
             >
-              Save Class & Section
+              {editingClassId ? 'Save Section' : 'Add Section'}
             </button>
           </div>
         </form>
@@ -1379,7 +1698,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 2: STUDENTS & PARENTS */}
       {tab === 'students' && (
-        <div className="space-y-5">
+        <div key="tab-students" className="space-y-5 animate-view-enter">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5 flex-1">
               <div className="relative w-full sm:w-64">
@@ -1438,7 +1757,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5DFD3] text-sm">
+                <tbody
+                  key={`stu-rows-${stuFilterClassId}`}
+                  className="divide-y divide-[#E5DFD3] text-sm animate-fade-in"
+                >
                   {filteredStudents.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-10 px-4 text-center space-y-2">
@@ -1618,7 +1940,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 3: TEACHERS */}
       {tab === 'teachers' && (
-        <div className="space-y-5">
+        <div key="tab-teachers" className="space-y-5 animate-view-enter">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1.5">
               <p className="text-xs text-[#526071]">
@@ -1927,7 +2249,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 4: ADMINS & PRINCIPALS */}
       {tab === 'admins' && (
-        <div className="space-y-5">
+        <div key="tab-admins" className="space-y-5 animate-view-enter">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-[#526071]">
               Manage Principal, Vice Principal, Bursar, and Administrator accounts for {bundle.institute.name}.
@@ -2138,7 +2460,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   const firstSec = bundle.classes.find(
                     (c) => (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
                   );
-                  if (firstSec) setStuClassId(firstSec.id);
+                  setStuClassId(firstSec ? firstSec.id : '');
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
@@ -2157,11 +2479,15 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 onChange={(e) => setStuClassId(e.target.value)}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
-                {studentSectionOptions.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    Sec {c.section} ({c.name})
-                  </option>
-                ))}
+                {studentSectionOptions.length === 0 ? (
+                  <option value="">No sections in {stuGradeLevel || 'class'}</option>
+                ) : (
+                  studentSectionOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Sec {c.section} ({c.name})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
             <div>

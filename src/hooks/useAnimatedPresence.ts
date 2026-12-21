@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 
-export function useAnimatedPresence(open: boolean, exitDurationMs = 150) {
+export function useAnimatedPresence(
+  open: boolean,
+  exitDurationMs = 150,
+  variant: 'popup' | 'command' = 'popup'
+) {
   const [mounted, setMounted] = useState(open);
   const [state, setState] = useState<'enter' | 'exit'>(open ? 'enter' : 'exit');
 
@@ -31,12 +35,15 @@ export function useAnimatedPresence(open: boolean, exitDurationMs = 150) {
     return () => window.clearTimeout(timer);
   }, [open, mounted, exitDurationMs]);
 
+  const panelEnter = variant === 'command' ? 'animate-command-in' : 'animate-popup-in';
+  const panelExit = variant === 'command' ? 'animate-command-out' : 'animate-popup-out';
+
   return {
     mounted,
     state,
     backdropClass:
       state === 'enter' ? 'animate-popup-backdrop-in' : 'animate-popup-backdrop-out',
-    panelClass: state === 'enter' ? 'animate-popup-in' : 'animate-popup-out',
+    panelClass: state === 'enter' ? panelEnter : panelExit,
   };
 }
 

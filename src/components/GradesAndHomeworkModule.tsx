@@ -790,7 +790,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       </div>
 
       {testNotice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3 animate-slide-down">
           <span>{testNotice}</span>
           <button
             type="button"
@@ -962,7 +962,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* SUBTAB 1: Gradebook & Automated Report Cards */}
       {subTab === 'gradebook' && (
-        <div className="space-y-6">
+        <div key="subtab-gradebook" className="space-y-6 animate-view-enter">
           {/* Quick Automated Report Card Exporter Strip */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -989,7 +989,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 No students match your current class or search filter.
               </div>
             ) : (
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div
+              key={showAllReportCards ? 'cards-all' : 'cards-top6'}
+              className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 animate-subview-enter"
+            >
               {visibleReportCardStudents.map((stu) => {
                   const stuGrades = bundle.grades.filter(
                     (g) => g.studentId === stu.id && (selectedTerm === 'all' || g.term === selectedTerm)
@@ -1078,7 +1081,10 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     {canEdit && <th className="py-3 px-4 text-right">Action</th>}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5DFD3] text-sm">
+                <tbody
+                  key={`grades-page-${page}-${selectedClassId}-${selectedTerm}-${selectedSubjectFilter}`}
+                  className="divide-y divide-[#E5DFD3] text-sm animate-fade-in"
+                >
                   {pagedGrades.length === 0 ? (
                     <tr>
                       <td colSpan={canEdit ? 7 : 6} className="py-10 px-4 text-center space-y-2.5">
@@ -1202,7 +1208,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* SUBTAB 2: Admin Class & Section Testing Reports + Batch Test Builder */}
       {subTab === 'testing' && (
-        <div className="space-y-5">
+        <div key="subtab-testing" className="space-y-5 animate-view-enter">
           <FormModal
             isOpen={showClassTestForm && canEdit}
             onClose={() => setShowClassTestForm(false)}
@@ -1570,7 +1576,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* SUBTAB 3: Homework Assignments */}
       {subTab === 'homework' && (
-        <div className="space-y-4 animate-view-enter">
+        <div key="subtab-homework" className="space-y-4 animate-view-enter">
           <FormModal
             isOpen={showAddHw && canEdit}
             onClose={() => {
@@ -1865,7 +1871,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     </div>
 
                     {canEdit && reviewingHwId === hw.id && (
-                      <div className="pt-3 border-t border-[#E5DFD3] space-y-2 animate-view-enter">
+                      <div className="pt-3 border-t border-[#E5DFD3] space-y-2 animate-slide-down">
                         <div className="text-[11px] font-semibold text-[#526071]">
                           Student Submission Review
                         </div>

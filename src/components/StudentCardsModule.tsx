@@ -523,7 +523,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
           </div>
 
           {uploadError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 flex items-center justify-between gap-2">
+            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 flex items-center justify-between gap-2 animate-slide-down">
               <span>{uploadError}</span>
               <button
                 type="button"
@@ -557,6 +557,10 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </div>
           ) : (
             <div className="flex justify-center py-4">
+              <div
+                key={`card-${activeStudent.id}-${template}-${showBack ? 'back' : 'front'}`}
+                className="w-full flex justify-center animate-card-swap"
+              >
               {!showBack ? (
                 <div
                   className={`w-full ${
@@ -647,6 +651,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                   </p>
                 </div>
               )}
+              </div>
             </div>
           )}
         </section>

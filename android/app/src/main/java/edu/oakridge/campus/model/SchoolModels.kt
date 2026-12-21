@@ -21,7 +21,8 @@ data class Institute(
     val phone: String = "",
     val email: String = "",
     val academicYear: String = "",
-    val logoUrl: String = ""
+    val logoUrl: String = "",
+    val classCatalog: List<String> = emptyList()
 )
 
 data class SessionUser(
