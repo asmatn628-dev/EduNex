@@ -943,8 +943,14 @@ export function applyInstituteMutation(
             bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'Not Set'),
             dob: String(rec.dob || existing?.dob || '2010-01-01'),
             address: String(rec.address ?? existing?.address ?? ''),
-            photoUrl: rec.photoUrl ? String(rec.photoUrl) : existing?.photoUrl,
-            photoKey: rec.photoKey ? String(rec.photoKey) : existing?.photoKey,
+            photoUrl:
+              rec.photoUrl !== undefined
+                ? String(rec.photoUrl).trim() || undefined
+                : existing?.photoUrl,
+            photoKey:
+              rec.photoKey !== undefined
+                ? String(rec.photoKey).trim() || undefined
+                : existing?.photoKey,
             status: rec.status === 'inactive' ? 'inactive' : 'active',
           },
           { keepEmptyStrings: ['guardianEmail', 'guardianPhone', 'address'] }

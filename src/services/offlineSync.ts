@@ -708,17 +708,25 @@ export function applyOptimisticMutation(
       const rec = p as unknown as StudentRecord;
       const id = rec.id || `stu-${Date.now()}`;
       const idx = next.students.findIndex((s) => s.id === id);
+      const nextPhotoUrl =
+        rec.photoUrl !== undefined ? String(rec.photoUrl).trim() || undefined : undefined;
+      const nextPhotoKey =
+        rec.photoKey !== undefined ? String(rec.photoKey).trim() || undefined : undefined;
       if (idx >= 0) {
         const prev = next.students[idx];
         next.students[idx] = {
           ...prev,
           ...rec,
+          photoUrl: rec.photoUrl !== undefined ? nextPhotoUrl : prev.photoUrl,
+          photoKey: rec.photoKey !== undefined ? nextPhotoKey : prev.photoKey,
           bloodGroup: rec.bloodGroup || prev.bloodGroup || 'Not Set',
           id,
         };
       } else {
         next.students.push({
           ...rec,
+          photoUrl: nextPhotoUrl,
+          photoKey: nextPhotoKey,
           instituteId: bundle.institute.id,
           bloodGroup: rec.bloodGroup || 'Not Set',
           id,

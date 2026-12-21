@@ -7,6 +7,7 @@ import type {
 } from '../types/school';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
+import { StudentPhotoPicker } from './StudentPhotoPicker';
 import { BLOOD_GROUP_OPTIONS, DEFAULT_BLOOD_GROUP } from '../utils/bloodGroups';
 import {
   EARLY_YEARS_CLASS_OPTIONS,
@@ -38,6 +39,7 @@ export interface QuickAddEntityModalProps {
   bundle: InstituteBundle;
   presetGradeLevel?: string;
   presetClassId?: string;
+  token?: string | null;
   onClose: () => void;
   onEnqueueMutation: (
     type: PendingSyncMutation['type'],
@@ -54,6 +56,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   bundle,
   presetGradeLevel,
   presetClassId,
+  token,
   onClose,
   onEnqueueMutation,
   onCreated,
@@ -100,6 +103,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [stuGuardianName, setStuGuardianName] = useState('');
   const [stuGuardianPhone, setStuGuardianPhone] = useState('');
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
+  const [stuPhotoUrl, setStuPhotoUrl] = useState('');
+  const [stuPhotoKey, setStuPhotoKey] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -147,6 +152,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setStuGuardianName('');
       setStuGuardianPhone('');
       setStuBloodGroup(DEFAULT_BLOOD_GROUP);
+      setStuPhotoUrl('');
+      setStuPhotoKey('');
     }
   }, [open, mode, presetGradeLevel, presetClassId, orderedClasses, bundle.classes, bundle.students]);
 
@@ -287,6 +294,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           guardianName: stuGuardianName.trim() || 'Parent',
           guardianPhone: stuGuardianPhone.trim(),
           bloodGroup: stuBloodGroup || DEFAULT_BLOOD_GROUP,
+          photoUrl: stuPhotoUrl,
+          photoKey: stuPhotoKey,
           status: 'active',
         },
         `Student "${fullName}" added.`,
@@ -929,6 +938,19 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                     />
                   </div>
                 </div>
+              )}
+              {bundle.classes.length > 0 && (
+                <StudentPhotoPicker
+                  compact
+                  name={stuFullName}
+                  photoUrl={stuPhotoUrl}
+                  photoKey={stuPhotoKey}
+                  token={token}
+                  onChange={(next) => {
+                    setStuPhotoUrl(next.photoUrl);
+                    setStuPhotoKey(next.photoKey);
+                  }}
+                />
               )}
             </div>
           )}

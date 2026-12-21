@@ -1,7 +1,11 @@
 package edu.oakridge.campus.ui
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
@@ -17,6 +21,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,7 +41,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -386,39 +395,26 @@ fun CampusApp() {
             payload = payload,
             queuedAt = java.time.Instant.now().toString()
         )
-        scope.launch {
-            runCatching {
-                repo.queueAndSync(
-                    token = currentAuth.token,
-                    instituteId = currentAuth.user.instituteId,
-                    userId = currentAuth.user.id,
-                    mutation = mut,
-                    currentBundle = currentBundle,
-                    actorName = currentAuth.user.displayName
-                )
-            }.onSuccess { (nextBundle, nextPending) ->
-                bundle = nextBundle
-                pendingCount = nextPending
-                onConfirmed?.invoke()
-                if (!notice.isNullOrBlank()) {
-                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
-                }
-            }.onFailure { err ->
-                if (err is UnauthorizedException) {
-                    handleUnauthorized()
-                } else {
-                    Toast.makeText(context, err.message ?: "Saved locally", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
+        val (optimistic, nextPending) = repo.queueOnly(
+            instituteId = currentAuth.user.instituteId,
+            userId = currentAuth.user.id,
+            mutation = mut,
+            currentBundle = currentBundle,
+            actorName = currentAuth.user.displayName
+        )
+        bundle = optimistic
+        pendingCount = nextPending
+        onConfirmed?.invoke()
+        val msg = if (!notice.isNullOrBlank()) "$notice (Pending sync)" else "Saved to pending sync."
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 
     fun commitConfirmedMutation(conf: PendingConfirmation) {
         commitMutation(conf.type, conf.payload, conf.notice, conf.onConfirmed)
     }
 
-    // Validate restored session + flush offline queue in background
-    LaunchedEffect(Unit) {
+    // Validate restored session + flush offline queue in background + auto-sync every 5 minutes
+    LaunchedEffect(auth?.token) {
         val restored = auth ?: return@LaunchedEffect
         runCatching {
             val refreshed = repo.refreshSessionMe(restored.token)
@@ -436,6 +432,23 @@ fun CampusApp() {
         }.onFailure { err ->
             if (err is UnauthorizedException) {
                 handleUnauthorized()
+            }
+        }
+        while (true) {
+            delay(5 * 60 * 1000L)
+            val activeAuth = auth ?: break
+            runCatching {
+                val (synced, remaining) = repo.flushPending(
+                    activeAuth.token,
+                    activeAuth.user.instituteId,
+                    activeAuth.user.id
+                )
+                if (synced != null) bundle = synced
+                pendingCount = remaining
+            }.onFailure { err ->
+                if (err is UnauthorizedException) {
+                    handleUnauthorized()
+                }
             }
         }
     }
@@ -1116,6 +1129,8 @@ fun CampusApp() {
     var stuPhoneDraft by remember { mutableStateOf("") }
     var stuGuardianNameDraft by remember { mutableStateOf("") }
     var stuGuardianPhoneDraft by remember { mutableStateOf("") }
+    var stuPhotoUrlDraft by remember { mutableStateOf("") }
+    var stuPhotoKeyDraft by remember { mutableStateOf("") }
 
     // 5. Teacher modal (with multi-select Subjects from Classes + Assign Class Teacher sections)
     var showTeacherDialog by remember { mutableStateOf(false) }
@@ -1140,6 +1155,24 @@ fun CampusApp() {
     var grdAssessDraft by remember { mutableStateOf("") }
     var grdScoreDraft by remember { mutableStateOf("85") }
     var grdMaxDraft by remember { mutableStateOf("100") }
+
+    // 7b. Multi-subject Class Test modal (with per-subject total marks + auto-fill from previous test)
+    var showClassTestDialog by remember { mutableStateOf(false) }
+    var testGradeDraft by remember { mutableStateOf("") }
+    var testClassIdDraft by remember { mutableStateOf("") }
+    var testNameDraft by remember { mutableStateOf("") }
+    var testDateDraft by remember { mutableStateOf(LocalDate.now().toString()) }
+    var testTermDraft by remember { mutableStateOf("Term 1") }
+    var testSubjectsDraft by remember { mutableStateOf<List<String>>(emptyList()) }
+    var testMaxScoresDraft by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var testCustomSubjectDraft by remember { mutableStateOf("") }
+    var testScoreMapDraft by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var testAutoFillHint by remember { mutableStateOf<String?>(null) }
+
+    // 7c. Student/Teacher Overview & Pending Sync dialogs
+    var overviewStudentId by remember { mutableStateOf<String?>(null) }
+    var overviewTeacherId by remember { mutableStateOf<String?>(null) }
+    var showPendingSyncDialog by remember { mutableStateOf(false) }
 
     // 8. Homework Add modal
     var showHomeworkDialog by remember { mutableStateOf(false) }
@@ -1200,6 +1233,8 @@ fun CampusApp() {
             stuPhoneDraft = stu.phone
             stuGuardianNameDraft = stu.guardianName
             stuGuardianPhoneDraft = stu.guardianPhone
+            stuPhotoUrlDraft = stu.photoUrl
+            stuPhotoKeyDraft = stu.photoKey
         } else {
             val targetCls = presetClassId?.let { id -> currentBundle.classes.find { it.id == id } }
             editingStudentId = null
@@ -1217,8 +1252,69 @@ fun CampusApp() {
             stuPhoneDraft = ""
             stuGuardianNameDraft = ""
             stuGuardianPhoneDraft = ""
+            stuPhotoUrlDraft = ""
+            stuPhotoKeyDraft = ""
         }
         showStudentDialog = true
+    }
+
+    fun applyPreviousTestTemplate(classId: String) {
+        val sec = currentBundle.classes.find { it.id == classId }
+        val sectionTests = currentBundle.grades
+            .filter { it.classId == classId && !it.assessmentType.equals("homework", ignoreCase = true) }
+        val pool = if (sectionTests.isNotEmpty()) {
+            sectionTests
+        } else {
+            currentBundle.grades.filter { !it.assessmentType.equals("homework", ignoreCase = true) }
+        }
+        val latest = pool
+            .groupBy { "${it.gradedAt}::${it.assessmentName.lowercase()}" }
+            .values
+            .sortedByDescending { list -> list.maxOfOrNull { it.gradedAt } ?: "" }
+            .firstOrNull()
+
+        if (!latest.isNullOrEmpty()) {
+            val subjects = latest.map { it.subject.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+            val maxMap = mutableMapOf<String, String>()
+            subjects.forEach { sub ->
+                val rec = latest.firstOrNull { it.subject.equals(sub, ignoreCase = true) }
+                val mx = rec?.maxScore ?: 100.0
+                maxMap[sub] = if (mx % 1.0 == 0.0) mx.toInt().toString() else mx.toString()
+            }
+            testSubjectsDraft = subjects
+            testMaxScoresDraft = maxMap
+            val srcName = latest.first().assessmentName
+            testAutoFillHint = if (sectionTests.isNotEmpty()) {
+                "Auto-filled from previous test \"$srcName\"."
+            } else {
+                "Auto-filled from latest campus test \"$srcName\"."
+            }
+        } else {
+            val defaults = getEffectiveSectionSubjects(sec)
+            testSubjectsDraft = defaults
+            testMaxScoresDraft = defaults.associateWith { "100" }
+            testAutoFillHint = null
+        }
+    }
+
+    fun openClassTestBuilder(preferredClassId: String? = null) {
+        val targetCls = preferredClassId?.let { id -> currentBundle.classes.find { it.id == id } }
+            ?: currentBundle.classes.firstOrNull()
+        testGradeDraft = targetCls?.gradeLevel.orEmpty()
+        testClassIdDraft = targetCls?.id.orEmpty()
+        testNameDraft = ""
+        testDateDraft = LocalDate.now().toString()
+        testTermDraft = "Term 1"
+        testCustomSubjectDraft = ""
+        testScoreMapDraft = emptyMap()
+        if (targetCls != null) {
+            applyPreviousTestTemplate(targetCls.id)
+        } else {
+            testSubjectsDraft = DEFAULT_SECTION_SUBJECTS
+            testMaxScoresDraft = DEFAULT_SECTION_SUBJECTS.associateWith { "100" }
+            testAutoFillHint = null
+        }
+        showClassTestDialog = true
     }
 
     fun openTeacherEditor(
@@ -1567,6 +1663,295 @@ fun CampusApp() {
         )
     }
 
+    if (showClassTestDialog) {
+        val gradeOptions = allClassLabels
+        val sectionOptions = if (testGradeDraft.isBlank()) {
+            emptyList()
+        } else {
+            currentBundle.classes.filter { it.gradeLevel.trim().equals(testGradeDraft.trim(), ignoreCase = true) }
+        }
+        val selectedSectionObj = currentBundle.classes.find { it.id == testClassIdDraft }
+        val subjectPool = normalizeSubjectList(
+            getEffectiveSectionSubjects(selectedSectionObj) + SUGGESTED_SUBJECTS + testSubjectsDraft
+        )
+        val sectionStudents = currentBundle.students.filter { it.classId == testClassIdDraft }
+        var testClassExpanded by remember { mutableStateOf(false) }
+        var testSecExpanded by remember { mutableStateOf(false) }
+
+        EduNexPopupDialog(
+            onDismissRequest = { showClassTestDialog = false },
+            title = { Text("New Class Test") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!testAutoFillHint.isNullOrBlank()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                testAutoFillHint.orEmpty(),
+                                modifier = Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ForestGreen
+                            )
+                        }
+                    }
+
+                    // Separate Class selector
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = testGradeDraft,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Class") },
+                            placeholder = { Text("Select Class") },
+                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Class") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clickable(enabled = gradeOptions.isNotEmpty()) { testClassExpanded = true }
+                        )
+                        DropdownMenu(
+                            expanded = testClassExpanded,
+                            onDismissRequest = { testClassExpanded = false }
+                        ) {
+                            gradeOptions.forEach { g ->
+                                DropdownMenuItem(
+                                    text = { Text(g) },
+                                    onClick = {
+                                        testClassExpanded = false
+                                        testGradeDraft = g
+                                        val matching = currentBundle.classes.filter {
+                                            it.gradeLevel.trim().equals(g.trim(), ignoreCase = true)
+                                        }
+                                        val nextId = if (matching.size == 1) matching.first().id else ""
+                                        testClassIdDraft = nextId
+                                        if (nextId.isNotBlank()) applyPreviousTestTemplate(nextId)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Separate Section selector
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = selectedSectionObj?.section.orEmpty(),
+                            onValueChange = {},
+                            readOnly = true,
+                            enabled = testGradeDraft.isNotBlank(),
+                            label = { Text("Section") },
+                            placeholder = { Text("Select Section") },
+                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Section") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (testGradeDraft.isNotBlank() && sectionOptions.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clickable { testSecExpanded = true }
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = testSecExpanded,
+                            onDismissRequest = { testSecExpanded = false }
+                        ) {
+                            sectionOptions.forEach { sec ->
+                                DropdownMenuItem(
+                                    text = { Text(if (sec.room.isNotBlank()) "${sec.section} · ${sec.room}" else sec.section) },
+                                    onClick = {
+                                        testSecExpanded = false
+                                        testClassIdDraft = sec.id
+                                        applyPreviousTestTemplate(sec.id)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = testNameDraft,
+                        onValueChange = { testNameDraft = it },
+                        label = { Text("Test Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = testDateDraft,
+                            onValueChange = { testDateDraft = it },
+                            label = { Text("Date") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = testTermDraft,
+                            onValueChange = { testTermDraft = it },
+                            label = { Text("Term") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Text("Subjects for this Test", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        subjectPool.forEach { sub ->
+                            val picked = testSubjectsDraft.any { it.equals(sub, ignoreCase = true) }
+                            FilterChip(
+                                selected = picked,
+                                onClick = {
+                                    if (picked) {
+                                        testSubjectsDraft = testSubjectsDraft.filterNot { it.equals(sub, ignoreCase = true) }
+                                    } else {
+                                        testSubjectsDraft = testSubjectsDraft + sub
+                                        if (!testMaxScoresDraft.containsKey(sub)) {
+                                            testMaxScoresDraft = testMaxScoresDraft + (sub to "100")
+                                        }
+                                    }
+                                },
+                                label = { Text(sub) }
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = testCustomSubjectDraft,
+                            onValueChange = { testCustomSubjectDraft = it },
+                            label = { Text("Custom Subject") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val trimmed = testCustomSubjectDraft.trim()
+                                if (trimmed.isNotEmpty() && testSubjectsDraft.none { it.equals(trimmed, ignoreCase = true) }) {
+                                    testSubjectsDraft = testSubjectsDraft + trimmed
+                                    testMaxScoresDraft = testMaxScoresDraft + (trimmed to "100")
+                                }
+                                testCustomSubjectDraft = ""
+                            }
+                        ) {
+                            Text("+ Add")
+                        }
+                    }
+
+                    if (testSubjectsDraft.isNotEmpty()) {
+                        Text("Total Marks per Subject", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                        testSubjectsDraft.forEach { sub ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(sub, fontWeight = FontWeight.Medium, color = SlateInk, modifier = Modifier.weight(1f))
+                                OutlinedTextField(
+                                    value = testMaxScoresDraft[sub] ?: "100",
+                                    onValueChange = { v ->
+                                        testMaxScoresDraft = testMaxScoresDraft + (sub to v)
+                                    },
+                                    label = { Text("Total") },
+                                    singleLine = true,
+                                    modifier = Modifier.width(100.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (sectionStudents.isNotEmpty() && testSubjectsDraft.isNotEmpty()) {
+                        Text("Student Marks (Optional now)", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                        sectionStudents.forEach { stu ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text("${stu.rollNo} · ${stu.fullName}", fontWeight = FontWeight.SemiBold, color = SlateInk)
+                                    testSubjectsDraft.forEach { sub ->
+                                        val key = "${stu.id}::${sub.lowercase()}"
+                                        val mx = testMaxScoresDraft[sub] ?: "100"
+                                        OutlinedTextField(
+                                            value = testScoreMapDraft[key].orEmpty(),
+                                            onValueChange = { v ->
+                                                testScoreMapDraft = testScoreMapDraft + (key to v)
+                                            },
+                                            label = { Text("$sub (/$mx)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = testClassIdDraft.isNotBlank() && testNameDraft.isNotBlank() && testSubjectsDraft.isNotEmpty(),
+                    onClick = {
+                        val entries = mutableListOf<Map<String, Any?>>()
+                        sectionStudents.forEach { stu ->
+                            testSubjectsDraft.forEach { sub ->
+                                val key = "${stu.id}::${sub.lowercase()}"
+                                val rawScore = testScoreMapDraft[key]?.trim().orEmpty()
+                                val scoreVal = rawScore.toDoubleOrNull()
+                                val maxVal = (testMaxScoresDraft[sub]?.toDoubleOrNull() ?: 100.0).coerceAtLeast(1.0)
+                                if (scoreVal != null) {
+                                    entries.add(
+                                        mapOf(
+                                            "id" to "grd-${System.currentTimeMillis()}-${stu.id}-${sub.lowercase().replace(Regex("[^a-z0-9]"), "")}",
+                                            "studentId" to stu.id,
+                                            "classId" to testClassIdDraft,
+                                            "subject" to sub,
+                                            "assessmentName" to testNameDraft.trim(),
+                                            "assessmentType" to "test",
+                                            "term" to testTermDraft.trim().ifBlank { "Term 1" },
+                                            "score" to scoreVal.coerceIn(0.0, maxVal),
+                                            "maxScore" to maxVal,
+                                            "gradedAt" to testDateDraft.trim().ifBlank { LocalDate.now().toString() }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        if (entries.isEmpty()) {
+                            Toast.makeText(context, "Enter at least one student mark to save the test.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showClassTestDialog = false
+                            requestConfirmation(
+                                title = "Save Class Test?",
+                                message = "Save ${entries.size} mark entries for \"${testNameDraft.trim()}\" across ${testSubjectsDraft.size} subject(s)?",
+                                type = "UPSERT_BATCH_GRADES",
+                                payload = mapOf("entries" to entries),
+                                notice = "Class test saved."
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                ) { Text("Save Test", color = WarmCream) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClassTestDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showHomeworkDialog) {
         val hwSection = currentBundle.classes.find { it.id == hwClassIdDraft }
         val hwSubjects = getEffectiveSectionSubjects(hwSection)
@@ -1846,6 +2231,31 @@ fun CampusApp() {
         var classDropdownExpanded by remember { mutableStateOf(false) }
         var sectionDropdownExpanded by remember { mutableStateOf(false) }
         var bloodDropdownExpanded by remember { mutableStateOf(false) }
+        val photoPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri != null) {
+                val compressed = PdfAndWhatsAppUtils.compressImageUriToDataUrl(context, uri)
+                if (compressed != null) {
+                    stuPhotoUrlDraft = compressed
+                    stuPhotoKeyDraft = ""
+                } else {
+                    Toast.makeText(context, "Could not load selected photo.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val previewBitmap = remember(stuPhotoUrlDraft) {
+            if (stuPhotoUrlDraft.startsWith("data:image/")) {
+                try {
+                    val raw = Base64.decode(stuPhotoUrlDraft.substringAfter(","), Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+        }
 
         EduNexPopupDialog(
             onDismissRequest = {
@@ -1866,6 +2276,55 @@ fun CampusApp() {
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (previewBitmap != null) {
+                            Image(
+                                bitmap = previewBitmap.asImageBitmap(),
+                                contentDescription = "Student photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(52.dp).clip(CircleShape)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(ForestGreen.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = ForestGreen)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { photoPickerLauncher.launch("image/*") }) {
+                                    Text("Pick Photo")
+                                }
+                                if (stuPhotoUrlDraft.isNotBlank() || stuPhotoKeyDraft.isNotBlank()) {
+                                    TextButton(onClick = {
+                                        stuPhotoUrlDraft = ""
+                                        stuPhotoKeyDraft = ""
+                                    }) {
+                                        Text("Remove")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = if (stuPhotoUrlDraft.startsWith("data:")) "" else stuPhotoUrlDraft,
+                        onValueChange = {
+                            stuPhotoUrlDraft = it
+                            stuPhotoKeyDraft = ""
+                        },
+                        label = { Text("Photo URL (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(
                         value = stuNameDraft,
                         onValueChange = { stuNameDraft = it },
@@ -2070,6 +2529,8 @@ fun CampusApp() {
                             "phone" to stuPhoneDraft.trim(),
                             "guardianName" to stuGuardianNameDraft.trim().ifBlank { "Parent" },
                             "guardianPhone" to stuGuardianPhoneDraft.trim(),
+                            "photoUrl" to stuPhotoUrlDraft.trim(),
+                            "photoKey" to stuPhotoKeyDraft.trim(),
                             "status" to "active"
                         )
                         val cb = onStudentCreatedCallback
@@ -2705,11 +3166,15 @@ fun CampusApp() {
         !showTeacherDialog &&
         noteTargetStudent == null &&
         !showGradeDialog &&
+        !showClassTestDialog &&
         !showHomeworkDialog &&
         !showFeeDialog &&
         payTargetInvoice == null &&
         !showEventDialog &&
-        !showNoticeDialog
+        !showNoticeDialog &&
+        overviewStudentId == null &&
+        overviewTeacherId == null &&
+        !showPendingSyncDialog
 
     BackHandler(enabled = noMainOverlayOpen && activeTab != 0) {
         when {
@@ -2724,22 +3189,272 @@ fun CampusApp() {
         }
     }
 
+    if (showPendingSyncDialog) {
+        val queuedItems = repo.getPendingQueue(currentAuth.user.instituteId, currentAuth.user.id)
+        EduNexPopupDialog(
+            onDismissRequest = { showPendingSyncDialog = false },
+            title = { Text("Pending Sync (${queuedItems.size})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Changes are saved locally and auto-synced every 5 minutes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateMuted
+                    )
+                    if (queuedItems.isEmpty()) {
+                        Text("All changes are synced.", style = MaterialTheme.typography.bodyMedium, color = ForestGreen)
+                    } else {
+                        queuedItems.take(12).forEach { item ->
+                            val cleanType = item.type.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(cleanType, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    pendingCount = repo.removePendingMutation(
+                                        currentAuth.user.instituteId,
+                                        currentAuth.user.id,
+                                        item.mutationId
+                                    )
+                                    showPendingSyncDialog = false
+                                    showPendingSyncDialog = true
+                                }) {
+                                    Text("Remove", color = Color(0xFFB91C1C))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPendingSyncDialog = false
+                        scope.launch {
+                            runCatching {
+                                repo.flushPending(currentAuth.token, currentAuth.user.instituteId, currentAuth.user.id)
+                            }.onSuccess { (synced, remaining) ->
+                                if (synced != null) bundle = synced
+                                pendingCount = remaining
+                                Toast.makeText(context, "Synced.", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                if (err is UnauthorizedException) handleUnauthorized()
+                                else Toast.makeText(context, err.message ?: "Offline — changes stay queued.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                ) { Text("Sync Now", color = WarmCream) }
+            },
+            dismissButton = {
+                Row {
+                    if (queuedItems.isNotEmpty()) {
+                        TextButton(onClick = {
+                            repo.clearPendingQueue(currentAuth.user.instituteId, currentAuth.user.id)
+                            pendingCount = 0
+                            showPendingSyncDialog = false
+                            Toast.makeText(context, "Pending queue cleared.", Toast.LENGTH_SHORT).show()
+                        }) { Text("Discard All", color = Color(0xFFB91C1C)) }
+                    }
+                    TextButton(onClick = { showPendingSyncDialog = false }) { Text("Close") }
+                }
+            }
+        )
+    }
+
+    overviewStudentId?.let { targetId ->
+        val stu = currentBundle.students.find { it.id == targetId }
+        if (stu != null) {
+            val cls = currentBundle.classes.find { it.id == stu.classId }
+            val attRecs = currentBundle.attendance.filter { it.studentId == stu.id }
+            val attended = attRecs.count { it.status == "present" || it.status == "late" || it.status == "excused" }
+            val attRate = if (attRecs.isNotEmpty()) ((attended * 100.0) / attRecs.size).roundToInt() else 100
+            val stuGrades = currentBundle.grades.filter { it.studentId == stu.id }
+            val avgPct = if (stuGrades.isNotEmpty()) stuGrades.map { it.percentage }.average().roundToInt() else 0
+            val feeDue = currentBundle.fees.filter { it.studentId == stu.id }.sumOf { it.amountDue }
+            val feePaid = currentBundle.fees.filter { it.studentId == stu.id }.sumOf { it.amountPaid }
+            val balance = max(0.0, feeDue - feePaid).toInt()
+            EduNexPopupDialog(
+                onDismissRequest = { overviewStudentId = null },
+                title = { Text(stu.fullName, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("${cls?.name ?: stu.section} · Roll #${stu.rollNo} · ${stu.admissionNo}", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f))) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Text("Attendance", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                    Text("$attRate%", fontWeight = FontWeight.Bold, color = ForestGreen)
+                                }
+                            }
+                            Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f))) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Text("Avg Score", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                    Text(if (stuGrades.isNotEmpty()) "$avgPct%" else "—", fontWeight = FontWeight.Bold, color = SlateInk)
+                                }
+                            }
+                            Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f))) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Text("Balance", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                    Text("Rs $balance", fontWeight = FontWeight.Bold, color = if (balance > 0) Color(0xFFB45309) else ForestGreen)
+                                }
+                            }
+                        }
+                        Text("Student Phone: ${stu.phone.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                        Text("Parent: ${stu.guardianName.ifBlank { "—" }} · ${stu.guardianPhone.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                        Text("Blood Group: ${stu.bloodGroup.ifBlank { "Not Set" }}", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    PdfAndWhatsAppUtils.openWhatsAppNotification(
+                                        context,
+                                        stu.guardianPhone.ifBlank { stu.phone },
+                                        "Update for ${stu.fullName}: Attendance $attRate%, Fee Balance Rs $balance."
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("WhatsApp") }
+                            OutlinedButton(
+                                onClick = {
+                                    val file = PdfAndWhatsAppUtils.exportReportCardPdf(context, currentBundle.institute, stu, stuGrades)
+                                    PdfAndWhatsAppUtils.shareReportCardPdf(context, file, stu.fullName)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Report PDF") }
+                        }
+                        if (isAdmin) {
+                            Button(
+                                onClick = {
+                                    overviewStudentId = null
+                                    openStudentEditor(stu)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Edit Student", color = WarmCream) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { overviewStudentId = null }) { Text("Close") }
+                }
+            )
+        }
+    }
+
+    overviewTeacherId?.let { targetId ->
+        val tch = currentBundle.teachers.find { it.id == targetId }
+        if (tch != null) {
+            val assigned = currentBundle.classes.filter { it.classTeacherId == tch.id }
+            val netPay = max(0.0, tch.baseSalary + tch.allowances - tch.deductions).toInt()
+            val gradedCount = currentBundle.grades.count { it.classId in assigned.map { s -> s.id } }
+            val reachedStudents = currentBundle.students.count { s ->
+                assigned.any { it.id == s.classId } ||
+                    currentBundle.classes.any { c -> c.id == s.classId && c.subjects.any { sub -> tch.subjects.any { ts -> ts.equals(sub, ignoreCase = true) } } }
+            }
+            EduNexPopupDialog(
+                onDismissRequest = { overviewTeacherId = null },
+                title = { Text(tch.fullName, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("${tch.department} · ${tch.employeeNo}", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f))) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Text("Students", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                    Text("$reachedStudents", fontWeight = FontWeight.Bold, color = ForestGreen)
+                                }
+                            }
+                            Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f))) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Text("Subjects", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                    Text("${tch.subjects.size}", fontWeight = FontWeight.Bold, color = SlateInk)
+                                }
+                            }
+                            if (isAdmin) {
+                                Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = ForestGreen.copy(alpha = 0.08f))) {
+                                    Column(Modifier.padding(8.dp)) {
+                                        Text("Net Pay", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                        Text("Rs $netPay", fontWeight = FontWeight.Bold, color = ForestGreen)
+                                    }
+                                }
+                            }
+                        }
+                        Text("Phone: ${tch.phone.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                        Text("Email: ${tch.email.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                        Text("Subjects: ${tch.subjects.joinToString(", ").ifBlank { "None" }}", style = MaterialTheme.typography.bodySmall)
+                        Text("Class Teacher Of: ${assigned.joinToString(", ") { it.name }.ifBlank { "None" }}", style = MaterialTheme.typography.bodySmall)
+                        Text("Section Grades Logged: $gradedCount", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    PdfAndWhatsAppUtils.openWhatsAppNotification(
+                                        context,
+                                        tch.phone,
+                                        "Hello ${tch.fullName}, message from ${currentBundle.institute.name}."
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("WhatsApp") }
+                            if (isAdmin) {
+                                Button(
+                                    onClick = {
+                                        overviewTeacherId = null
+                                        openTeacherEditor(tch)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Edit Teacher", color = WarmCream) }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { overviewTeacherId = null }) { Text("Close") }
+                }
+            )
+        }
+    }
+
     // ==================== MAIN WORKSPACE SCAFFOLD ====================
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text(currentBundle.institute.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        val isAdminRole = role.equals("admin", ignoreCase = true)
+                        Text(
+                            if (isAdminRole) currentBundle.institute.name else currentAuth.user.displayName,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                         val roleTitle = role.replaceFirstChar { it.uppercase() }
                         Text(
-                            if (pendingCount > 0) "EduNex · $roleTitle · $pendingCount queued" else "EduNex · $roleTitle",
+                            if (isAdminRole) {
+                                if (pendingCount > 0) "EduNex · $roleTitle · $pendingCount pending" else "EduNex · $roleTitle"
+                            } else {
+                                if (pendingCount > 0) "$roleTitle · ${currentBundle.institute.name} · $pendingCount pending"
+                                else "$roleTitle · ${currentBundle.institute.name}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = SlateMuted
+                            color = SlateMuted,
+                            maxLines = 1
                         )
                     }
                 },
                 actions = {
+                    if (pendingCount > 0) {
+                        TextButton(onClick = { showPendingSyncDialog = true }) {
+                            Text("Pending ($pendingCount)", color = ForestGreen, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     IconButton(onClick = {
                         scope.launch {
                             runCatching {
@@ -2754,32 +3469,14 @@ fun CampusApp() {
                                 } else {
                                     Toast.makeText(
                                         context,
-                                        err.message ?: "Offline — changes stay queued safely.",
+                                        err.message ?: "Offline — changes stay pending safely.",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
                             }
                         }
                     }) {
-                        Icon(Icons.Default.Sync, contentDescription = "Sync Now")
-                    }
-                    IconButton(onClick = {
-                        currentPwDraft = ""
-                        newPwDraft = ""
-                        confirmPwDraft = ""
-                        showPasswordDialog = true
-                    }) {
-                        Icon(Icons.Default.Key, contentDescription = "Change Password")
-                    }
-                    IconButton(onClick = {
-                        scope.launch {
-                            repo.logout(currentAuth.token)
-                            auth = null
-                            bundle = null
-                            pendingCount = 0
-                        }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign Out")
+                        Icon(Icons.Default.Sync, contentDescription = "Sync Now", tint = ForestGreen)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = WarmCream)
@@ -2909,15 +3606,23 @@ fun CampusApp() {
                                             Text("Broadcast Notice")
                                         }
                                     }
-                                    if (isAdmin) {
-                                        OutlinedButton(onClick = {
-                                            currentPwDraft = ""
-                                            newPwDraft = ""
-                                            confirmPwDraft = ""
-                                            showPasswordDialog = true
-                                        }) {
-                                            Text("Edit Password")
+                                    OutlinedButton(onClick = {
+                                        currentPwDraft = ""
+                                        newPwDraft = ""
+                                        confirmPwDraft = ""
+                                        showPasswordDialog = true
+                                    }) {
+                                        Text("Edit Password")
+                                    }
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            repo.logout(currentAuth.token)
+                                            auth = null
+                                            bundle = null
+                                            pendingCount = 0
                                         }
+                                    }) {
+                                        Text("Sign Out", color = Color(0xFFB91C1C))
                                     }
                                 }
                             }
@@ -2991,6 +3696,26 @@ fun CampusApp() {
                     contentPadding = PaddingValues(vertical = 16.dp)
                 ) {
                     val today = LocalDate.now().toString()
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                val file = PdfAndWhatsAppUtils.exportAttendanceReportPdf(
+                                    context,
+                                    currentBundle.institute,
+                                    today,
+                                    currentBundle.students,
+                                    currentBundle.classes,
+                                    currentBundle.attendance
+                                )
+                                PdfAndWhatsAppUtils.sharePdf(context, file, "Attendance Report - $today")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export Attendance PDF ($today)")
+                        }
+                    }
                     items(currentBundle.students) { student ->
                         val att = currentBundle.attendance.find { it.studentId == student.id && it.date == today }
                         val prevAtt = currentBundle.attendance
@@ -3003,6 +3728,7 @@ fun CampusApp() {
                             "Previous: No prior record"
                         }
                         Card(
+                            modifier = Modifier.fillMaxWidth().clickable { overviewStudentId = student.id },
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             border = BorderStroke(1.dp, HairlineBorder),
                             shape = RoundedCornerShape(14.dp)
@@ -3095,14 +3821,32 @@ fun CampusApp() {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(vertical = 16.dp)
                 ) {
-                    if (isAdmin) {
-                        item {
-                            Button(
-                                onClick = { openStudentEditor(null) },
-                                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                                modifier = Modifier.fillMaxWidth()
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            if (isAdmin) {
+                                Button(
+                                    onClick = { openStudentEditor(null) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("+ Add Student", color = WarmCream)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val file = PdfAndWhatsAppUtils.exportStudentsDirectoryPdf(
+                                        context,
+                                        currentBundle.institute,
+                                        currentBundle.students,
+                                        currentBundle.classes
+                                    )
+                                    PdfAndWhatsAppUtils.sharePdf(context, file, "Student Directory")
+                                },
+                                modifier = if (isAdmin) Modifier else Modifier.fillMaxWidth()
                             ) {
-                                Text("+ Add Student", color = WarmCream)
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Export PDF")
                             }
                         }
                     }
@@ -3120,6 +3864,7 @@ fun CampusApp() {
                             val parTempPw = buildParentTempPassword(classOrGrade, stu.rollNo, stu.guardianName.ifBlank { "Parent" })
 
                             Card(
+                                modifier = Modifier.fillMaxWidth().clickable { overviewStudentId = stu.id },
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 shape = RoundedCornerShape(14.dp)
@@ -3316,20 +4061,38 @@ fun CampusApp() {
                                     }
                                 }
                                 2 -> {
-                                    if (isAdmin) {
-                                        item {
-                                            Button(
-                                                enabled = currentBundle.students.isNotEmpty() || isAdmin,
+                                    item {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            if (isAdmin) {
+                                                Button(
+                                                    enabled = currentBundle.students.isNotEmpty() || isAdmin,
+                                                    onClick = {
+                                                        feeStudentIdDraft = currentBundle.students.firstOrNull()?.id.orEmpty()
+                                                        feeTitleDraft = "Term Tuition Fee"
+                                                        feeAmountDraft = "500"
+                                                        showFeeDialog = true
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("+ Issue Invoice", color = WarmCream)
+                                                }
+                                            }
+                                            OutlinedButton(
                                                 onClick = {
-                                                    feeStudentIdDraft = currentBundle.students.firstOrNull()?.id.orEmpty()
-                                                    feeTitleDraft = "Term Tuition Fee"
-                                                    feeAmountDraft = "500"
-                                                    showFeeDialog = true
+                                                    val file = PdfAndWhatsAppUtils.exportFeeLedgerPdf(
+                                                        context,
+                                                        currentBundle.institute,
+                                                        currentBundle.fees,
+                                                        currentBundle.students
+                                                    )
+                                                    PdfAndWhatsAppUtils.sharePdf(context, file, "Fee Ledger Report")
                                                 },
-                                                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = if (isAdmin) Modifier else Modifier.fillMaxWidth()
                                             ) {
-                                                Text("+ Issue Invoice", color = WarmCream)
+                                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Export PDF")
                                             }
                                         }
                                     }
@@ -3368,8 +4131,16 @@ fun CampusApp() {
                                     item {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (canTeachOrAdmin) {
+                                                Button(
+                                                    enabled = currentBundle.classes.isNotEmpty(),
+                                                    onClick = { openClassTestBuilder() },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text("+ New Class Test (Multi-Subject)", color = WarmCream)
+                                                }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Button(
+                                                    OutlinedButton(
                                                         enabled = currentBundle.students.isNotEmpty() || isAdmin,
                                                         onClick = {
                                                             val firstStu = currentBundle.students.firstOrNull()
@@ -3382,10 +4153,9 @@ fun CampusApp() {
                                                             grdMaxDraft = "100"
                                                             showGradeDialog = true
                                                         },
-                                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
                                                         modifier = Modifier.weight(1f)
                                                     ) {
-                                                        Text("+ Grade", color = WarmCream)
+                                                        Text("+ Single Grade")
                                                     }
                                                     OutlinedButton(
                                                         enabled = currentBundle.classes.isNotEmpty() || (isAdmin && allClassLabels.isNotEmpty()),
@@ -3917,6 +4687,7 @@ fun CampusApp() {
                                         val assignedSections = currentBundle.classes.filter { it.classTeacherId == tch.id }
 
                                         Card(
+                                            modifier = Modifier.fillMaxWidth().clickable { overviewTeacherId = tch.id },
                                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                             border = BorderStroke(1.dp, HairlineBorder),
                                             shape = RoundedCornerShape(14.dp)

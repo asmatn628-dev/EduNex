@@ -123,6 +123,8 @@ data class StudentRecord(
     val dob: String = "",
     val address: String = "",
     val bloodGroup: String = "Not Set",
+    val photoUrl: String = "",
+    val photoKey: String = "",
     val status: String = "active"
 )
 
@@ -145,13 +147,15 @@ data class GradeRecord(
     val classId: String,
     val subject: String,
     val assessmentName: String,
+    val assessmentType: String = "test",
     val term: String = "Term 1",
     val score: Double,
     val maxScore: Double,
     val percentage: Double,
     val letterGrade: String,
     val gpaPoints: Double,
-    val remarks: String? = null
+    val remarks: String? = null,
+    val gradedAt: String = ""
 )
 
 data class HomeworkAssignment(

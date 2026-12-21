@@ -5,9 +5,54 @@ import type {
   FeeInvoice,
   GradeRecord,
   Institute,
+  PayrollRecord,
   StudentRecord,
+  TeacherAttendanceRecord,
+  TeacherProfile,
 } from '../types/school';
 import { computeStudentGpaSummary, formatCurrency } from '../utils/grading';
+
+function getImageFormat(dataUrl: string): 'JPEG' | 'PNG' | 'WEBP' {
+  if (dataUrl.startsWith('data:image/png')) return 'PNG';
+  if (dataUrl.startsWith('data:image/webp')) return 'WEBP';
+  return 'JPEG';
+}
+
+export async function resolveStudentPhotoDataUrl(
+  student: Pick<StudentRecord, 'photoUrl' | 'photoKey'>,
+  token?: string | null
+): Promise<string | undefined> {
+  if (student.photoUrl && student.photoUrl.startsWith('data:image/')) {
+    return student.photoUrl;
+  }
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Failed to read image blob'));
+      reader.readAsDataURL(blob);
+    });
+
+  try {
+    if (student.photoKey && token) {
+      const res = await fetch(`/api/storage/file?key=${encodeURIComponent(student.photoKey)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        return await blobToDataUrl(await res.blob());
+      }
+    }
+    if (student.photoUrl && /^https?:\/\//i.test(student.photoUrl)) {
+      const res = await fetch(student.photoUrl);
+      if (res.ok) {
+        return await blobToDataUrl(await res.blob());
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
 
 export function exportStudentReportCardPdf(params: {
   institute: Institute;
@@ -16,8 +61,9 @@ export function exportStudentReportCardPdf(params: {
   grades: GradeRecord[];
   attendanceRate: number;
   termLabel: string;
+  photoDataUrl?: string;
 }): void {
-  const { institute, student, classSection, grades, attendanceRate, termLabel } = params;
+  const { institute, student, classSection, grades, attendanceRate, termLabel, photoDataUrl } = params;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const summary = computeStudentGpaSummary(grades);
 
@@ -38,14 +84,25 @@ export function exportStudentReportCardPdf(params: {
   // Student info box
   doc.setFillColor(243, 239, 230);
   doc.roundedRect(40, 112, 515, 76, 6, 6, 'F');
+
+  let infoX = 56;
+  if (photoDataUrl) {
+    try {
+      doc.addImage(photoDataUrl, getImageFormat(photoDataUrl), 52, 122, 54, 54);
+      infoX = 118;
+    } catch {
+      infoX = 56;
+    }
+  }
+
   doc.setTextColor(30, 41, 59);
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
-  doc.text(`Student: ${student.fullName}`, 56, 134);
+  doc.text(`Student: ${student.fullName}`, infoX, 134);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
-  doc.text(`Admission No: ${student.admissionNo}`, 56, 152);
-  doc.text(`Class & Section: ${classSection?.name || student.section}`, 56, 170);
+  doc.text(`Admission No: ${student.admissionNo}`, infoX, 152);
+  doc.text(`Class & Section: ${classSection?.name || student.section}`, infoX, 170);
 
   doc.text(`Cumulative GPA: ${summary.gpa.toFixed(2)} / 4.00`, 360, 134);
   doc.text(`Average Score: ${summary.averagePercentage}% (${summary.letterGrade})`, 360, 152);
@@ -97,6 +154,57 @@ export function exportStudentReportCardPdf(params: {
   doc.text('Principal / Registrar', 370, finalY + 110);
 
   doc.save(`${student.fullName.replace(/\s+/g, '_')}_Report_Card.pdf`);
+}
+
+export function exportGradebookPdf(params: {
+  institute: Institute;
+  filterLabel: string;
+  rows: Array<{
+    studentName: string;
+    classLabel: string;
+    subject: string;
+    assessmentName: string;
+    term: string;
+    scoreText: string;
+    percentage: number;
+    letterGrade: string;
+    remarks: string;
+  }>;
+}): void {
+  const { institute, filterLabel, rows } = params;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+
+  doc.setFillColor(27, 67, 50);
+  doc.rect(0, 0, 842, 74, 'F');
+  doc.setTextColor(250, 248, 244);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(`${institute.name} — Gradebook Export`, 36, 36);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(`${filterLabel}  ·  ${rows.length} record${rows.length === 1 ? '' : 's'}  ·  ${new Date().toLocaleDateString()}`, 36, 56);
+
+  autoTable(doc, {
+    startY: 94,
+    head: [['Student', 'Class / Section', 'Subject', 'Assessment', 'Term', 'Score', '%', 'Grade', 'Remarks']],
+    body: rows.map((r) => [
+      r.studentName,
+      r.classLabel,
+      r.subject,
+      r.assessmentName,
+      r.term,
+      r.scoreText,
+      `${r.percentage}%`,
+      r.letterGrade,
+      r.remarks || '—',
+    ]),
+    styles: { fontSize: 8.5, cellPadding: 6, textColor: [30, 41, 59] },
+    headStyles: { fillColor: [27, 67, 50], textColor: [250, 248, 244], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [250, 248, 244] },
+    margin: { left: 36, right: 36 },
+  });
+
+  doc.save(`${institute.code.toLowerCase()}_Gradebook.pdf`);
 }
 
 export function exportSectionTestReportPdf(params: {
@@ -162,6 +270,222 @@ export function exportSectionTestReportPdf(params: {
   doc.save(`${classSection.name.replace(/\s+/g, '_')}_Test_Report.pdf`);
 }
 
+export function exportAttendanceReportPdf(params: {
+  institute: Institute;
+  date: string;
+  classLabel: string;
+  stats: { present: number; late: number; absent: number; excused: number; unmarked: number };
+  rows: Array<{
+    rollNo: string;
+    admissionNo: string;
+    studentName: string;
+    parentName: string;
+    className: string;
+    status: string;
+    note: string;
+  }>;
+}): void {
+  const { institute, date, classLabel, stats, rows } = params;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+
+  doc.setFillColor(27, 67, 50);
+  doc.rect(0, 0, 595, 84, 'F');
+  doc.setTextColor(250, 248, 244);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(`${institute.name} — Daily Attendance Sheet`, 40, 38);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(`Date: ${date}   |   ${classLabel}   |   ${rows.length} Students`, 40, 60);
+
+  doc.setTextColor(30, 41, 59);
+  doc.setFontSize(9.5);
+  doc.text(
+    `Present: ${stats.present}   ·   Late: ${stats.late}   ·   Absent: ${stats.absent}   ·   Excused: ${stats.excused}   ·   Unmarked: ${stats.unmarked}`,
+    40,
+    108
+  );
+
+  autoTable(doc, {
+    startY: 124,
+    head: [['Roll', 'Admission No', 'Student', 'Parent', 'Class / Section', 'Status', 'Note']],
+    body: rows.map((r) => [
+      r.rollNo,
+      r.admissionNo,
+      r.studentName,
+      r.parentName || '—',
+      r.className,
+      r.status.toUpperCase(),
+      r.note || '—',
+    ]),
+    styles: { fontSize: 8.5, cellPadding: 6, textColor: [30, 41, 59] },
+    headStyles: { fillColor: [27, 67, 50], textColor: [250, 248, 244], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [250, 248, 244] },
+    margin: { left: 40, right: 40 },
+  });
+
+  doc.save(`${institute.code.toLowerCase()}_Attendance_${date}.pdf`);
+}
+
+export function exportFeeLedgerPdf(params: {
+  institute: Institute;
+  filterLabel: string;
+  totals: { billed: number; collected: number; outstanding: number };
+  rows: Array<{
+    admissionNo: string;
+    studentName: string;
+    title: string;
+    term: string;
+    dueDate: string;
+    amountDue: number;
+    amountPaid: number;
+    status: string;
+  }>;
+}): void {
+  const { institute, filterLabel, totals, rows } = params;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+
+  doc.setFillColor(27, 67, 50);
+  doc.rect(0, 0, 842, 74, 'F');
+  doc.setTextColor(250, 248, 244);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(`${institute.name} — Fee Ledger Report`, 36, 36);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(
+    `${filterLabel}  ·  Billed: ${formatCurrency(totals.billed)}  ·  Collected: ${formatCurrency(
+      totals.collected
+    )}  ·  Outstanding: ${formatCurrency(totals.outstanding)}`,
+    36,
+    56
+  );
+
+  autoTable(doc, {
+    startY: 94,
+    head: [['Admission No', 'Student', 'Invoice Title', 'Term', 'Due Date', 'Billed', 'Paid', 'Balance', 'Status']],
+    body: rows.map((r) => [
+      r.admissionNo,
+      r.studentName,
+      r.title,
+      r.term,
+      r.dueDate,
+      formatCurrency(r.amountDue),
+      formatCurrency(r.amountPaid),
+      formatCurrency(Math.max(0, r.amountDue - r.amountPaid)),
+      r.status.toUpperCase(),
+    ]),
+    styles: { fontSize: 8.5, cellPadding: 6, textColor: [30, 41, 59] },
+    headStyles: { fillColor: [27, 67, 50], textColor: [250, 248, 244], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [250, 248, 244] },
+    margin: { left: 36, right: 36 },
+  });
+
+  doc.save(`${institute.code.toLowerCase()}_Fee_Ledger.pdf`);
+}
+
+export function exportPayrollReportPdf(params: {
+  institute: Institute;
+  month: string;
+  teachers: TeacherProfile[];
+  payroll: PayrollRecord[];
+  teacherAttendance: TeacherAttendanceRecord[];
+}): void {
+  const { institute, month, teachers, payroll, teacherAttendance } = params;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+
+  doc.setFillColor(27, 67, 50);
+  doc.rect(0, 0, 842, 74, 'F');
+  doc.setTextColor(250, 248, 244);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(`${institute.name} — Monthly Payroll Report`, 36, 36);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(`Month: ${month}  ·  ${teachers.length} Faculty Members  ·  ${new Date().toLocaleDateString()}`, 36, 56);
+
+  const body = teachers.map((t) => {
+    const rec = payroll.find((p) => p.teacherId === t.id && p.month === month);
+    const base = rec?.baseSalary ?? t.baseSalary;
+    const allow = rec?.allowances ?? t.allowances;
+    const ded = rec?.deductions ?? t.deductions;
+    const net = rec?.netPay ?? Math.max(0, base + allow - ded);
+    const daysPresent = teacherAttendance.filter(
+      (a) =>
+        a.teacherId === t.id &&
+        a.date.startsWith(month) &&
+        (a.status === 'present' || a.status === 'late')
+    ).length;
+    return [
+      t.employeeNo,
+      t.fullName,
+      t.department || 'Faculty',
+      String(daysPresent),
+      formatCurrency(base),
+      formatCurrency(allow),
+      formatCurrency(ded),
+      formatCurrency(net),
+      (rec?.paymentStatus || 'pending').toUpperCase(),
+    ];
+  });
+
+  autoTable(doc, {
+    startY: 94,
+    head: [['ID', 'Teacher', 'Department', 'Days Present', 'Base', 'Allowances', 'Deductions', 'Net Pay', 'Status']],
+    body,
+    styles: { fontSize: 8.5, cellPadding: 6, textColor: [30, 41, 59] },
+    headStyles: { fillColor: [27, 67, 50], textColor: [250, 248, 244], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [250, 248, 244] },
+    margin: { left: 36, right: 36 },
+  });
+
+  doc.save(`${institute.code.toLowerCase()}_Payroll_${month}.pdf`);
+}
+
+export function exportStudentsDirectoryPdf(params: {
+  institute: Institute;
+  filterLabel: string;
+  students: StudentRecord[];
+  classes: ClassSection[];
+}): void {
+  const { institute, filterLabel, students, classes } = params;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+
+  doc.setFillColor(27, 67, 50);
+  doc.rect(0, 0, 842, 74, 'F');
+  doc.setTextColor(250, 248, 244);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(`${institute.name} — Student Directory`, 36, 36);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(`${filterLabel}  ·  ${students.length} Students  ·  ${new Date().toLocaleDateString()}`, 36, 56);
+
+  autoTable(doc, {
+    startY: 94,
+    head: [['Admission No', 'Roll', 'Student Name', 'Class / Section', 'Student Phone', 'Parent Name', 'Parent Phone', 'Blood Group']],
+    body: students.map((s) => {
+      const cls = classes.find((c) => c.id === s.classId);
+      return [
+        s.admissionNo,
+        s.rollNo,
+        s.fullName,
+        cls?.name || s.section,
+        s.phone || '—',
+        s.guardianName || '—',
+        s.guardianPhone || '—',
+        s.bloodGroup || 'Not Set',
+      ];
+    }),
+    styles: { fontSize: 8.5, cellPadding: 6, textColor: [30, 41, 59] },
+    headStyles: { fillColor: [27, 67, 50], textColor: [250, 248, 244], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [250, 248, 244] },
+    margin: { left: 36, right: 36 },
+  });
+
+  doc.save(`${institute.code.toLowerCase()}_Students_Directory.pdf`);
+}
+
 export function exportFeeReceiptPdf(params: {
   institute: Institute;
   student: StudentRecord;
@@ -210,8 +534,9 @@ export function exportStudentIdCardPdf(params: {
   student: StudentRecord;
   classSection?: ClassSection;
   template: 'classic' | 'horizontal' | 'compact';
+  photoDataUrl?: string;
 }): void {
-  const { institute, student, classSection, template } = params;
+  const { institute, student, classSection, template, photoDataUrl } = params;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
 
   doc.setFont('helvetica', 'bold');
@@ -242,18 +567,28 @@ export function exportStudentIdCardPdf(params: {
   doc.setFontSize(8);
   doc.text(`STUDENT IDENTITY CARD  ·  ${institute.academicYear}`, x + 14, y + 33);
 
+  let textX = x + 14;
+  if (photoDataUrl) {
+    try {
+      doc.addImage(photoDataUrl, getImageFormat(photoDataUrl), x + 14, y + 52, 56, 62);
+      textX = x + 80;
+    } catch {
+      textX = x + 14;
+    }
+  }
+
   // Details
   doc.setTextColor(30, 41, 59);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.text(student.fullName, x + 14, y + 66);
+  doc.setFontSize(12);
+  doc.text(student.fullName, textX, y + 66, { maxWidth: x + w - textX - 10 });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(`Admission ID: ${student.admissionNo}`, x + 14, y + 84);
-  doc.text(`Class: ${classSection?.name || student.section}`, x + 14, y + 99);
-  doc.text(`Blood Group: ${student.bloodGroup}   ·   Roll: ${student.rollNo}`, x + 14, y + 114);
-  doc.text(`Emergency: ${student.guardianPhone || institute.phone}`, x + 14, y + 129);
+  doc.setFontSize(8.5);
+  doc.text(`Admission ID: ${student.admissionNo}`, textX, y + 84);
+  doc.text(`Class: ${classSection?.name || student.section}`, textX, y + 99, { maxWidth: x + w - textX - 10 });
+  doc.text(`Blood: ${student.bloodGroup}  ·  Roll: ${student.rollNo}`, textX, y + 114);
+  doc.text(`Emergency: ${student.guardianPhone || institute.phone}`, x + 14, y + 132);
 
   // Verification barcode block
   doc.setFillColor(30, 41, 59);

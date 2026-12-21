@@ -26,10 +26,13 @@ interface CommandPaletteModalProps {
   modules: SearchableModule[];
   onClose: () => void;
   onSelectModule: (tabId: string) => void;
+  onOpenStudent?: (studentId: string) => void;
+  onOpenTeacher?: (teacherId: string) => void;
 }
 
 interface SearchResult {
   id: string;
+  entityId?: string;
   title: string;
   subtitle: string;
   category: 'Module' | 'Student' | 'Teacher' | 'Subject' | 'Class';
@@ -43,6 +46,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   modules,
   onClose,
   onSelectModule,
+  onOpenStudent,
+  onOpenTeacher,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -85,6 +90,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       ) {
         list.push({
           id: `stu-${stu.id}`,
+          entityId: stu.id,
           title: stu.fullName,
           subtitle: `${stu.admissionNo} · ${stu.section}`,
           category: 'Student',
@@ -127,6 +133,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         ) {
           list.push({
             id: `tch-${tch.id}`,
+            entityId: tch.id,
             title: tch.fullName,
             subtitle: `${tch.employeeNo} · ${tch.department}`,
             category: 'Teacher',
@@ -174,14 +181,20 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         const selected = results[activeIndex] || results[0];
         if (selected) {
           e.preventDefault();
-          onSelectModule(selected.targetTab);
+          if (selected.category === 'Student' && selected.entityId && onOpenStudent) {
+            onOpenStudent(selected.entityId);
+          } else if (selected.category === 'Teacher' && selected.entityId && onOpenTeacher) {
+            onOpenTeacher(selected.entityId);
+          } else {
+            onSelectModule(selected.targetTab);
+          }
           onClose();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose, results, activeIndex, onSelectModule]);
+  }, [open, onClose, results, activeIndex, onSelectModule, onOpenStudent, onOpenTeacher]);
 
   useEffect(() => {
     if (!open || !listRef.current) return;
@@ -249,7 +262,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   type="button"
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => {
-                    onSelectModule(item.targetTab);
+                    if (item.category === 'Student' && item.entityId && onOpenStudent) {
+                      onOpenStudent(item.entityId);
+                    } else if (item.category === 'Teacher' && item.entityId && onOpenTeacher) {
+                      onOpenTeacher(item.entityId);
+                    } else {
+                      onSelectModule(item.targetTab);
+                    }
                     onClose();
                   }}
                   className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors ${

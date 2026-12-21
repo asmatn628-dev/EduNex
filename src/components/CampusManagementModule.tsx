@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Edit3,
+  FileDown,
   GraduationCap,
   KeyRound,
   Plus,
@@ -27,8 +28,10 @@ import type {
   StudentRecord,
   TeacherProfile,
 } from '../types/school';
+import { AvatarBox } from './AvatarBox';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { FormModal } from './FormModal';
+import { StudentPhotoPicker } from './StudentPhotoPicker';
 import { useSystemBack } from '../hooks/useSystemBack';
 import {
   buildParentTempPassword,
@@ -54,6 +57,7 @@ import {
   getEffectiveSectionSubjects,
   normalizeSubjectList,
 } from '../utils/sectionSubjects';
+import { exportStudentsDirectoryPdf } from '../services/pdfGenerator';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 export type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
@@ -74,6 +78,8 @@ interface CampusManagementModuleProps {
   onUpdateInstitute?: (patch: Partial<Institute>) => void;
   onBundleUpdated: (nextBundle: InstituteBundle) => void;
   onOpenChangePassword?: () => void;
+  onOpenStudent?: (studentId: string) => void;
+  onOpenTeacher?: (teacherId: string) => void;
   onQuickAdd?: (
     mode: QuickAddEntityMode,
     options: {
@@ -98,6 +104,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   onUpdateInstitute,
   onBundleUpdated,
   onOpenChangePassword,
+  onOpenStudent,
+  onOpenTeacher,
   onQuickAdd,
 }) => {
   const [internalTab, setInternalTab] = useState<MgmtTab>('classes');
@@ -166,6 +174,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
   const [stuDob, setStuDob] = useState('2010-01-15');
   const [stuAddress, setStuAddress] = useState('');
+  const [stuPhotoUrl, setStuPhotoUrl] = useState('');
+  const [stuPhotoKey, setStuPhotoKey] = useState('');
 
   // Teacher form state
   const [tchSearch, setTchSearch] = useState('');
@@ -550,6 +560,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuBloodGroup(DEFAULT_BLOOD_GROUP);
     setStuDob('2010-01-15');
     setStuAddress('');
+    setStuPhotoUrl('');
+    setStuPhotoKey('');
     setShowStudentForm(true);
   };
 
@@ -569,6 +581,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuBloodGroup(normalizeBloodGroup(stu.bloodGroup));
     setStuDob(stu.dob);
     setStuAddress(stu.address);
+    setStuPhotoUrl(stu.photoUrl || '');
+    setStuPhotoKey(stu.photoKey || '');
     setShowStudentForm(true);
   };
 
@@ -610,6 +624,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       bloodGroup: normalizeBloodGroup(stuBloodGroup),
       dob: stuDob,
       address: stuAddress.trim(),
+      photoUrl: stuPhotoUrl,
+      photoKey: stuPhotoKey,
       status: 'active',
     });
     setShowStudentForm(false);
@@ -1322,12 +1338,28 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             return (
                               <tr key={stu.id} className="hover:bg-[#FAF8F4]/70">
                                 <td className="py-3.5 px-4">
-                                  <div className="font-semibold text-[#1E293B]">
-                                    {stu.fullName}
-                                  </div>
-                                  <div className="font-mono text-xs text-[#526071]">
-                                    {stu.admissionNo}
-                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenStudent?.(stu.id)}
+                                    className="flex items-center gap-2.5 text-left group w-full"
+                                  >
+                                    <AvatarBox
+                                      name={stu.fullName}
+                                      src={stu.photoUrl}
+                                      r2Key={stu.photoKey}
+                                      token={token}
+                                      sizeClass="w-8 h-8"
+                                      roundedClass="rounded-lg"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
+                                        {stu.fullName}
+                                      </div>
+                                      <div className="font-mono text-xs text-[#526071]">
+                                        {stu.admissionNo}
+                                      </div>
+                                    </div>
+                                  </button>
                                 </td>
                                 <td className="py-3.5 px-4 font-mono text-xs font-semibold text-[#1E293B]">
                                   {stu.rollNo}
@@ -1879,17 +1911,39 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 ))}
               </select>
             </div>
-            <button
-              type="button"
-              disabled={bundle.classes.length === 0}
-              onClick={() =>
-                openCreateStudent(stuFilterClassId !== 'all' ? stuFilterClassId : undefined)
-              }
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Student & Parent</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={filteredStudents.length === 0}
+                onClick={() => {
+                  const clsLabel =
+                    stuFilterClassId === 'all'
+                      ? 'All Classes & Sections'
+                      : bundle.classes.find((c) => c.id === stuFilterClassId)?.name || 'Section';
+                  exportStudentsDirectoryPdf({
+                    institute: bundle.institute,
+                    filterLabel: clsLabel,
+                    students: filteredStudents,
+                    classes: bundle.classes,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px]"
+              >
+                <FileDown className="w-4 h-4 text-[#1B4332]" />
+                <span>Export PDF</span>
+              </button>
+              <button
+                type="button"
+                disabled={bundle.classes.length === 0}
+                onClick={() =>
+                  openCreateStudent(stuFilterClassId !== 'all' ? stuFilterClassId : undefined)
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Student & Parent</span>
+              </button>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
@@ -1959,8 +2013,26 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                       return (
                         <tr key={stu.id} className="hover:bg-[#FAF8F4]/70 align-top">
                           <td className="py-3.5 px-4">
-                            <div className="font-semibold text-[#1E293B]">{stu.fullName}</div>
-                            <div className="font-mono text-xs text-[#526071]">{stu.admissionNo}</div>
+                            <button
+                              type="button"
+                              onClick={() => onOpenStudent?.(stu.id)}
+                              className="flex items-center gap-2.5 text-left group w-full"
+                            >
+                              <AvatarBox
+                                name={stu.fullName}
+                                src={stu.photoUrl}
+                                r2Key={stu.photoKey}
+                                token={token}
+                                sizeClass="w-9 h-9"
+                                roundedClass="rounded-lg"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
+                                  {stu.fullName}
+                                </div>
+                                <div className="font-mono text-xs text-[#526071]">{stu.admissionNo}</div>
+                              </div>
+                            </button>
                           </td>
                           <td className="py-3.5 px-4 text-xs">
                             <div className="font-medium text-[#1E293B]">
@@ -2461,13 +2533,21 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                       return (
                         <tr key={tch.id} className="hover:bg-[#FAF8F4]/70">
                           <td className="py-3.5 px-4">
-                            <div className="font-semibold text-[#1E293B]">{tch.fullName}</div>
-                            <div className="font-mono text-xs text-[#526071]">{tch.employeeNo}</div>
-                            {assignedSections.length > 0 && (
-                              <div className="text-[11px] text-[#1B4332] font-medium mt-0.5">
-                                Class Teacher: {assignedSections.map((s) => s.name).join(', ')}
+                            <button
+                              type="button"
+                              onClick={() => onOpenTeacher?.(tch.id)}
+                              className="text-left group w-full"
+                            >
+                              <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
+                                {tch.fullName}
                               </div>
-                            )}
+                              <div className="font-mono text-xs text-[#526071]">{tch.employeeNo}</div>
+                              {assignedSections.length > 0 && (
+                                <div className="text-[11px] text-[#1B4332] font-medium mt-0.5">
+                                  Class Teacher: {assignedSections.map((s) => s.name).join(', ')}
+                                </div>
+                              )}
+                            </button>
                           </td>
                           <td className="py-3.5 px-4 text-xs">
                             <div className="font-medium text-[#1E293B]">{tch.department}</div>
@@ -2961,6 +3041,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               />
             </div>
           </div>
+
+          <StudentPhotoPicker
+            name={stuFullName}
+            photoUrl={stuPhotoUrl}
+            photoKey={stuPhotoKey}
+            token={token}
+            onChange={({ photoUrl, photoKey }) => {
+              setStuPhotoUrl(photoUrl);
+              setStuPhotoKey(photoKey);
+            }}
+          />
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
             <button

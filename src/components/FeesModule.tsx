@@ -13,7 +13,7 @@ import {
 import type { FeeInvoice, InstituteBundle, UserRole } from '../types/school';
 import { buildWhatsAppLink, formatCurrency } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
-import { exportFeeReceiptPdf } from '../services/pdfGenerator';
+import { exportFeeLedgerPdf, exportFeeReceiptPdf } from '../services/pdfGenerator';
 import { FormModal } from './FormModal';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
@@ -22,6 +22,7 @@ interface FeesModuleProps {
   effectiveRole: UserRole;
   onSaveFee: (fee: Partial<FeeInvoice>) => void;
   onRecordPayment: (invoiceId: string, amount: number, method: string) => void;
+  onOpenStudent?: (studentId: string) => void;
   onQuickAdd?: (
     mode: QuickAddEntityMode,
     options: {
@@ -37,6 +38,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   effectiveRole,
   onSaveFee,
   onRecordPayment,
+  onOpenStudent,
   onQuickAdd,
 }) => {
   const isAdmin = effectiveRole === 'admin';
@@ -178,6 +180,29 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
     );
   };
 
+  const handleExportPdf = () => {
+    const billed = filteredInvoices.reduce((a, f) => a + f.amountDue, 0);
+    const collected = filteredInvoices.reduce((a, f) => a + f.amountPaid, 0);
+    exportFeeLedgerPdf({
+      institute: bundle.institute,
+      filterLabel: filterStatus === 'all' ? 'All Invoices' : `Status: ${filterStatus.toUpperCase()}`,
+      totals: { billed, collected, outstanding: Math.max(0, billed - collected) },
+      rows: filteredInvoices.map((inv) => {
+        const stu = bundle.students.find((s) => s.id === inv.studentId);
+        return {
+          admissionNo: stu?.admissionNo || '',
+          studentName: stu?.fullName || 'Student',
+          title: inv.title,
+          term: inv.term,
+          dueDate: inv.dueDate,
+          amountDue: inv.amountDue,
+          amountPaid: inv.amountPaid,
+          status: inv.status,
+        };
+      }),
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
@@ -197,7 +222,15 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[42px]"
           >
             <Download className="w-3.5 h-3.5 text-[#1B4332]" />
-            <span>Export CSV</span>
+            <span>CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[42px]"
+          >
+            <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
+            <span>Export PDF</span>
           </button>
 
           {isAdmin && (
@@ -565,10 +598,17 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                   return (
                     <tr key={inv.id} className="hover:bg-[#FAF8F4]/70">
                       <td className="py-3 px-4">
-                        <div className="font-semibold text-[#1E293B]">
-                          {stu?.fullName || 'Student'}
-                        </div>
-                        <div className="font-mono text-xs text-[#526071]">{stu?.admissionNo}</div>
+                        <button
+                          type="button"
+                          disabled={!stu}
+                          onClick={() => stu && onOpenStudent?.(stu.id)}
+                          className="text-left group disabled:cursor-default"
+                        >
+                          <div className="font-semibold text-[#1E293B] group-hover:text-[#1B4332] group-hover:underline">
+                            {stu?.fullName || 'Student'}
+                          </div>
+                          <div className="font-mono text-xs text-[#526071]">{stu?.admissionNo}</div>
+                        </button>
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-[#1E293B]">{inv.title}</div>

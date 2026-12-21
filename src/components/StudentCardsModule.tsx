@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { CreditCard, Edit3, FileDown, Plus, Search, Upload, X } from 'lucide-react';
+import { Camera, CreditCard, Edit3, FileDown, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import type { InstituteBundle, StudentRecord, UserRole } from '../types/school';
-import { exportStudentIdCardPdf } from '../services/pdfGenerator';
+import { exportStudentIdCardPdf, resolveStudentPhotoDataUrl } from '../services/pdfGenerator';
 import {
   DEFAULT_BLOOD_GROUP,
   getBloodGroupOptions,
@@ -10,6 +10,7 @@ import {
 import { getOrderedClassLabels } from '../utils/classLevels';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
+import { StudentPhotoPicker } from './StudentPhotoPicker';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface StudentCardsModuleProps {
@@ -58,6 +59,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
   const [bloodGroup, setBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [photoKey, setPhotoKey] = useState('');
 
   const classGradeOptions = React.useMemo(
     () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
@@ -89,31 +92,64 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     });
   }, [bundle.students, bundle.classes, studentSearch]);
 
+  const compressFallbackPhoto = async (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read image'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Unsupported image format'));
+        img.onload = () => {
+          const scale = Math.min(1, 240 / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return reject(new Error('Canvas unavailable'));
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.78));
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !token || !activeStudent) return;
+    e.target.value = '';
+    if (!file || !activeStudent) return;
     setUploadingPhoto(true);
     setUploadError(null);
     try {
-      const form = new FormData();
-      form.append('category', 'students');
-      form.append('file', file);
-      const res = await fetch('/api/storage/upload', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
+      if (token) {
+        const form = new FormData();
+        form.append('category', 'students');
+        form.append('file', file);
+        const res = await fetch('/api/storage/upload', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+        }).catch(() => null);
+        if (res && res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data.key) {
+            onSaveStudent({
+              ...activeStudent,
+              photoKey: data.key,
+              photoUrl: '',
+            });
+            return;
+          }
+        }
+      }
+      const dataUrl = await compressFallbackPhoto(file);
+      onSaveStudent({
+        ...activeStudent,
+        photoUrl: dataUrl,
+        photoKey: '',
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not upload student photo');
-      }
-      if (data.key) {
-        onSaveStudent({
-          ...activeStudent,
-          photoKey: data.key,
-          photoUrl: undefined,
-        });
-      }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Photo upload failed');
     } finally {
@@ -132,6 +168,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianPhone('');
     setGuardianEmail('');
     setBloodGroup(DEFAULT_BLOOD_GROUP);
+    setPhotoUrl('');
+    setPhotoKey('');
     setShowAddForm(true);
   };
 
@@ -147,6 +185,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianPhone(stu.guardianPhone || '');
     setGuardianEmail(stu.guardianEmail || '');
     setBloodGroup(normalizeBloodGroup(stu.bloodGroup));
+    setPhotoUrl(stu.photoUrl || '');
+    setPhotoKey(stu.photoKey || '');
     setShowAddForm(true);
   };
 
@@ -165,6 +205,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       guardianPhone: guardianPhone.trim(),
       guardianEmail: guardianEmail.trim(),
       bloodGroup: normalizeBloodGroup(bloodGroup),
+      photoUrl,
+      photoKey,
       status: 'active',
     });
     setFullName('');
@@ -173,6 +215,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setGuardianName('');
     setGuardianPhone('');
     setGuardianEmail('');
+    setPhotoUrl('');
+    setPhotoKey('');
     setEditingStudentId(null);
     setShowAddForm(false);
   };
@@ -203,14 +247,16 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
           {activeStudent && (
             <button
               type="button"
-              onClick={() =>
+              onClick={async () => {
+                const photoDataUrl = await resolveStudentPhotoDataUrl(activeStudent, token);
                 exportStudentIdCardPdf({
                   institute: bundle.institute,
                   student: activeStudent,
                   classSection: activeClass,
                   template,
-                })
-              }
+                  photoDataUrl,
+                });
+              }}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
             >
               <FileDown className="w-4 h-4" />
@@ -382,6 +428,16 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               </select>
             </div>
           </div>
+          <StudentPhotoPicker
+            name={fullName}
+            photoUrl={photoUrl}
+            photoKey={photoKey}
+            token={token}
+            onChange={(next) => {
+              setPhotoUrl(next.photoUrl);
+              setPhotoKey(next.photoKey);
+            }}
+          />
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -568,6 +624,33 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                       className="sr-only"
                     />
                   </label>
+                  <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] px-3 py-2 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F4] cursor-pointer min-h-[38px]">
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Take Photo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="user"
+                      onChange={handlePhotoUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                  {(activeStudent.photoUrl || activeStudent.photoKey) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSaveStudent({
+                          ...activeStudent,
+                          photoUrl: '',
+                          photoKey: '',
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 min-h-[38px]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>

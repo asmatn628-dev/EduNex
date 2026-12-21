@@ -6,6 +6,8 @@ import {
   CalendarDays,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  Clock,
   CreditCard,
   GraduationCap,
   KeyRound,
@@ -15,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Trash2,
   Users,
   Wallet,
   WifiOff,
@@ -34,6 +37,7 @@ import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal'
 import { GradesAndHomeworkModule } from './components/GradesAndHomeworkModule';
 import { InstituteSettingsModule } from './components/InstituteSettingsModule';
 import { PayrollModule } from './components/PayrollModule';
+import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   QuickAddEntityModal,
@@ -129,6 +133,8 @@ export default function App() {
   );
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
+  const [overviewTarget, setOverviewTarget] = useState<OverviewTarget | null>(null);
+  const [pendingPopoverOpen, setPendingPopoverOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     (ConfirmActionState & {
@@ -144,6 +150,7 @@ export default function App() {
     presetClassId?: string;
     onCreated: (res: QuickAddCreatedResult) => void;
   } | null>(null);
+  const pendingPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
@@ -539,12 +546,30 @@ export default function App() {
     });
   }, [token, user, authMode, activeTab]);
 
-  // Sync automatically when coming back online
+  // Sync automatically every 5 minutes when online (and when coming back online)
   useEffect(() => {
-    if (isOnline && token && user) {
-      flushSyncQueue(token, user);
-    }
+    if (!token || !user || !isOnline) return;
+    const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+    const interval = window.setInterval(() => {
+      if (navigator.onLine && tokenRef.current) {
+        const queued = loadPendingQueue(user.instituteId, user.id);
+        void flushSyncQueue(tokenRef.current, user, queued);
+      }
+    }, AUTO_SYNC_INTERVAL_MS);
+    return () => window.clearInterval(interval);
   }, [isOnline, token, user, flushSyncQueue]);
+
+  // Close pending popover on outside click
+  useEffect(() => {
+    if (!pendingPopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (pendingPopoverRef.current && !pendingPopoverRef.current.contains(e.target as Node)) {
+        setPendingPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [pendingPopoverOpen]);
 
   // Global Cmd+K / Ctrl+K shortcut for Quick Search
   useEffect(() => {
@@ -642,13 +667,13 @@ export default function App() {
       const nextQueue = savePendingQueue(user.instituteId, user.id, [...pendingQueue, mutation]);
       setPendingQueue(nextQueue);
 
-      if (notice) showToast(notice);
-
-      if (navigator.onLine && tokenRef.current) {
-        flushSyncQueue(tokenRef.current, user, nextQueue);
+      if (notice) {
+        showToast(`${notice} Saved to pending sync.`);
+      } else {
+        showToast('Saved locally — pending sync.');
       }
     },
-    [user, bundle, pendingQueue, flushSyncQueue, showToast]
+    [user, bundle, pendingQueue, showToast]
   );
 
   const describeMutation = useCallback(
@@ -1260,15 +1285,36 @@ export default function App() {
       {/* Main Content Wrapper */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
         {/* Top Bar (Compact 56px) */}
-        <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5DFD3] px-4 lg:px-8 flex items-center justify-between gap-4 no-print">
+        <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5DFD3] px-4 lg:px-8 flex items-center justify-between gap-3 no-print">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="lg:hidden font-display text-base font-semibold text-[#1E293B] truncate">
-              {bundle.institute.name}
-            </span>
-            <span className="hidden lg:inline text-xs text-[#526071] whitespace-nowrap truncate">
-              <strong className="text-[#1B4332]">EduNex</strong> / {bundle.institute.name} /{' '}
-              <strong className="text-[#1E293B]">{currentTitle}</strong>
-            </span>
+            {effectiveRole !== 'admin' ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <AvatarBox
+                  name={user.displayName}
+                  src={user.avatarUrl}
+                  sizeClass="w-8 h-8"
+                  roundedClass="rounded-lg"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#1E293B] truncate leading-tight">
+                    {user.displayName}
+                  </div>
+                  <div className="text-[11px] text-[#526071] truncate leading-tight capitalize">
+                    {effectiveRole} · {bundle.institute.name}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
+                <span className="lg:hidden font-display text-base font-semibold text-[#1E293B] truncate">
+                  {bundle.institute.name}
+                </span>
+                <span className="hidden lg:inline text-xs text-[#526071] whitespace-nowrap truncate">
+                  <strong className="text-[#1B4332]">EduNex</strong> / {bundle.institute.name} /{' '}
+                  <strong className="text-[#1E293B]">{currentTitle}</strong>
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -1284,58 +1330,170 @@ export default function App() {
               <kbd className="hidden md:inline font-mono text-[10px] text-[#526071]">⌘K</kbd>
             </button>
 
-            {!isOnline ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 whitespace-nowrap px-1.5">
-                <WifiOff className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Offline ({pendingQueue.length})</span>
-              </span>
-            ) : pendingQueue.length > 0 || syncing ? (
-              <button
-                type="button"
-                onClick={() => flushSyncQueue(token, user)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] whitespace-nowrap px-2 py-1.5 rounded-lg hover:bg-[#FAF8F4] min-h-[38px]"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                <span>{syncing ? 'Syncing...' : `Sync ${pendingQueue.length}`}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  void flushSyncQueue(token, user, undefined, undefined, true);
-                  showToast('Refreshing workspace data...');
-                }}
-                className="hidden sm:inline-flex items-center justify-center p-2 rounded-lg text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1B4332] min-h-[38px] min-w-[38px]"
-                title="Refresh Workspace"
-                aria-label="Refresh Workspace"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <div className="relative" ref={pendingPopoverRef}>
+              <div className="inline-flex items-center rounded-xl border border-[#E5DFD3] overflow-hidden bg-white">
+                <button
+                  type="button"
+                  disabled={!isOnline || syncing}
+                  onClick={() => {
+                    if (!isOnline) {
+                      showToast('You are offline. Changes stay pending until online.');
+                      return;
+                    }
+                    void flushSyncQueue(token, user, pendingQueue, undefined, pendingQueue.length === 0);
+                    showToast(
+                      pendingQueue.length > 0
+                        ? `Syncing ${pendingQueue.length} pending change(s)...`
+                        : 'Refreshing workspace data...'
+                    );
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold whitespace-nowrap min-h-[38px] transition disabled:opacity-60 ${
+                    !isOnline
+                      ? 'text-amber-700 bg-amber-50'
+                      : pendingQueue.length > 0
+                      ? 'bg-[#1B4332] text-[#FAF8F4] hover:bg-[#143326]'
+                      : 'text-[#1E293B] hover:bg-[#FAF8F4]'
+                  }`}
+                  title="Sync Now (Auto-syncs every 5 minutes)"
+                  aria-label="Sync Now"
+                >
+                  {!isOnline ? (
+                    <WifiOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  )}
+                  <span>
+                    {!isOnline
+                      ? `Offline${pendingQueue.length > 0 ? ` (${pendingQueue.length})` : ''}`
+                      : syncing
+                      ? 'Syncing...'
+                      : pendingQueue.length > 0
+                      ? `Sync (${pendingQueue.length})`
+                      : 'Sync'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingPopoverOpen((v) => !v)}
+                  className={`px-2 py-1.5 min-h-[38px] border-l text-xs transition ${
+                    pendingQueue.length > 0 && isOnline
+                      ? 'bg-[#1B4332] text-[#FAF8F4] border-white/20 hover:bg-[#143326]'
+                      : 'text-[#526071] border-[#E5DFD3] hover:bg-[#FAF8F4]'
+                  }`}
+                  title="View Pending Changes"
+                  aria-label="View Pending Changes"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {pendingPopoverOpen && (
+                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl border border-[#E5DFD3] bg-white shadow-xl z-40 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-[#1E293B]">
+                        Pending Sync ({pendingQueue.length})
+                      </div>
+                      <div className="text-[11px] text-[#526071] flex items-center gap-1 mt-0.5">
+                        <Clock className="w-3 h-3" />
+                        Auto-syncs every 5 minutes
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingPopoverOpen(false)}
+                      className="p-1 rounded-lg text-[#526071] hover:bg-white"
+                      aria-label="Close pending sync menu"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {pendingQueue.length === 0 ? (
+                    <div className="px-4 py-5 text-center text-xs text-[#526071]">
+                      All changes are synced.
+                      {bundle.lastSyncedAt && (
+                        <div className="mt-1 text-[11px] text-slate-400">
+                          Last synced: {new Date(bundle.lastSyncedAt).toLocaleTimeString()}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="max-h-60 overflow-y-auto divide-y divide-[#E5DFD3]/70">
+                        {pendingQueue.map((item) => {
+                          const label = item.type
+                            .toLowerCase()
+                            .replace(/_/g, ' ')
+                            .replace(/\b\w/g, (ch) => ch.toUpperCase());
+                          return (
+                            <div
+                              key={item.mutationId}
+                              className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-[#1E293B] truncate">{label}</div>
+                                <div className="text-[11px] text-[#526071]">
+                                  {new Date(item.queuedAt).toLocaleTimeString()}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const remaining = pendingQueue.filter(
+                                    (m) => m.mutationId !== item.mutationId
+                                  );
+                                  savePendingQueue(user.instituteId, user.id, remaining);
+                                  setPendingQueue(remaining);
+                                  showToast('Removed from pending queue.');
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                                title="Remove pending item"
+                                aria-label="Remove pending item"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="px-4 py-2.5 border-t border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            savePendingQueue(user.instituteId, user.id, []);
+                            setPendingQueue([]);
+                            setPendingPopoverOpen(false);
+                            void flushSyncQueue(token, user, [], undefined, true);
+                            showToast('Pending changes cleared & refreshed from server.');
+                          }}
+                          className="text-xs font-medium text-red-700 hover:underline"
+                        >
+                          Discard all
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isOnline || syncing}
+                          onClick={() => {
+                            setPendingPopoverOpen(false);
+                            void flushSyncQueue(token, user, pendingQueue);
+                            showToast(`Syncing ${pendingQueue.length} pending change(s)...`);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B4332] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4] hover:bg-[#143326] disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
+                          Sync Now
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="hidden lg:block">
               <PWAInstallButton compact />
             </div>
-
-            <button
-              type="button"
-              onClick={() => setShowChangePasswordModal(true)}
-              className="lg:hidden inline-flex items-center justify-center rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] p-2 text-[#1B4332] min-h-[38px] min-w-[38px]"
-              title="Edit Password"
-              aria-label="Edit Password"
-            >
-              <KeyRound className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="lg:hidden inline-flex items-center justify-center rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] p-2 text-[#526071] min-h-[38px] min-w-[38px]"
-              aria-label="Sign out"
-              title="Sign out"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
           </div>
         </header>
 
@@ -1432,6 +1590,8 @@ export default function App() {
                     saveCachedBundle(user.instituteId, user.id, nextBundle);
                   }}
                   onOpenChangePassword={() => setShowChangePasswordModal(true)}
+                  onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
+                  onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
                   onQuickAdd={openQuickAdd}
                 />
               )}
@@ -1458,6 +1618,8 @@ export default function App() {
                     saveCachedBundle(user.instituteId, user.id, nextBundle);
                   }}
                   onOpenChangePassword={() => setShowChangePasswordModal(true)}
+                  onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
+                  onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
                   onQuickAdd={openQuickAdd}
                 />
               ) : (
@@ -1494,6 +1656,7 @@ export default function App() {
                     `Leave request ${status}.`
                   )
                 }
+                onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                 onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
@@ -1521,6 +1684,7 @@ export default function App() {
                     'Homework status updated.'
                   )
                 }
+                onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                 onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
@@ -1556,6 +1720,7 @@ export default function App() {
                     'Payment recorded.'
                   )
                 }
+                onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                 onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
               />
             )}
@@ -1581,6 +1746,7 @@ export default function App() {
                     `Leave request ${status}.`
                   )
                 }
+                onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
               />
             )}
 
@@ -1664,6 +1830,31 @@ export default function App() {
         modules={visibleNav.map((n) => ({ id: n.id, label: n.label }))}
         onClose={() => setSearchModalOpen(false)}
         onSelectModule={(tabId) => setActiveTab(tabId as NavTab)}
+        onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
+        onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
+      />
+
+      {/* Global Student / Teacher Overview Drawer */}
+      <PersonOverviewModal
+        target={overviewTarget}
+        bundle={bundle}
+        userRole={effectiveRole}
+        token={token}
+        onClose={() => setOverviewTarget(null)}
+        onEditStudent={() => {
+          setActiveTab('students');
+          showToast('Open the student edit button in Students to modify details.');
+        }}
+        onDeleteStudent={(stu) => enqueueMutation('DELETE_STUDENT', { id: stu.id }, 'Student removed.')}
+        onEditTeacher={() => {
+          setActiveTab('teachers');
+          showToast('Open the teacher edit button in Teachers to modify details.');
+        }}
+        onDeleteTeacher={(tch) => enqueueMutation('DELETE_TEACHER', { id: tch.id }, 'Faculty removed.')}
+        onNavigate={(tabId) => setActiveTab(tabId as NavTab)}
+        onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
+        onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
+        onShowToast={showToast}
       />
 
       {/* Voluntary Password Change Pop-Up Modal */}
@@ -1695,6 +1886,7 @@ export default function App() {
         bundle={bundle}
         presetGradeLevel={quickAddState?.presetGradeLevel}
         presetClassId={quickAddState?.presetClassId}
+        token={token}
         onClose={() => setQuickAddState(null)}
         onEnqueueMutation={enqueueMutation}
         onCreated={(result) => quickAddState?.onCreated(result)}

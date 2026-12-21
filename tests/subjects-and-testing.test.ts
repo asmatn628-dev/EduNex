@@ -1286,4 +1286,254 @@ describe('Phone-only auth index and account phone sync', () => {
   });
 });
 
+describe('Multi-subject test auto-fill templates and student photo updates', () => {
+  it('auto-fills all previous test subjects and per-subject total marks, skipping homework', async () => {
+    const { getLatestTestTemplate } = await import('../src/utils/testTemplates.ts');
+    const grades = [
+      {
+        id: 'g-old-1',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-10a',
+        subject: 'English',
+        assessmentName: 'September Test',
+        assessmentType: 'test' as const,
+        term: 'Term 1',
+        score: 40,
+        maxScore: 50,
+        percentage: 80,
+        letterGrade: 'B-',
+        gpaPoints: 2.7,
+        teacherId: 'tch-1',
+        gradedAt: '2026-09-10',
+      },
+      {
+        id: 'g-latest-1',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-10a',
+        subject: 'Mathematics',
+        assessmentName: 'October Monthly',
+        assessmentType: 'test' as const,
+        term: 'Term 1',
+        score: 88,
+        maxScore: 100,
+        percentage: 88,
+        letterGrade: 'B+',
+        gpaPoints: 3.3,
+        teacherId: 'tch-1',
+        gradedAt: '2026-10-12',
+      },
+      {
+        id: 'g-latest-2',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-10a',
+        subject: 'Urdu',
+        assessmentName: 'October Monthly',
+        assessmentType: 'test' as const,
+        term: 'Term 1',
+        score: 42,
+        maxScore: 50,
+        percentage: 84,
+        letterGrade: 'B',
+        gpaPoints: 3.0,
+        teacherId: 'tch-1',
+        gradedAt: '2026-10-12',
+      },
+      {
+        id: 'g-latest-3',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-10a',
+        subject: 'English',
+        assessmentName: 'October Monthly',
+        assessmentType: 'test' as const,
+        term: 'Term 1',
+        score: 60,
+        maxScore: 75,
+        percentage: 80,
+        letterGrade: 'B-',
+        gpaPoints: 2.7,
+        teacherId: 'tch-1',
+        gradedAt: '2026-10-12',
+      },
+      {
+        id: 'g-hw',
+        instituteId: 'inst-1',
+        studentId: 'stu-1',
+        classId: 'cls-10a',
+        subject: 'Physics',
+        assessmentName: 'Homework Set 9',
+        assessmentType: 'homework' as const,
+        term: 'Term 1',
+        score: 10,
+        maxScore: 10,
+        percentage: 100,
+        letterGrade: 'A',
+        gpaPoints: 4.0,
+        teacherId: 'tch-1',
+        gradedAt: '2026-12-01',
+      },
+    ];
+
+    const match = getLatestTestTemplate({
+      grades,
+      classId: 'cls-10a',
+      sectionSubjects: ['Urdu', 'English'],
+    });
+    assert.equal(match.fromPreviousTest, true);
+    assert.equal(match.sourceAssessmentName, 'October Monthly');
+    assert.deepEqual(match.subjects, [
+      { subject: 'Mathematics', maxScore: 100 },
+      { subject: 'Urdu', maxScore: 50 },
+      { subject: 'English', maxScore: 75 },
+    ]);
+
+    // Section with no tests falls back to latest test from another section
+    const crossSection = getLatestTestTemplate({
+      grades,
+      classId: 'cls-10b',
+      sectionSubjects: ['Biology'],
+    });
+    assert.equal(crossSection.fromPreviousTest, true);
+    assert.equal(crossSection.subjects.length, 3);
+
+    // No tests anywhere falls back to section defaults at 100 marks each
+    const defaults = getLatestTestTemplate({
+      grades: [],
+      classId: 'cls-10b',
+      sectionSubjects: ['Biology', 'Chemistry'],
+    });
+    assert.equal(defaults.fromPreviousTest, false);
+    assert.deepEqual(defaults.subjects, [
+      { subject: 'Biology', maxScore: 100 },
+      { subject: 'Chemistry', maxScore: 100 },
+    ]);
+  });
+
+  it('saves and explicitly clears student photoUrl and photoKey on server and client optimistic state', () => {
+    const { bucket, admin, store } = createFixtures();
+
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-1',
+        fullName: 'Liam Mercer',
+        classId: 'cls-10a',
+        photoUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+        photoKey: 'students/stu-1.jpg',
+      })
+    );
+    assert.equal(bucket.students[0].photoUrl, 'data:image/jpeg;base64,/9j/4AAQ');
+    assert.equal(bucket.students[0].photoKey, 'students/stu-1.jpg');
+
+    const bundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    const optimisticCleared = applyOptimisticMutation(
+      bundle,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-1',
+        fullName: 'Liam Mercer',
+        classId: 'cls-10a',
+        photoUrl: '',
+        photoKey: '',
+      }),
+      admin.displayName
+    );
+    assert.equal(optimisticCleared.students.find((s) => s.id === 'stu-1')?.photoUrl, undefined);
+    assert.equal(optimisticCleared.students.find((s) => s.id === 'stu-1')?.photoKey, undefined);
+
+    applyInstituteMutation(
+      bucket,
+      admin,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-1',
+        fullName: 'Liam Mercer',
+        classId: 'cls-10a',
+        photoUrl: '',
+        photoKey: '',
+      })
+    );
+    assert.equal(bucket.students[0].photoUrl, undefined);
+    assert.equal(bucket.students[0].photoKey, undefined);
+  });
+});
+
+describe('Student & teacher overview analytics', () => {
+  it('computes student attendance, subject breakdown, fee balance, and homework stats accurately', async () => {
+    const { computeStudentAnalytics } = await import('../src/utils/personAnalytics.ts');
+    const { bucket } = createFixtures();
+    bucket.attendance = [
+      { id: 'a1', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-01', status: 'present', markedBy: 't1', updatedAt: '2026-10-01' },
+      { id: 'a2', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-02', status: 'late', markedBy: 't1', updatedAt: '2026-10-02' },
+      { id: 'a3', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-03', status: 'absent', markedBy: 't1', updatedAt: '2026-10-03' },
+      { id: 'a4', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', date: '2026-10-04', status: 'present', markedBy: 't1', updatedAt: '2026-10-04' },
+    ];
+    bucket.grades = [
+      { id: 'g1', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', subject: 'Mathematics', assessmentName: 'Test 1', assessmentType: 'test', term: 'Term 1', score: 90, maxScore: 100, percentage: 90, letterGrade: 'A-', gpaPoints: 3.7, teacherId: 'tch-1', gradedAt: '2026-10-02' },
+      { id: 'g2', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', subject: 'Urdu', assessmentName: 'Test 1', assessmentType: 'test', term: 'Term 1', score: 35, maxScore: 50, percentage: 70, letterGrade: 'C-', gpaPoints: 1.7, teacherId: 'tch-1', gradedAt: '2026-10-03' },
+    ];
+    bucket.homework[0].submissions['stu-1'] = { status: 'reviewed', submittedAt: '2026-10-02' };
+
+    const stats = computeStudentAnalytics({
+      student: bucket.students[0],
+      attendance: bucket.attendance,
+      grades: bucket.grades,
+      fees: bucket.fees,
+      homework: bucket.homework,
+      leaveRequests: [],
+    });
+
+    assert.equal(stats.attendance.rate, 75);
+    assert.equal(stats.attendance.presentDays, 2);
+    assert.equal(stats.attendance.absentDays, 1);
+    assert.equal(stats.academics.averagePercentage, 80);
+    assert.equal(stats.academics.bestSubject?.subject, 'Mathematics');
+    assert.equal(stats.academics.weakestSubject?.subject, 'Urdu');
+    assert.equal(stats.fees.totalDue, 1200);
+    assert.equal(stats.fees.totalPaid, 400);
+    assert.equal(stats.fees.balance, 800);
+    assert.equal(stats.homework.completionRate, 100);
+  });
+
+  it('computes teacher sections reached, grading average, attendance, and payroll totals accurately', async () => {
+    const { computeTeacherAnalytics } = await import('../src/utils/personAnalytics.ts');
+    const { bucket } = createFixtures();
+    bucket.grades = [
+      { id: 'g1', instituteId: 'i1', studentId: 'stu-1', classId: 'cls-10a', subject: 'Mathematics', assessmentName: 'Test 1', assessmentType: 'test', term: 'Term 1', score: 90, maxScore: 100, percentage: 90, letterGrade: 'A-', gpaPoints: 3.7, teacherId: 'tch-1', gradedAt: '2026-10-02' },
+      { id: 'g2', instituteId: 'i1', studentId: 'stu-2', classId: 'cls-10a', subject: 'Mathematics', assessmentName: 'Test 1', assessmentType: 'test', term: 'Term 1', score: 70, maxScore: 100, percentage: 70, letterGrade: 'C-', gpaPoints: 1.7, teacherId: 'tch-1', gradedAt: '2026-10-02' },
+    ];
+    bucket.teacherAttendance = [
+      { id: 'ta1', instituteId: 'i1', teacherId: 'tch-1', date: '2026-10-01', status: 'present' },
+      { id: 'ta2', instituteId: 'i1', teacherId: 'tch-1', date: '2026-10-02', status: 'absent' },
+    ];
+    bucket.payroll = [
+      { id: 'p1', instituteId: 'i1', teacherId: 'tch-1', month: '2026-09', baseSalary: 4500, allowances: 300, deductions: 150, netPay: 4650, paymentStatus: 'paid' },
+      { id: 'p2', instituteId: 'i1', teacherId: 'tch-1', month: '2026-10', baseSalary: 4500, allowances: 300, deductions: 150, netPay: 4650, paymentStatus: 'pending' },
+    ];
+
+    const stats = computeTeacherAnalytics({
+      teacher: bucket.teachers[0],
+      classes: bucket.classes,
+      students: bucket.students,
+      grades: bucket.grades,
+      homework: bucket.homework,
+      payroll: bucket.payroll,
+      teacherAttendance: bucket.teacherAttendance,
+      timetable: [],
+      leaveRequests: [],
+    });
+
+    assert.equal(stats.classTeacherCount, 2);
+    assert.equal(stats.totalStudentsReached, 2);
+    assert.equal(stats.attendance.rate, 50);
+    assert.equal(stats.teaching.assessmentsGraded, 2);
+    assert.equal(stats.teaching.averageGradedScore, 80);
+    assert.equal(stats.payroll.monthlyNet, 4650);
+    assert.equal(stats.payroll.totalPaid, 4650);
+    assert.equal(stats.payroll.totalPending, 4650);
+  });
+});
+
 
