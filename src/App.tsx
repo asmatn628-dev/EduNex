@@ -140,6 +140,11 @@ export default function App() {
   const [pendingPopoverOpen, setPendingPopoverOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [pendingGoogleSetup, setPendingGoogleSetup] = useState<GoogleVerifiedProfile | null>(null);
+  const [pendingEditRequest, setPendingEditRequest] = useState<{
+    kind: 'student' | 'teacher';
+    id: string;
+    nonce: number;
+  } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     (ConfirmActionState & {
       type: PendingSyncMutation['type'];
@@ -583,17 +588,27 @@ export default function App() {
       let unsubscribeAuth: (() => void) | undefined;
       (async () => {
         try {
-          const cookieRes = await fetch('/api/auth/me', {
+          const cookieRes = await fetch('/api/auth/session', {
             credentials: 'include',
           });
           if (!cancelled && cookieRes.ok) {
             const cookieData = (await cookieRes.json().catch(() => null)) as {
+              authenticated?: boolean;
               token?: string;
               user?: SessionUser;
               institute?: Institute;
             } | null;
-            if (cookieData?.user && cookieData?.token && !explicitLogoutRef.current) {
-              restoreSessionPayload(cookieData);
+            if (
+              cookieData?.authenticated &&
+              cookieData?.user &&
+              cookieData?.token &&
+              !explicitLogoutRef.current
+            ) {
+              restoreSessionPayload({
+                token: cookieData.token,
+                user: cookieData.user,
+                institute: cookieData.institute,
+              });
               return;
             }
           }
@@ -1127,6 +1142,11 @@ export default function App() {
       onConfirmed?: () => void
     ) => {
       const meta = describeMutation(type, payloadData);
+      if (meta.variant !== 'delete') {
+        commitMutation(type, payloadData, notice);
+        onConfirmed?.();
+        return;
+      }
       setPendingConfirm({
         ...meta,
         type,
@@ -1135,7 +1155,7 @@ export default function App() {
         onConfirmed,
       });
     },
-    [describeMutation]
+    [describeMutation, commitMutation]
   );
 
   const enqueueBatchMutations = useCallback(
@@ -1150,6 +1170,11 @@ export default function App() {
         enqueueMutation(items[0].type, items[0].payloadData, notice, onConfirmed);
         return;
       }
+      if (meta.variant !== 'delete') {
+        commitBatchMutations(items, notice);
+        onConfirmed?.();
+        return;
+      }
       setPendingConfirm({
         ...meta,
         type: items[0].type,
@@ -1159,7 +1184,7 @@ export default function App() {
         onConfirmed,
       });
     },
-    [enqueueMutation]
+    [enqueueMutation, commitBatchMutations]
   );
 
   const openQuickAdd = useCallback(
@@ -1821,6 +1846,8 @@ export default function App() {
                   onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                   onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
                   onQuickAdd={openQuickAdd}
+                  pendingEditRequest={pendingEditRequest}
+                  onPendingEditHandled={() => setPendingEditRequest(null)}
                 />
               )}
 
@@ -1875,6 +1902,8 @@ export default function App() {
                   onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                   onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
                   onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
+                  pendingEditRequest={pendingEditRequest}
+                  onPendingEditHandled={() => setPendingEditRequest(null)}
                 />
               ) : (
                 <StudentCardsModule
@@ -2152,7 +2181,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-40 rounded-xl border border-[#1B4332]/25 bg-[#1B4332] text-[#FAF8F4] pl-4 pr-2.5 py-2.5 text-xs font-semibold shadow-lg flex items-center gap-2.5 no-print ${toastAnim.panelClass}`}
+          className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-[80] rounded-xl border border-[#1B4332]/25 bg-[#1B4332] text-[#FAF8F4] pl-4 pr-2.5 py-2.5 text-xs font-semibold shadow-lg flex items-center gap-2.5 no-print ${toastAnim.panelClass}`}
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
           <span>{toastMessage || lastToastRef.current}</span>
@@ -2186,14 +2215,14 @@ export default function App() {
         userRole={effectiveRole}
         token={token}
         onClose={() => setOverviewTarget(null)}
-        onEditStudent={() => {
+        onEditStudent={(stu) => {
           navigateToTab('students');
-          showToast('Open the student edit button in Students to modify details.');
+          setPendingEditRequest({ kind: 'student', id: stu.id, nonce: Date.now() });
         }}
         onDeleteStudent={(stu) => enqueueMutation('DELETE_STUDENT', { id: stu.id }, 'Student removed.')}
-        onEditTeacher={() => {
+        onEditTeacher={(tch) => {
           navigateToTab('teachers');
-          showToast('Open the teacher edit button in Teachers to modify details.');
+          setPendingEditRequest({ kind: 'teacher', id: tch.id, nonce: Date.now() });
         }}
         onDeleteTeacher={(tch) => enqueueMutation('DELETE_TEACHER', { id: tch.id }, 'Faculty removed.')}
         onNavigate={(tabId) => navigateToTab(tabId as NavTab)}

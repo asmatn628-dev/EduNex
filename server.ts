@@ -1001,6 +1001,63 @@ export function createApiApp() {
     res.json({ token: refreshedToken, user: toSessionUser(user), institute: institute || undefined });
   });
 
+  app.get('/api/auth/session', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+      const token = bearerToken || cookieToken;
+      if (!token) {
+        res.json({ authenticated: false });
+        return;
+      }
+      const payload = verifyToken(token);
+      if (!payload) {
+        res.json({ authenticated: false });
+        return;
+      }
+      let user = await findInstituteUserById(payload.instituteId, payload.uid);
+      if (!user && payload.isFirebaseBridge) {
+        user = {
+          id: payload.uid,
+          instituteId: payload.instituteId,
+          displayName: payload.displayName || 'Firebase User',
+          email: payload.email || '',
+          passwordHash: '',
+          role: payload.role,
+          linkedStudentIds: [],
+        } as StoredUser;
+      }
+      if (!user) {
+        res.json({ authenticated: false });
+        return;
+      }
+      const institute = await getInstituteMetaOnly(user.instituteId);
+      const refreshedToken = signToken({
+        uid: user.id,
+        instituteId: user.instituteId,
+        role: user.role,
+        exp: Date.now() + SESSION_TTL_MS,
+        ...(payload.isFirebaseBridge
+          ? {
+              isFirebaseBridge: true,
+              email: payload.email || user.email,
+              displayName: payload.displayName || user.displayName,
+            }
+          : {}),
+      });
+      setSessionCookie(req, res, refreshedToken);
+      res.json({
+        authenticated: true,
+        token: refreshedToken,
+        user: toSessionUser(user),
+        institute: institute || undefined,
+      });
+    } catch {
+      res.json({ authenticated: false });
+    }
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     clearSessionCookie(req, res);
     res.json({ ok: true });

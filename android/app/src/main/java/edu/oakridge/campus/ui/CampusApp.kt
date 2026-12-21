@@ -398,6 +398,15 @@ fun CampusApp() {
         notice: String,
         onConfirmed: (() -> Unit)? = null
     ) {
+        if (!isDestructive) {
+            commitMutation(
+                type = type,
+                payload = payload,
+                notice = notice,
+                onConfirmed = onConfirmed
+            )
+            return
+        }
         pendingConfirm = PendingConfirmation(
             title = title,
             message = message,
@@ -1414,6 +1423,8 @@ fun CampusApp() {
     var overviewStudentId by remember { mutableStateOf<String?>(null) }
     var overviewTeacherId by remember { mutableStateOf<String?>(null) }
     var showPendingSyncDialog by remember { mutableStateOf(false) }
+    var isSyncing by remember { mutableStateOf(false) }
+    var stuDirSearch by remember { mutableStateOf("") }
 
     // 8. Homework Add modal
     var showHomeworkDialog by remember { mutableStateOf(false) }
@@ -3718,28 +3729,41 @@ fun CampusApp() {
                                 Text(cleanType, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             }
                         }
+                        if (queuedItems.size > 12) {
+                            Text(
+                                "...and ${queuedItems.size - 12} more queued",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateMuted
+                            )
+                        }
                     }
                 }
             },
             confirmButton = {
                 Button(
+                    enabled = !isSyncing,
                     onClick = {
                         showPendingSyncDialog = false
+                        isSyncing = true
                         scope.launch {
-                            runCatching {
-                                repo.flushPending(currentAuth.token, currentAuth.user.instituteId, currentAuth.user.id)
-                            }.onSuccess { (synced, remaining) ->
-                                if (synced != null) bundle = synced
-                                pendingCount = remaining
-                                Toast.makeText(context, "Synced.", Toast.LENGTH_SHORT).show()
-                            }.onFailure { err ->
-                                if (err is UnauthorizedException) handleUnauthorized()
-                                else Toast.makeText(context, err.message ?: "Offline — changes stay queued.", Toast.LENGTH_SHORT).show()
+                            try {
+                                runCatching {
+                                    repo.flushPending(currentAuth.token, currentAuth.user.instituteId, currentAuth.user.id)
+                                }.onSuccess { (synced, remaining) ->
+                                    if (synced != null) bundle = synced
+                                    pendingCount = remaining
+                                    Toast.makeText(context, if (remaining == 0) "All changes synced." else "$remaining change(s) still pending.", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    if (err is UnauthorizedException) handleUnauthorized()
+                                    else Toast.makeText(context, err.message ?: "Offline — changes stay queued.", Toast.LENGTH_SHORT).show()
+                                }
+                            } finally {
+                                isSyncing = false
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
-                ) { Text("Sync Now", color = WarmCream) }
+                ) { Text(if (isSyncing) "Syncing..." else "Sync Now", color = WarmCream) }
             },
             dismissButton = {
                 TextButton(onClick = { showPendingSyncDialog = false }) { Text("Close") }
@@ -3949,12 +3973,7 @@ fun CampusApp() {
                         )
                         val roleTitle = role.replaceFirstChar { it.uppercase() }
                         Text(
-                            if (isAdminRole) {
-                                if (pendingCount > 0) "EduNex · $roleTitle · $pendingCount pending" else "EduNex · $roleTitle"
-                            } else {
-                                if (pendingCount > 0) "$roleTitle · ${currentBundle.institute.name} · $pendingCount pending"
-                                else "$roleTitle · ${currentBundle.institute.name}"
-                            },
+                            if (isAdminRole) "EduNex · $roleTitle" else "$roleTitle · ${currentBundle.institute.name}",
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateMuted,
                             maxLines = 1
@@ -3967,28 +3986,44 @@ fun CampusApp() {
                             Text("Pending ($pendingCount)", color = ForestGreen, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    IconButton(onClick = {
-                        scope.launch {
-                            runCatching {
-                                repo.flushPending(currentAuth.token, currentAuth.user.instituteId, currentAuth.user.id)
-                            }.onSuccess { (synced, remaining) ->
-                                if (synced != null) bundle = synced
-                                pendingCount = remaining
-                                Toast.makeText(context, "Synced.", Toast.LENGTH_SHORT).show()
-                            }.onFailure { err ->
-                                if (err is UnauthorizedException) {
-                                    handleUnauthorized()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        err.message ?: "Offline — changes stay pending safely.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                    IconButton(
+                        enabled = !isSyncing,
+                        onClick = {
+                            isSyncing = true
+                            scope.launch {
+                                try {
+                                    runCatching {
+                                        repo.flushPending(currentAuth.token, currentAuth.user.instituteId, currentAuth.user.id)
+                                    }.onSuccess { (synced, remaining) ->
+                                        if (synced != null) bundle = synced
+                                        pendingCount = remaining
+                                        Toast.makeText(context, if (remaining == 0) "Synced." else "$remaining change(s) still pending.", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        if (err is UnauthorizedException) {
+                                            handleUnauthorized()
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                err.message ?: "Offline — changes stay pending safely.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                } finally {
+                                    isSyncing = false
                                 }
                             }
                         }
-                    }) {
-                        Icon(Icons.Default.Sync, contentDescription = "Sync Now", tint = ForestGreen)
+                    ) {
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = ForestGreen
+                            )
+                        } else {
+                            Icon(Icons.Default.Sync, contentDescription = "Sync Now", tint = ForestGreen)
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = WarmCream)
@@ -4375,12 +4410,48 @@ fun CampusApp() {
                             }
                         }
                     }
+                    item {
+                        OutlinedTextField(
+                            value = stuDirSearch,
+                            onValueChange = { stuDirSearch = it },
+                            label = { Text("Search students, ID, roll, or phone") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SlateMuted) },
+                            trailingIcon = {
+                                if (stuDirSearch.isNotBlank()) {
+                                    IconButton(onClick = { stuDirSearch = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear search", tint = SlateMuted)
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    val stuQuery = stuDirSearch.trim().lowercase()
+                    val filteredDirStudents = sortStudentsByClassAndRoll(currentBundle.students, currentBundle.classes)
+                        .filter { s ->
+                            if (stuQuery.isEmpty()) true
+                            else {
+                                val clsName = currentBundle.classes.find { it.id == s.classId }?.name.orEmpty()
+                                s.fullName.lowercase().contains(stuQuery) ||
+                                    s.admissionNo.lowercase().contains(stuQuery) ||
+                                    s.rollNo.lowercase().contains(stuQuery) ||
+                                    s.phone.lowercase().contains(stuQuery) ||
+                                    s.guardianPhone.lowercase().contains(stuQuery) ||
+                                    s.section.lowercase().contains(stuQuery) ||
+                                    clsName.lowercase().contains(stuQuery)
+                            }
+                        }
                     if (currentBundle.students.isEmpty()) {
                         item {
                             Text("No students enrolled yet.", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
                         }
+                    } else if (filteredDirStudents.isEmpty()) {
+                        item {
+                            Text("No students match \"${stuDirSearch.trim()}\".", style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                        }
                     } else {
-                        items(sortStudentsByClassAndRoll(currentBundle.students, currentBundle.classes)) { stu ->
+                        items(filteredDirStudents) { stu ->
                             val cls = currentBundle.classes.find { it.id == stu.classId }
                             val stuPwSet = isPasswordAlreadySet(currentBundle, "student:${stu.id}")
                             val parPwSet = isPasswordAlreadySet(currentBundle, "parent:${stu.id}")

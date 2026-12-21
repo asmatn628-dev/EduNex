@@ -71,7 +71,19 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 }) => {
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
   useBodyScrollLock(mounted);
-  useSystemBack(open, onClose, 65);
+  const [addingClassReturnTo, setAddingClassReturnTo] = useState<'section' | 'student' | null>(null);
+  const activeMode: QuickAddEntityMode = addingClassReturnTo ? 'class' : mode;
+  useSystemBack(
+    open,
+    () => {
+      if (addingClassReturnTo) {
+        setAddingClassReturnTo(null);
+        return;
+      }
+      onClose();
+    },
+    65
+  );
 
   const orderedClasses = useMemo(
     () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
@@ -84,7 +96,6 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
   // Section mode state
   const [secGradeLevel, setSecGradeLevel] = useState('');
-  const [secCustomGradeMode, setSecCustomGradeMode] = useState(false);
   const [secSection, setSecSection] = useState('');
   const [secDisplayName, setSecDisplayName] = useState('');
   const [secNameManual, setSecNameManual] = useState(false);
@@ -120,20 +131,18 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [secAddingTeacher, setSecAddingTeacher] = useState(false);
   const [inlineTchName, setInlineTchName] = useState('');
   const [inlineTchPhone, setInlineTchPhone] = useState('');
-  const [stuAddingClass, setStuAddingClass] = useState(false);
-  const [inlineStuClassName, setInlineStuClassName] = useState('');
   const [stuAddingSection, setStuAddingSection] = useState(false);
   const [inlineStuSectionName, setInlineStuSectionName] = useState('');
 
   useEffect(() => {
     if (!open) return;
+    setAddingClassReturnTo(null);
     if (mode === 'class') {
       setPendingClasses([]);
       setManualClassInput('');
     } else if (mode === 'section') {
       const initialGrade = presetGradeLevel?.trim() || orderedClasses[0] || '';
       setSecGradeLevel(initialGrade);
-      setSecCustomGradeMode(orderedClasses.length === 0);
       setSecSection('');
       setSecDisplayName('');
       setSecNameManual(false);
@@ -186,8 +195,6 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setStuFeeAutoFilled(prefilled !== null);
       setStuPhotoUrl('');
       setStuPhotoKey('');
-      setStuAddingClass(false);
-      setInlineStuClassName('');
       setStuAddingSection(false);
       setInlineStuSectionName('');
     }
@@ -232,7 +239,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (mode === 'class') {
+    if (activeMode === 'class') {
       const existingLower = new Set(orderedClasses.map((c) => c.toLowerCase()));
       const typed = manualClassInput.trim().slice(0, 40);
       const candidates = mergeClassLabels([...pendingClasses, ...(typed ? [typed] : [])]).filter(
@@ -246,6 +253,30 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
         { classCatalog: merged },
         `Added ${candidates.join(', ')}.`,
         () => {
+          if (addingClassReturnTo === 'section') {
+            setSecGradeLevel(pickedLabel);
+            if (!secNameManual) {
+              setSecDisplayName(
+                pickedLabel.trim() && secSection.trim()
+                  ? `${pickedLabel.trim()} - ${secSection.trim()}`
+                  : ''
+              );
+            }
+            setPendingClasses([]);
+            setManualClassInput('');
+            setAddingClassReturnTo(null);
+            return;
+          }
+          if (addingClassReturnTo === 'student') {
+            setStuGradeLevel(pickedLabel);
+            setStuClassId('');
+            setStuRollNo('');
+            setStuRollAutoFilled(false);
+            setPendingClasses([]);
+            setManualClassInput('');
+            setAddingClassReturnTo(null);
+            return;
+          }
           onCreated({ type: 'class', id: pickedLabel, label: pickedLabel, gradeLevel: pickedLabel });
           onClose();
         }
@@ -374,10 +405,12 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
               id="quick-add-entity-title"
               className="font-display text-lg font-semibold text-[#1E293B]"
             >
-              {titleByMode[mode]}
+              {titleByMode[activeMode]}
             </h3>
             <p className="text-xs text-[#526071] mt-0.5">
-              Save directly and select immediately in your current form.
+              {addingClassReturnTo
+                ? `Add a class, then return to ${titleByMode[addingClassReturnTo]}.`
+                : 'Save directly and select immediately in your current form.'}
             </p>
           </div>
           <button
@@ -391,7 +424,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="overflow-y-auto p-5 sm:p-6 space-y-4">
-          {mode === 'class' && (
+          {activeMode === 'class' && (
             <div className="space-y-4">
               <div>
                 <div className="text-xs font-semibold text-[#1E293B] mb-2">
@@ -506,68 +539,43 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
             </div>
           )}
 
-          {mode === 'section' && (
+          {activeMode === 'section' && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-[#526071]">Class</label>
-                    {orderedClasses.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSecCustomGradeMode((v) => !v)}
-                        className="text-[11px] font-semibold text-[#1B4332] hover:underline"
-                      >
-                        {secCustomGradeMode ? 'Choose existing' : '+ New Class'}
-                      </button>
-                    )}
-                  </div>
-                  {secCustomGradeMode || orderedClasses.length === 0 ? (
-                    <input
-                      type="text"
-                      required
-                      value={secGradeLevel}
-                      onChange={(e) => {
-                        const g = e.target.value;
-                        setSecGradeLevel(g);
-                        if (!secNameManual) {
-                          setSecDisplayName(
-                            g.trim() && secSection.trim() ? `${g.trim()} - ${secSection.trim()}` : ''
-                          );
-                        }
-                      }}
-                      placeholder="e.g. Class 11 or PG"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                    />
-                  ) : (
-                    <select
-                      required
-                      value={secGradeLevel}
-                      onChange={(e) => {
-                        const g = e.target.value;
-                        if (g === '__add_class__') {
-                          setSecCustomGradeMode(true);
-                          setSecGradeLevel('');
-                          return;
-                        }
-                        setSecGradeLevel(g);
-                        if (!secNameManual) {
-                          setSecDisplayName(
-                            g.trim() && secSection.trim() ? `${g.trim()} - ${secSection.trim()}` : ''
-                          );
-                        }
-                      }}
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                    >
-                      <option value="">Select Class</option>
-                      {orderedClasses.map((g) => (
-                        <option key={g} value={g}>
-                          {g}
-                        </option>
-                      ))}
-                      <option value="__add_class__">+ Add Class...</option>
-                    </select>
-                  )}
+                  <label className="block text-xs font-semibold text-[#526071] mb-1">Class</label>
+                  <select
+                    required
+                    value={secGradeLevel}
+                    onChange={(e) => {
+                      const g = e.target.value;
+                      if (g === '__add_class__') {
+                        setPendingClasses([]);
+                        setManualClassInput('');
+                        setAddingClassReturnTo('section');
+                        return;
+                      }
+                      setSecGradeLevel(g);
+                      if (!secNameManual) {
+                        setSecDisplayName(
+                          g.trim() && secSection.trim() ? `${g.trim()} - ${secSection.trim()}` : ''
+                        );
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="">Select Class...</option>
+                    {orderedClasses.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                    {secGradeLevel &&
+                      !orderedClasses.some(
+                        (g) => g.toLowerCase() === secGradeLevel.trim().toLowerCase()
+                      ) && <option value={secGradeLevel}>{secGradeLevel}</option>}
+                    <option value="__add_class__">+ Add Class...</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#526071] mb-1">
@@ -932,7 +940,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
             </div>
           )}
 
-          {mode === 'student' && (
+          {activeMode === 'student' && (
             <div className="space-y-3">
               {bundle.classes.length === 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -1034,16 +1042,16 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       Class
                     </label>
                     <select
-                      required={!stuAddingClass}
+                      required
                       value={stuGradeLevel}
                       onChange={(e) => {
                         const g = e.target.value;
                         if (g === '__add_class__') {
-                          setStuAddingClass(true);
-                          setInlineStuClassName('');
+                          setPendingClasses([]);
+                          setManualClassInput('');
+                          setAddingClassReturnTo('student');
                           return;
                         }
-                        setStuAddingClass(false);
                         setStuGradeLevel(g);
                         const matches = bundle.classes.filter(
                           (c) => (c.gradeLevel || c.name).trim().toLowerCase() === g.trim().toLowerCase()
@@ -1082,43 +1090,6 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                         ) && <option value={stuGradeLevel}>{stuGradeLevel}</option>}
                       <option value="__add_class__">+ Add Class...</option>
                     </select>
-                    {stuAddingClass && (
-                      <div className="mt-1.5 flex gap-1.5">
-                        <input
-                          type="text"
-                          autoFocus
-                          value={inlineStuClassName}
-                          onChange={(e) => setInlineStuClassName(e.target.value)}
-                          placeholder="e.g. Class 1 or PG"
-                          className="flex-1 min-w-0 rounded-lg border border-[#1B4332] bg-white px-2.5 py-1.5 text-xs"
-                        />
-                        <button
-                          type="button"
-                          disabled={!inlineStuClassName.trim()}
-                          onClick={() => {
-                            const clean = inlineStuClassName.trim().slice(0, 40);
-                            if (!clean) return;
-                            const merged = mergeClassLabels([...orderedClasses, clean]).sort(
-                              sortClassLabels
-                            );
-                            onEnqueueMutation(
-                              'UPDATE_INSTITUTE',
-                              { classCatalog: merged },
-                              `Added class "${clean}".`,
-                              () => {
-                                setStuGradeLevel(clean);
-                                setStuClassId('');
-                                setStuAddingClass(false);
-                                setInlineStuClassName('');
-                              }
-                            );
-                          }}
-                          className="shrink-0 rounded-lg bg-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
-                        >
-                          Add
-                        </button>
-                      </div>
-                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
@@ -1313,27 +1284,33 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           <div className="pt-3 border-t border-[#E5DFD3] flex justify-end gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                if (addingClassReturnTo) {
+                  setAddingClassReturnTo(null);
+                  return;
+                }
+                onClose();
+              }}
               className="rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B]"
             >
-              Cancel
+              {addingClassReturnTo ? 'Back' : 'Cancel'}
             </button>
             <button
               type="submit"
               disabled={
-                (mode === 'class' &&
+                (activeMode === 'class' &&
                   pendingClasses.length === 0 &&
                   !manualClassInput.trim()) ||
-                (mode === 'section' && (!secGradeLevel.trim() || !secSection.trim())) ||
-                (mode === 'teacher' && (!tchFullName.trim() || !tchPhone.trim())) ||
-                (mode === 'student' &&
+                (activeMode === 'section' && (!secGradeLevel.trim() || !secSection.trim())) ||
+                (activeMode === 'teacher' && (!tchFullName.trim() || !tchPhone.trim())) ||
+                (activeMode === 'student' &&
                   (!stuFullName.trim() ||
                     !stuClassId ||
                     Boolean(stuRollNo.trim() && !stuRollValidation.valid)))
               }
               className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
             >
-              Save &amp; Select
+              {addingClassReturnTo ? 'Add & Select Class' : 'Save & Select'}
             </button>
           </div>
         </form>

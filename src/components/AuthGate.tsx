@@ -632,9 +632,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#142E22] via-[#142E22]/55 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#142E22] via-[#142E22]/75 to-[#142E22]/20" />
             <div className="absolute inset-x-0 bottom-0 p-6 pb-4">
-              <p className="text-xs font-medium text-[#D4A373]">
+              <p className="text-xs font-semibold text-[#F0CFA0]">
                 {mode === 'create'
                   ? 'Institution Onboarding · Principals & Administrators'
                   : `${activeGuide.label} Access Guide · Role-Scoped Security`}

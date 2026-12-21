@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
@@ -30,6 +30,7 @@ export const FormModal: React.FC<FormModalProps> = ({
   size = 'lg',
   children,
 }) => {
+  const titleId = useId();
   const visible = Boolean(open ?? isOpen);
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(visible);
   useBodyScrollLock(mounted);
@@ -43,7 +44,7 @@ export const FormModal: React.FC<FormModalProps> = ({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="edunex-form-modal-title"
+      aria-labelledby={titleId}
     >
       <div
         className={`my-auto w-full ${SIZE_CLASS[size]} max-h-[90dvh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E5DFD3] shadow-2xl overflow-hidden ${panelClass}`}
@@ -52,7 +53,7 @@ export const FormModal: React.FC<FormModalProps> = ({
         <div className="shrink-0 bg-white border-b border-[#E5DFD3] px-5 sm:px-6 py-4 flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3
-              id="edunex-form-modal-title"
+              id={titleId}
               className="font-display text-lg font-semibold text-[#1E293B] truncate"
             >
               {title}

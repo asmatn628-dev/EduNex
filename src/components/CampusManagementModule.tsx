@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -101,6 +101,8 @@ interface CampusManagementModuleProps {
       onCreated: (res: QuickAddCreatedResult) => void;
     }
   ) => void;
+  pendingEditRequest?: { kind: 'student' | 'teacher'; id: string; nonce: number } | null;
+  onPendingEditHandled?: () => void;
 }
 
 export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
@@ -122,6 +124,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   onOpenStudent,
   onOpenTeacher,
   onQuickAdd,
+  pendingEditRequest,
+  onPendingEditHandled,
 }) => {
   const [internalTab, setInternalTab] = useState<MgmtTab>('classes');
   const tab: MgmtTab = lockedTab ?? internalTab;
@@ -770,6 +774,24 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setShowTeacherForm(true);
   };
 
+  useEffect(() => {
+    if (!pendingEditRequest) return;
+    if (pendingEditRequest.kind === 'student' && tab === 'students') {
+      const target = bundle.students.find((s) => s.id === pendingEditRequest.id);
+      if (target) {
+        openEditStudent(target);
+      }
+      onPendingEditHandled?.();
+    } else if (pendingEditRequest.kind === 'teacher' && tab === 'teachers') {
+      const target = bundle.teachers.find((t) => t.id === pendingEditRequest.id);
+      if (target) {
+        openEditTeacher(target);
+      }
+      onPendingEditHandled?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingEditRequest?.nonce, tab]);
+
   const availableTeacherSubjects = useMemo(
     () => getAllSectionSubjects(bundle.classes, tchSubjects),
     [bundle.classes, tchSubjects]
@@ -877,13 +899,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const handleAdminSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
-    setConfirmDialog({
-      variant: 'save',
-      title: editingAdminId ? 'Update Administrator?' : 'Create Administrator?',
-      description: `Confirm saving administrator account for "${admName.trim()}"?`,
-      confirmLabel: 'Save Admin',
-      run: executeSaveAdmin,
-    });
+    void executeSaveAdmin();
   };
 
   const handleDeleteAdmin = (adminId: string, name: string) => {
@@ -1735,24 +1751,30 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 <div className="w-full rounded-xl border border-[#E5DFD3] bg-[#F3EFE6]/60 px-3 py-2 text-sm font-semibold text-[#1E293B]">
                   {clsGradeLevel}
                 </div>
-              ) : studentClassGrades.length > 0 || onQuickAdd ? (
+              ) : (
                 <select
                   required
                   value={clsGradeLevel}
                   onChange={(e) => {
                     const val = e.target.value;
-                    if (val === '__add_class__' && onQuickAdd) {
-                      onQuickAdd('class', {
-                        onCreated: (res) => {
-                          const nextGrade = res.gradeLevel || res.label;
-                          setClsGradeLevel(nextGrade);
-                          if (!clsNameManual) {
-                            const g = nextGrade.trim();
-                            const s = clsSection.trim();
-                            setClsName(g && s ? `${g} - ${s}` : '');
-                          }
-                        },
-                      });
+                    if (val === '__add_class__') {
+                      if (onQuickAdd) {
+                        onQuickAdd('class', {
+                          onCreated: (res) => {
+                            const nextGrade = res.gradeLevel || res.label;
+                            setClsGradeLevel(nextGrade);
+                            if (!clsNameManual) {
+                              const g = nextGrade.trim();
+                              const s = clsSection.trim();
+                              setClsName(g && s ? `${g} - ${s}` : '');
+                            }
+                          },
+                        });
+                      } else {
+                        setPendingNewClasses([]);
+                        setManualClassInput('');
+                        setShowAddClassOnlyModal(true);
+                      }
                       return;
                     }
                     setClsGradeLevel(val);
@@ -1774,25 +1796,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     !studentClassGrades.some(
                       (g) => g.toLowerCase() === clsGradeLevel.trim().toLowerCase()
                     ) && <option value={clsGradeLevel}>{clsGradeLevel}</option>}
-                  {onQuickAdd && <option value="__add_class__">+ Add Class...</option>}
+                  <option value="__add_class__">+ Add Class...</option>
                 </select>
-              ) : (
-                <input
-                  type="text"
-                  required
-                  value={clsGradeLevel}
-                  onChange={(e) => {
-                    const nextGrade = e.target.value;
-                    setClsGradeLevel(nextGrade);
-                    if (!clsNameManual) {
-                      const g = nextGrade.trim();
-                      const s = clsSection.trim();
-                      setClsName(g && s ? `${g} - ${s}` : '');
-                    }
-                  }}
-                  placeholder="Class 11"
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                />
               )}
             </div>
             <div>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Save, Trash2, X } from 'lucide-react';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
@@ -30,6 +30,8 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const titleId = useId();
+  const descId = useId();
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
   useBodyScrollLock(mounted);
   useSystemBack(open && !loading, onCancel, 75);
@@ -43,8 +45,8 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
     <div
       role="alertdialog"
       aria-modal="true"
-      aria-labelledby="confirm-action-title"
-      aria-describedby="confirm-action-desc"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
       className={`fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto no-print ${backdropClass}`}
       onClick={() => {
         if (!loading) onCancel();
@@ -71,13 +73,13 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3
-                id="confirm-action-title"
+                id={titleId}
                 className="font-display text-lg font-semibold text-[#1E293B]"
               >
                 {title}
               </h3>
               <p
-                id="confirm-action-desc"
+                id={descId}
                 className="mt-1.5 text-sm leading-relaxed text-[#526071]"
               >
                 {description}
@@ -99,6 +101,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
           <button
             type="button"
             disabled={loading}
+            autoFocus={isDelete}
             onClick={onCancel}
             className="w-full sm:w-auto rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] transition-colors min-h-[40px] disabled:opacity-50"
           >
