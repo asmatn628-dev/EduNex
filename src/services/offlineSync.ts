@@ -403,9 +403,12 @@ export function applyOptimisticMutation(
     case 'UPSERT_FEE': {
       const rec = p as unknown as FeeInvoice;
       const id = rec.id || `fee-${Date.now()}`;
+      const matchedStu = next.students.find((s) => s.id === rec.studentId);
+      const classId = rec.classId || matchedStu?.classId;
+      const item: FeeInvoice = classId ? { ...rec, id, classId } : { ...rec, id };
       const idx = next.fees.findIndex((f) => f.id === id);
-      if (idx >= 0) next.fees[idx] = { ...rec, id };
-      else next.fees.unshift({ ...rec, id });
+      if (idx >= 0) next.fees[idx] = item;
+      else next.fees.unshift(item);
       break;
     }
     case 'RECORD_FEE_PAYMENT': {

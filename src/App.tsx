@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -72,6 +72,7 @@ import type {
   SessionUser,
   UserRole,
 } from './types/school';
+import { getTeacherAssignedClassIds } from './utils/teacherScope';
 
 type NavTab =
   | 'overview'
@@ -265,6 +266,49 @@ export default function App() {
       : user?.role === 'parent'
       ? user.linkedStudentIds[0]
       : bundle?.students[0]?.id;
+
+  const teacherAssignedClassIds = useMemo(() => {
+    if (!bundle || effectiveRole !== 'teacher') return [];
+    const activeTid =
+      user?.role === 'teacher'
+        ? user.teacherId
+        : user?.teacherId || bundle.teachers[0]?.id;
+    return getTeacherAssignedClassIds({
+      teacherId: activeTid,
+      classes: bundle.classes,
+      timetable: bundle.timetable,
+      subjects: bundle.subjects,
+    });
+  }, [bundle, effectiveRole, user?.role, user?.teacherId]);
+
+  const teacherScopedBundle = useMemo<InstituteBundle | null>(() => {
+    if (!bundle) return null;
+    if (effectiveRole !== 'teacher') return bundle;
+    const allowedSet = new Set(teacherAssignedClassIds);
+    const scopedClasses = bundle.classes.filter((c) => allowedSet.has(c.id));
+    const scopedStudents = bundle.students.filter((s) => allowedSet.has(s.classId));
+    const scopedStudentIds = new Set(scopedStudents.map((s) => s.id));
+    const scopedFees = bundle.fees.filter(
+      (f) =>
+        scopedStudentIds.has(f.studentId) ||
+        Boolean(f.classId && allowedSet.has(f.classId))
+    );
+    return {
+      ...bundle,
+      classes: scopedClasses,
+      students: scopedStudents,
+      fees: scopedFees,
+      payroll: [],
+      attendance: bundle.attendance.filter((a) => scopedStudentIds.has(a.studentId)),
+      grades: bundle.grades.filter((g) => scopedStudentIds.has(g.studentId)),
+    };
+  }, [bundle, effectiveRole, teacherAssignedClassIds]);
+
+  useEffect(() => {
+    if (effectiveRole !== 'admin' && activeTab === 'payroll') {
+      setActiveTab('overview');
+    }
+  }, [effectiveRole, activeTab]);
 
   const flushSyncQueue = useCallback(
     async (
@@ -1113,12 +1157,15 @@ export default function App() {
     },
     {
       id: 'fees',
-      label: 'Fee Ledger',
+      label: effectiveRole === 'teacher' ? 'Class Fee Ledger' : 'Fee Ledger',
+      mobileLabel: 'Fees',
       group: 'Records & Academics',
       icon: Wallet,
-      roles: ['admin', 'parent', 'student'],
+      roles: ['admin', 'teacher', 'parent', 'student'],
       count:
-        effectiveRole === 'admin' ? bundle.fees.filter((f) => f.status !== 'paid').length : 0,
+        effectiveRole === 'teacher'
+          ? (teacherScopedBundle?.fees || []).filter((f) => f.status !== 'paid').length
+          : bundle.fees.filter((f) => f.status !== 'paid').length,
     },
     {
       id: 'analytics',
@@ -1153,7 +1200,7 @@ export default function App() {
       label: 'Staff Payroll',
       group: 'Administration',
       icon: Users,
-      roles: ['admin', 'teacher'],
+      roles: ['admin'],
       count:
         effectiveRole === 'admin'
           ? (bundle.leaveRequests || []).filter(
@@ -1574,7 +1621,7 @@ export default function App() {
           <div key={`${activeTab}:${effectiveRole}`} className="animate-view-enter">
             {activeTab === 'overview' && (
               <DashboardOverview
-                bundle={bundle}
+                bundle={effectiveRole === 'teacher' && teacherScopedBundle ? teacherScopedBundle : bundle}
                 user={user}
                 effectiveRole={effectiveRole}
                 token={token}
@@ -1624,21 +1671,47 @@ export default function App() {
               )}
 
             {activeTab === 'students' &&
-              (effectiveRole === 'admin' ? (
+              (effectiveRole === 'admin' || effectiveRole === 'teacher' ? (
                 <CampusManagementModule
-                  bundle={bundle}
+                  bundle={
+                    effectiveRole === 'teacher' && teacherScopedBundle
+                      ? teacherScopedBundle
+                      : bundle
+                  }
                   currentUser={user}
                   token={token}
                   lockedTab="students"
-                  onSaveClass={(cls) => enqueueMutation('UPSERT_CLASS', cls, 'Class saved.')}
-                  onDeleteClass={(id) => enqueueMutation('DELETE_CLASS', { id }, 'Class removed.')}
+                  teacherMode={effectiveRole === 'teacher'}
+                  allowedClassIds={
+                    effectiveRole === 'teacher' ? teacherAssignedClassIds : undefined
+                  }
+                  onSaveClass={(cls) => {
+                    if (effectiveRole === 'admin') {
+                      enqueueMutation('UPSERT_CLASS', cls, 'Class saved.');
+                    }
+                  }}
+                  onDeleteClass={(id) => {
+                    if (effectiveRole === 'admin') {
+                      enqueueMutation('DELETE_CLASS', { id }, 'Class removed.');
+                    }
+                  }}
                   onSaveStudent={(stu) => enqueueMutation('UPSERT_STUDENT', stu, 'Student saved.')}
                   onDeleteStudent={(id) => enqueueMutation('DELETE_STUDENT', { id }, 'Student removed.')}
-                  onSaveTeacher={(tch) => enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.')}
-                  onDeleteTeacher={(id) => enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.')}
-                  onUpdateInstitute={(patch) =>
-                    enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.')
-                  }
+                  onSaveTeacher={(tch) => {
+                    if (effectiveRole === 'admin') {
+                      enqueueMutation('UPSERT_TEACHER', tch, 'Faculty saved.');
+                    }
+                  }}
+                  onDeleteTeacher={(id) => {
+                    if (effectiveRole === 'admin') {
+                      enqueueMutation('DELETE_TEACHER', { id }, 'Faculty removed.');
+                    }
+                  }}
+                  onUpdateInstitute={(patch) => {
+                    if (effectiveRole === 'admin') {
+                      enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.');
+                    }
+                  }}
                   onBundleUpdated={(nextBundle) => {
                     bundleRef.current = nextBundle;
                     setBundle(nextBundle);
@@ -1647,7 +1720,7 @@ export default function App() {
                   onOpenChangePassword={() => setShowChangePasswordModal(true)}
                   onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
                   onOpenTeacher={(id) => setOverviewTarget({ kind: 'teacher', id })}
-                  onQuickAdd={openQuickAdd}
+                  onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
                 />
               ) : (
                 <StudentCardsModule
@@ -1661,7 +1734,11 @@ export default function App() {
 
             {activeTab === 'attendance' && (
               <AttendanceModule
-                bundle={bundle}
+                bundle={
+                  effectiveRole === 'teacher' && teacherScopedBundle
+                    ? teacherScopedBundle
+                    : bundle
+                }
                 user={user}
                 effectiveRole={effectiveRole}
                 token={token}
@@ -1690,7 +1767,11 @@ export default function App() {
 
             {activeTab === 'grades' && (
               <GradesAndHomeworkModule
-                bundle={bundle}
+                bundle={
+                  effectiveRole === 'teacher' && teacherScopedBundle
+                    ? teacherScopedBundle
+                    : bundle
+                }
                 effectiveRole={effectiveRole}
                 token={token}
                 focusedStudentId={focusedStudentId}
@@ -1718,7 +1799,11 @@ export default function App() {
 
             {activeTab === 'analytics' && (
               <AnalyticsModule
-                bundle={bundle}
+                bundle={
+                  effectiveRole === 'teacher' && teacherScopedBundle
+                    ? teacherScopedBundle
+                    : bundle
+                }
                 effectiveRole={effectiveRole}
                 focusedStudentId={focusedStudentId}
               />
@@ -1726,7 +1811,11 @@ export default function App() {
 
             {activeTab === 'cards' && (
               <StudentCardsModule
-                bundle={bundle}
+                bundle={
+                  effectiveRole === 'teacher' && teacherScopedBundle
+                    ? teacherScopedBundle
+                    : bundle
+                }
                 effectiveRole={effectiveRole}
                 token={token}
                 focusedStudentId={focusedStudentId}
@@ -1737,7 +1826,11 @@ export default function App() {
 
             {activeTab === 'fees' && (
               <FeesModule
-                bundle={bundle}
+                bundle={
+                  effectiveRole === 'teacher' && teacherScopedBundle
+                    ? teacherScopedBundle
+                    : bundle
+                }
                 effectiveRole={effectiveRole}
                 onSaveFee={(fee) => enqueueMutation('UPSERT_FEE', fee, 'Invoice issued.')}
                 onRecordPayment={(invoiceId, paymentAmount, paymentMethod) =>
@@ -1752,7 +1845,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'payroll' && (
+            {activeTab === 'payroll' && effectiveRole === 'admin' && (
               <PayrollModule
                 bundle={bundle}
                 effectiveRole={effectiveRole}

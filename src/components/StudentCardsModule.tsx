@@ -49,6 +49,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   onQuickAdd,
 }) => {
   const isAdmin = effectiveRole === 'admin';
+  const canManageStudents = isAdmin || effectiveRole === 'teacher';
   const [selectedId, setSelectedId] = useState<string>(
     focusedStudentId || bundle.students[0]?.id || ''
   );
@@ -332,7 +333,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {isAdmin && (
+          {canManageStudents && bundle.classes.length > 0 && (
             <button
               type="button"
               onClick={openCreateStudentModal}
@@ -365,7 +366,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       </div>
 
       <FormModal
-        isOpen={showAddForm && isAdmin}
+        isOpen={showAddForm && canManageStudents}
         onClose={() => {
           setShowAddForm(false);
           setEditingStudentId(null);
@@ -739,7 +740,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                     >
                       Clear Search
                     </button>
-                  ) : isAdmin ? (
+                  ) : canManageStudents && bundle.classes.length > 0 ? (
                     <button
                       type="button"
                       onClick={openCreateStudentModal}
@@ -845,7 +846,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {isAdmin && activeStudent && (
+              {canManageStudents && activeStudent && (
                 <>
                   <button
                     type="button"
@@ -919,7 +920,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               <p className="text-xs text-[#526071]">
                 Enroll a student to preview and export their digital and printable campus ID card.
               </p>
-              {isAdmin && (
+              {canManageStudents && bundle.classes.length > 0 && (
                 <button
                   type="button"
                   onClick={openCreateStudentModal}

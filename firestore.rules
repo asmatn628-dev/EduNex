@@ -42,6 +42,29 @@ service cloud.firestore {
       return isInstituteMember(instituteId) && memberData(instituteId).role in ['admin', 'teacher'];
     }
 
+    function isTeacher(instituteId) {
+      return isInstituteMember(instituteId) && memberData(instituteId).role == 'teacher';
+    }
+
+    function isClassTeacher(instituteId, classId) {
+      return isTeacher(instituteId)
+        && isValidId(classId)
+        && ('teacherId' in memberData(instituteId))
+        && memberData(instituteId).teacherId is string
+        && memberData(instituteId).teacherId != ''
+        && exists(/databases/$(database)/documents/institutes/$(instituteId)/classes/$(classId))
+        && get(/databases/$(database)/documents/institutes/$(instituteId)/classes/$(classId)).data.classTeacherId == memberData(instituteId).teacherId;
+    }
+
+    function isValidFeeClassScope(instituteId, data) {
+      return ('classId' in data)
+        && isClassTeacher(instituteId, data.classId)
+        && ('studentId' in data)
+        && isValidId(data.studentId)
+        && exists(/databases/$(database)/documents/institutes/$(instituteId)/students/$(data.studentId))
+        && get(/databases/$(database)/documents/institutes/$(instituteId)/students/$(data.studentId)).data.classId == data.classId;
+    }
+
     function isValidSubject(data, instituteId, subjectId) {
       return data.keys().hasAll(['id', 'instituteId', 'code', 'name', 'status'])
         && data.keys().hasOnly([
@@ -194,12 +217,29 @@ service cloud.firestore {
 
       match /students/{studentId} {
         allow get: if isValidId(studentId) && (
-          isInstituteStaff(instituteId)
+          isInstituteAdmin(instituteId)
+          || isClassTeacher(instituteId, resource.data.classId)
           || (isInstituteMember(instituteId) && studentId in memberData(instituteId).linkedStudentIds)
         );
-        allow list: if isInstituteStaff(instituteId)
+        allow list: if isInstituteAdmin(instituteId)
+          || (isTeacher(instituteId) && isClassTeacher(instituteId, resource.data.classId))
           || (isInstituteMember(instituteId) && resource.data.id in memberData(instituteId).linkedStudentIds);
-        allow create, update, delete: if isValidId(studentId) && isInstituteAdmin(instituteId);
+        allow create: if isValidId(studentId) && (
+          isInstituteAdmin(instituteId)
+          || (isValidId(incoming().classId) && isClassTeacher(instituteId, incoming().classId))
+        );
+        allow update: if isValidId(studentId) && (
+          isInstituteAdmin(instituteId)
+          || (
+            isClassTeacher(instituteId, existing().classId)
+            && isValidId(incoming().classId)
+            && isClassTeacher(instituteId, incoming().classId)
+          )
+        );
+        allow delete: if isValidId(studentId) && (
+          isInstituteAdmin(instituteId)
+          || isClassTeacher(instituteId, existing().classId)
+        );
       }
 
       match /attendance/{attId} {
@@ -222,9 +262,45 @@ service cloud.firestore {
       }
 
       match /fees/{feeId} {
-        allow list, get: if isInstituteAdmin(instituteId)
+        allow get: if isValidId(feeId) && (
+          isInstituteAdmin(instituteId)
+          || (
+            isTeacher(instituteId)
+            && ('classId' in resource.data)
+            && isClassTeacher(instituteId, resource.data.classId)
+          )
+          || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds)
+        );
+        allow list: if isInstituteAdmin(instituteId)
+          || (
+            isTeacher(instituteId)
+            && ('classId' in resource.data)
+            && isClassTeacher(instituteId, resource.data.classId)
+          )
           || (isInstituteMember(instituteId) && resource.data.studentId in memberData(instituteId).linkedStudentIds);
-        allow create, update, delete: if isValidId(feeId) && isInstituteAdmin(instituteId);
+        allow create: if isValidId(feeId) && (
+          isInstituteAdmin(instituteId)
+          || isValidFeeClassScope(instituteId, incoming())
+        );
+        allow update: if isValidId(feeId) && (
+          isInstituteAdmin(instituteId)
+          || (
+            isValidFeeClassScope(instituteId, incoming())
+            && (
+              (('classId' in existing()) && isClassTeacher(instituteId, existing().classId))
+              || (
+                ('studentId' in existing())
+                && isValidId(existing().studentId)
+                && exists(/databases/$(database)/documents/institutes/$(instituteId)/students/$(existing().studentId))
+                && isClassTeacher(
+                  instituteId,
+                  get(/databases/$(database)/documents/institutes/$(instituteId)/students/$(existing().studentId)).data.classId
+                )
+              )
+            )
+          )
+        );
+        allow delete: if isValidId(feeId) && isInstituteAdmin(instituteId);
       }
 
       match /teachers/{teacherId} {
@@ -233,9 +309,8 @@ service cloud.firestore {
       }
 
       match /payroll/{payId} {
-        allow list, get: if isInstituteAdmin(instituteId)
-          || (isInstituteStaff(instituteId) && resource.data.teacherId == memberData(instituteId).teacherId);
-        allow write: if isValidId(payId) && isInstituteAdmin(instituteId);
+        allow list, get: if isInstituteAdmin(instituteId);
+        allow create, update, delete: if isValidId(payId) && isInstituteAdmin(instituteId);
       }
 
       match /teacherAttendance/{tattId} {

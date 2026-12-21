@@ -78,6 +78,8 @@ interface CampusManagementModuleProps {
   currentUser: SessionUser;
   token: string | null;
   lockedTab?: MgmtTab;
+  teacherMode?: boolean;
+  allowedClassIds?: string[];
   onSaveClass: (cls: Partial<ClassSection>) => void;
   onDeleteClass: (id: string) => void;
   onSaveStudent: (stu: Partial<StudentRecord>) => void;
@@ -106,6 +108,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   currentUser,
   token,
   lockedTab,
+  teacherMode = false,
+  allowedClassIds,
   onSaveClass,
   onDeleteClass,
   onSaveStudent,
@@ -540,18 +544,37 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   };
 
   // --- Student Handlers ---
-  const studentClassGrades = useMemo(
-    () => classGroups.map((g) => g.gradeLevel),
-    [classGroups]
+  const allowedClassSet = useMemo(
+    () => (allowedClassIds ? new Set(allowedClassIds) : null),
+    [allowedClassIds]
   );
+
+  const manageableClasses = useMemo(
+    () =>
+      allowedClassSet
+        ? bundle.classes.filter((c) => allowedClassSet.has(c.id))
+        : bundle.classes,
+    [bundle.classes, allowedClassSet]
+  );
+
+  const studentClassGrades = useMemo(() => {
+    if (!teacherMode && !allowedClassSet) {
+      return classGroups.map((g) => g.gradeLevel);
+    }
+    const labels = new Set<string>();
+    for (const c of manageableClasses) {
+      if (c.gradeLevel) labels.add(c.gradeLevel.trim());
+    }
+    return Array.from(labels).sort(sortClassLabels);
+  }, [classGroups, manageableClasses, teacherMode, allowedClassSet]);
 
   const studentSectionOptions = useMemo(() => {
     const g = stuGradeLevel.trim().toLowerCase();
     if (!g) return [];
-    return bundle.classes.filter(
+    return manageableClasses.filter(
       (c) => (c.gradeLevel || '').trim().toLowerCase() === g
     );
-  }, [bundle.classes, stuGradeLevel]);
+  }, [manageableClasses, stuGradeLevel]);
 
   const openCreateStudent = (preselectedClassId?: string) => {
     const targetCls = preselectedClassId
@@ -974,10 +997,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            {bundle.institute.instituteType || 'School'} Directory &amp; Accounts
+            {teacherMode
+              ? `My Assigned Class Roster · ${manageableClasses.map((c) => c.name).join(', ') || 'No class assigned yet'}`
+              : `${bundle.institute.instituteType || 'School'} Directory & Accounts`}
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            {lockedTab === 'classes'
+            {teacherMode
+              ? 'My Class Students'
+              : lockedTab === 'classes'
               ? 'Classes & Sections'
               : lockedTab === 'students'
               ? 'Students & Parents'
@@ -1994,8 +2021,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 onChange={(e) => setStuFilterClassId(e.target.value)}
                 className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
-                <option value="all">All Classes</option>
-                {bundle.classes.map((c) => (
+                <option value="all">{teacherMode ? 'All My Classes' : 'All Classes'}</option>
+                {manageableClasses.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
@@ -2024,14 +2051,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               />
               <button
                 type="button"
-                disabled={bundle.classes.length === 0}
+                disabled={manageableClasses.length === 0}
                 onClick={() =>
-                  openCreateStudent(stuFilterClassId !== 'all' ? stuFilterClassId : undefined)
+                  openCreateStudent(stuFilterClassId !== 'all' ? stuFilterClassId : manageableClasses[0]?.id)
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
               >
                 <Plus className="w-4 h-4" />
-                <span>Add Student & Parent</span>
+                <span>{teacherMode ? 'Add Student' : 'Add Student & Parent'}</span>
               </button>
             </div>
           </div>
@@ -2189,16 +2216,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                       </button>
                                     </>
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleResetTempPassword('student', stu.id, stu.fullName)
-                                    }
-                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                    title="Reset student password to temp default"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5" />
-                                  </button>
+                                  {!teacherMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleResetTempPassword('student', stu.id, stu.fullName)
+                                      }
+                                      className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                      title="Reset student password to temp default"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                               <td className="py-3.5 px-4 text-xs space-y-1">
@@ -2230,20 +2259,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                       </button>
                                     </>
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleResetTempPassword(
-                                        'parent',
-                                        stu.id,
-                                        `${stu.guardianName} (Parent)`
-                                      )
-                                    }
-                                    className="p-1 text-[#526071] hover:text-[#1B4332]"
-                                    title="Reset parent password to temp default"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5" />
-                                  </button>
+                                  {!teacherMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleResetTempPassword(
+                                          'parent',
+                                          stu.id,
+                                          `${stu.guardianName} (Parent)`
+                                        )
+                                      }
+                                      className="p-1 text-[#526071] hover:text-[#1B4332]"
+                                      title="Reset parent password to temp default"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                               <td className="py-3.5 px-4 text-right whitespace-nowrap">

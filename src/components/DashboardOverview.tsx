@@ -1,26 +1,31 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   ArrowUpRight,
+  Award,
   BookOpen,
   CalendarDays,
   CalendarX2,
   CheckCircle2,
   CheckSquare,
   Clock,
+  FileDown,
   FileText,
+  GraduationCap,
   MessageCircle,
+  Users,
   Wallet,
 } from 'lucide-react';
 import type { DayOfWeek, InstituteBundle, SessionUser, UserRole } from '../types/school';
 import {
   buildWhatsAppLink,
+  computeLetterAndGpa,
   computeStudentAttendanceSummary,
   computeStudentGpaSummary,
   formatCurrency,
 } from '../utils/grading';
-import { exportStudentReportCardPdf } from '../services/pdfGenerator';
+import { exportFeeReceiptPdf, exportStudentReportCardPdf } from '../services/pdfGenerator';
 import { getAllSectionSubjects } from '../utils/sectionSubjects';
 import { AvatarBox } from './AvatarBox';
 
@@ -40,6 +45,14 @@ interface DashboardOverviewProps {
 
 const WEEKDAY_MAP: DayOfWeek[] = ['Mon', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+function parseMinutes(hhmm: string): number {
+  const parts = String(hhmm || '').split(':');
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
+  return h * 60 + m;
+}
+
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   bundle,
   user,
@@ -48,10 +61,62 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onNavigate,
   onToggleHomework,
 }) => {
+  const isPortalRole = effectiveRole === 'parent' || effectiveRole === 'student';
+
+  // Linked students for Parent sibling switcher (or single student)
+  const linkedStudents = useMemo(() => {
+    if (effectiveRole === 'parent') {
+      const matched = bundle.students.filter((s) => user.linkedStudentIds.includes(s.id));
+      return matched.length > 0 ? matched : bundle.students;
+    }
+    if (effectiveRole === 'student') {
+      const matched = bundle.students.filter((s) => s.id === user.studentId);
+      return matched.length > 0 ? matched : bundle.students.slice(0, 1);
+    }
+    return bundle.students;
+  }, [bundle.students, effectiveRole, user.linkedStudentIds, user.studentId]);
+
+  const [selectedPortalStudentId, setSelectedPortalStudentId] = useState<string>('');
+  const [hwFilter, setHwFilter] = useState<'all' | 'pending' | 'submitted'>('all');
+
+  const focusStudent = useMemo(() => {
+    if (selectedPortalStudentId) {
+      const chosen = linkedStudents.find((s) => s.id === selectedPortalStudentId);
+      if (chosen) return chosen;
+    }
+    return (
+      linkedStudents.find((s) => s.id === user.studentId) ||
+      linkedStudents[0] ||
+      bundle.students[0]
+    );
+  }, [linkedStudents, selectedPortalStudentId, user.studentId, bundle.students]);
+
+  const focusClass = useMemo(
+    () =>
+      focusStudent ? bundle.classes.find((c) => c.id === focusStudent.classId) || null : null,
+    [bundle.classes, focusStudent]
+  );
+
+  const focusClassTeacher = useMemo(
+    () =>
+      focusClass?.classTeacherId
+        ? bundle.teachers.find((t) => t.id === focusClass.classTeacherId) || null
+        : null,
+    [bundle.teachers, focusClass]
+  );
+
+  const teacherById = useMemo(
+    () => new Map(bundle.teachers.map((t) => [t.id, t])),
+    [bundle.teachers]
+  );
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
+
   const latestDate =
     bundle.attendance.length > 0
       ? [...bundle.attendance].sort((a, b) => b.date.localeCompare(a.date))[0].date
-      : new Date().toISOString().slice(0, 10);
+      : todayIso;
 
   const todayAttendance = bundle.attendance.filter((a) => a.date === latestDate);
   const presentToday = todayAttendance.filter(
@@ -64,15 +129,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const greeting =
     hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
-  // Focused student for Parent / Student views
-  const focusStudent =
-    bundle.students.find((s) => s.id === user.studentId) ||
-    bundle.students.find((s) => user.linkedStudentIds.includes(s.id)) ||
-    bundle.students[0];
-
   // Determine today's timetable slots (fall back to Monday on Sunday so weekday schedules stay visible)
   const rawDayIdx = new Date().getDay();
   const scheduleDayKey: DayOfWeek = WEEKDAY_MAP[rawDayIdx] || 'Mon';
+  const isTodayWeekday = rawDayIdx >= 1 && rawDayIdx <= 6;
   const scheduleDayLabel =
     rawDayIdx === 0
       ? 'Monday Preview'
@@ -81,7 +141,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const todaysSlots = (bundle.timetable || [])
     .filter((slot) => {
       if (slot.dayOfWeek !== scheduleDayKey) return false;
-      if ((effectiveRole === 'parent' || effectiveRole === 'student') && focusStudent) {
+      if (isPortalRole && focusStudent) {
         return slot.classId === focusStudent.classId;
       }
       if (effectiveRole === 'teacher' && user.teacherId) {
@@ -89,7 +149,20 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       }
       return true;
     })
-    .sort((a, b) => (a.periodNumber - b.periodNumber) || a.startTime.localeCompare(b.startTime));
+    .sort((a, b) => a.periodNumber - b.periodNumber || a.startTime.localeCompare(b.startTime));
+
+  // Identify current or next period for portal highlight
+  const highlightedSlotId = useMemo(() => {
+    if (!isTodayWeekday || todaysSlots.length === 0) return todaysSlots[0]?.id || null;
+    const current = todaysSlots.find((s) => {
+      const start = parseMinutes(s.startTime);
+      const end = parseMinutes(s.endTime);
+      return start >= 0 && end >= 0 && nowMinutes >= start && nowMinutes <= end;
+    });
+    if (current) return current.id;
+    const next = todaysSlots.find((s) => parseMinutes(s.startTime) > nowMinutes);
+    return next?.id || null;
+  }, [isTodayWeekday, todaysSlots, nowMinutes]);
 
   // Compute low-attendance alerts across students
   const alertStudents = bundle.students
@@ -106,35 +179,101 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   // Fee totals
   const totalFeeDue = bundle.fees.reduce((a, f) => a + f.amountDue, 0);
   const totalFeePaid = bundle.fees.reduce((a, f) => a + f.amountPaid, 0);
+  const totalFeeOutstanding = Math.max(0, totalFeeDue - totalFeePaid);
   const pendingPayrollCount = bundle.payroll.filter((p) => p.paymentStatus === 'pending').length;
 
-  const focusStudentGrades = focusStudent
-    ? bundle.grades.filter((g) => g.studentId === focusStudent.id)
-    : [];
-  const focusGpa = computeStudentGpaSummary(focusStudentGrades);
-  const focusAttSummary = focusStudent
-    ? computeStudentAttendanceSummary(
-        bundle.attendance.filter((a) => a.studentId === focusStudent.id),
-        bundle.calendarEvents
-      )
-    : null;
-  const focusFees = focusStudent
-    ? bundle.fees.filter((f) => f.studentId === focusStudent.id)
-    : [];
-  const focusOutstanding = focusFees.reduce((a, f) => a + Math.max(0, f.amountDue - f.amountPaid), 0);
+  const focusStudentGrades = useMemo(
+    () => (focusStudent ? bundle.grades.filter((g) => g.studentId === focusStudent.id) : []),
+    [bundle.grades, focusStudent]
+  );
+  const focusGpa = useMemo(() => computeStudentGpaSummary(focusStudentGrades), [focusStudentGrades]);
+  const focusAttSummary = useMemo(
+    () =>
+      focusStudent
+        ? computeStudentAttendanceSummary(
+            bundle.attendance.filter((a) => a.studentId === focusStudent.id),
+            bundle.calendarEvents
+          )
+        : null,
+    [bundle.attendance, bundle.calendarEvents, focusStudent]
+  );
+
+  const focusFees = useMemo(
+    () => (focusStudent ? bundle.fees.filter((f) => f.studentId === focusStudent.id) : []),
+    [bundle.fees, focusStudent]
+  );
+  const focusFeeDue = focusFees.reduce((a, f) => a + f.amountDue, 0);
+  const focusFeePaid = focusFees.reduce((a, f) => a + f.amountPaid, 0);
+  const focusOutstanding = Math.max(0, focusFeeDue - focusFeePaid);
+  const focusOverdueCount = focusFees.filter((f) => f.status === 'overdue').length;
+  const nextDueInvoice = useMemo(
+    () =>
+      [...focusFees]
+        .filter((f) => f.amountDue - f.amountPaid > 0)
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0] || null,
+    [focusFees]
+  );
+  const latestPaidInvoice = useMemo(
+    () =>
+      [...focusFees]
+        .filter((f) => f.amountPaid > 0)
+        .sort((a, b) => (b.paidAt || b.dueDate).localeCompare(a.paidAt || a.dueDate))[0] || null,
+    [focusFees]
+  );
+
+  // Subject-wise performance breakdown for Student & Parent portals
+  const subjectBreakdown = useMemo(() => {
+    if (!isPortalRole || focusStudentGrades.length === 0) return [];
+    const map = new Map<string, { subject: string; totalPct: number; count: number }>();
+    for (const g of focusStudentGrades) {
+      const key = (g.subject || 'General').trim();
+      const prev = map.get(key) || { subject: key, totalPct: 0, count: 0 };
+      prev.totalPct += Number(g.percentage || 0);
+      prev.count += 1;
+      map.set(key, prev);
+    }
+    return Array.from(map.values())
+      .map((item) => {
+        const avg = Math.round(item.totalPct / item.count);
+        const grade = computeLetterAndGpa(avg, 100).letterGrade;
+        return { subject: item.subject, average: avg, count: item.count, letterGrade: grade };
+      })
+      .sort((a, b) => b.average - a.average);
+  }, [isPortalRole, focusStudentGrades]);
+
   const todayFormatted = new Date().toLocaleDateString('en-US', {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
   });
-  const scopedHomework =
-    (effectiveRole === 'parent' || effectiveRole === 'student') && focusStudent
-      ? bundle.homework.filter((h) => h.classId === focusStudent.classId)
-      : bundle.homework;
-  const recentGrades = (
-    effectiveRole === 'parent' || effectiveRole === 'student' ? focusStudentGrades : bundle.grades
-  ).slice(0, 5);
+
+  const scopedHomework = useMemo(
+    () =>
+      isPortalRole && focusStudent
+        ? [...bundle.homework]
+            .filter((h) => h.classId === focusStudent.classId)
+            .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+        : bundle.homework,
+    [bundle.homework, isPortalRole, focusStudent]
+  );
+
+  const pendingHwCount = focusStudent
+    ? scopedHomework.filter(
+        (h) => (h.submissions[focusStudent.id]?.status || 'pending') === 'pending'
+      ).length
+    : 0;
+  const submittedHwCount = focusStudent ? scopedHomework.length - pendingHwCount : 0;
+
+  const filteredHomework = useMemo(() => {
+    if (!focusStudent || hwFilter === 'all') return scopedHomework;
+    return scopedHomework.filter((h) => {
+      const st = h.submissions[focusStudent.id]?.status || 'pending';
+      return hwFilter === 'pending' ? st === 'pending' : st !== 'pending';
+    });
+  }, [scopedHomework, focusStudent, hwFilter]);
+
+  const recentGrades = (isPortalRole ? focusStudentGrades : bundle.grades).slice(0, 6);
 
   return (
     <div className="space-y-6 animate-view-enter">
@@ -172,17 +311,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
-          {(effectiveRole === 'parent' || effectiveRole === 'student') && focusStudent && (
+          {isPortalRole && focusStudent && (
             <button
               type="button"
               onClick={() =>
                 exportStudentReportCardPdf({
                   institute: bundle.institute,
                   student: focusStudent,
-                  classSection: bundle.classes.find((c) => c.id === focusStudent.classId),
+                  classSection: focusClass || undefined,
                   grades: focusStudentGrades,
                   attendanceRate: focusAttSummary?.rate ?? 100,
-                  termLabel: 'Cumulative 2026–2027',
+                  termLabel: `Cumulative ${bundle.institute.academicYear}`,
                 })
               }
               className="inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"
@@ -193,6 +332,104 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Parent Sibling Switcher */}
+      {effectiveRole === 'parent' && linkedStudents.length > 1 && focusStudent && (
+        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-3 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#526071] px-2">
+            <Users className="w-3.5 h-3.5 text-[#1B4332]" />
+            <span>Children:</span>
+          </span>
+          {linkedStudents.map((child) => {
+            const active = child.id === focusStudent.id;
+            const childCls = bundle.classes.find((c) => c.id === child.classId);
+            return (
+              <button
+                key={child.id}
+                type="button"
+                onClick={() => setSelectedPortalStudentId(child.id)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  active
+                    ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                    : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:bg-[#F3EFE6]'
+                }`}
+              >
+                <span>{child.fullName}</span>
+                <span className={`font-mono text-[11px] ${active ? 'text-[#FAF8F4]/80' : 'text-[#526071]'}`}>
+                  {childCls ? `${childCls.gradeLevel} · ${childCls.section}` : `Sec ${child.section}`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Student & Parent Identity + Class Teacher Overview Card */}
+      {isPortalRole && focusStudent && (
+        <section className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <AvatarBox
+              name={focusStudent.fullName}
+              src={focusStudent.photoUrl}
+              r2Key={focusStudent.photoKey}
+              token={token}
+              sizeClass="w-14 h-14"
+              roundedClass="rounded-2xl"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-lg font-semibold text-[#1E293B] truncate">
+                  {focusStudent.fullName}
+                </h2>
+                <span className="font-mono text-xs font-semibold text-[#1B4332]">
+                  Roll {focusStudent.rollNo}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#526071]">
+                <span className="inline-flex items-center gap-1">
+                  <GraduationCap className="w-3.5 h-3.5 text-[#1B4332]" />
+                  <span>{focusClass?.name || `Section ${focusStudent.section}`}</span>
+                </span>
+                <span className="font-mono">{focusStudent.admissionNo}</span>
+                {focusStudent.bloodGroup && focusStudent.bloodGroup !== 'Not Set' && (
+                  <span>Blood Group: <strong className="text-[#1E293B]">{focusStudent.bloodGroup}</strong></span>
+                )}
+                {focusClass?.room && <span>Room {focusClass.room}</span>}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {focusClassTeacher && (
+              <div className="text-left md:text-right mr-1">
+                <div className="text-[11px] text-[#526071]">Class Teacher</div>
+                <div className="text-xs font-semibold text-[#1E293B]">{focusClassTeacher.fullName}</div>
+              </div>
+            )}
+            {focusClassTeacher?.phone && (
+              <a
+                href={buildWhatsAppLink(
+                  focusClassTeacher.phone,
+                  `Hello ${focusClassTeacher.fullName}, I am reaching out regarding ${focusStudent.fullName} (${focusClass?.name || focusStudent.section}, Roll ${focusStudent.rollNo}) at ${bundle.institute.name}.`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/25 bg-[#FAF8F4] hover:bg-[#1B4332] hover:text-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1B4332] transition-colors whitespace-nowrap min-h-[40px]"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Message Teacher</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('cards')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] transition-colors whitespace-nowrap min-h-[40px]"
+            >
+              <span>View ID Card</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Compact Daily Jump Strip */}
       <div
@@ -227,11 +464,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate(effectiveRole === 'admin' ? 'fees' : 'analytics')}
+              onClick={() => onNavigate('fees')}
               className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
               <Wallet className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span>{effectiveRole === 'admin' ? 'Fee Ledger' : 'Analytics'}</span>
+              <span>{effectiveRole === 'teacher' ? 'Class Fee Ledger' : 'Fee Ledger'}</span>
             </button>
           </>
         ) : (
@@ -250,7 +487,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap shrink-0 min-h-[40px]"
             >
               <CheckSquare className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span>Attendance &amp; Leave</span>
+              <span>Request Leave / Attendance</span>
             </button>
             <button
               type="button"
@@ -281,7 +518,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             className="group text-left bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive"
           >
             <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">
-              <span>Enrolled Students</span>
+              <span>{effectiveRole === 'teacher' ? 'My Class Students' : 'Enrolled Students'}</span>
               <ArrowUpRight className="w-3.5 h-3.5 opacity-40 group-hover:opacity-100 group-hover:text-[#1B4332] transition-opacity" />
             </div>
             <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
@@ -336,45 +573,28 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </button>
 
-          {effectiveRole === 'admin' ? (
-            <button
-              type="button"
-              onClick={() => onNavigate('fees')}
-              className="group text-left bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive"
-            >
-              <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">
-                <span>Fee Collection</span>
-                <ArrowUpRight className="w-3.5 h-3.5 opacity-40 group-hover:opacity-100 group-hover:text-[#1B4332] transition-opacity" />
-              </div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
-                {formatCurrency(totalFeePaid)}
-              </div>
-              <div className="mt-1 text-xs text-[#526071] tabular-nums">
-                of {formatCurrency(totalFeeDue)} · {pendingPayrollCount} payroll pending
-              </div>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onNavigate('grades')}
-              className="group text-left bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive"
-            >
-              <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">
-                <span>Active Homework</span>
-                <ArrowUpRight className="w-3.5 h-3.5 opacity-40 group-hover:opacity-100 group-hover:text-[#1B4332] transition-opacity" />
-              </div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
-                {bundle.homework.length}
-              </div>
-              <div className="mt-1 text-xs text-[#526071]">
-                {bundle.grades.length} graded entries logged
-              </div>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => onNavigate('fees')}
+            className="group text-left bg-white rounded-2xl border border-[#E5DFD3] p-5 card-interactive"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-[#526071]">
+              <span>{effectiveRole === 'teacher' ? 'Class Fee Collection' : 'Fee Collection'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5 opacity-40 group-hover:opacity-100 group-hover:text-[#1B4332] transition-opacity" />
+            </div>
+            <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
+              {formatCurrency(totalFeePaid)}
+            </div>
+            <div className="mt-1 text-xs text-[#526071] tabular-nums">
+              {effectiveRole === 'teacher'
+                ? `${formatCurrency(totalFeeOutstanding)} outstanding`
+                : `of ${formatCurrency(totalFeeDue)} · ${pendingPayrollCount} payroll pending`}
+            </div>
+          </button>
         </section>
       )}
 
-      {(effectiveRole === 'parent' || effectiveRole === 'student') && focusStudent && (
+      {isPortalRole && focusStudent && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <button
             type="button"
@@ -402,10 +622,22 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <span>Attendance Rate</span>
               <ArrowUpRight className="w-3.5 h-3.5 opacity-40 group-hover:opacity-100 group-hover:text-[#1B4332] transition-opacity" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-semibold text-[#1E293B] tabular-nums">
+            <div
+              className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${
+                (focusAttSummary?.rate ?? 100) < 80 ? 'text-amber-700' : 'text-[#1E293B]'
+              }`}
+            >
               {focusAttSummary?.rate ?? 100}%
             </div>
-            <div className="mt-1 text-xs text-[#526071] tabular-nums">
+            <div className="mt-2 h-1.5 rounded-full bg-[#F3EFE6] overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  (focusAttSummary?.rate ?? 100) < 80 ? 'bg-amber-600' : 'bg-[#1B4332]'
+                }`}
+                style={{ width: `${focusAttSummary?.rate ?? 100}%` }}
+              />
+            </div>
+            <div className="mt-1.5 text-xs text-[#526071] tabular-nums">
               {focusAttSummary?.presentDays ?? 0} present · {focusAttSummary?.absentDays ?? 0} absent
             </div>
           </button>
@@ -423,12 +655,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               {scopedHomework.length}
             </div>
             <div className="mt-1 text-xs text-[#526071]">
-              {
-                scopedHomework.filter(
-                  (h) => (h.submissions[focusStudent.id]?.status || 'pending') === 'pending'
-                ).length
-              }{' '}
-              pending submission
+              {pendingHwCount} pending · {submittedHwCount} done
             </div>
           </button>
 
@@ -449,10 +676,35 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               {formatCurrency(focusOutstanding)}
             </div>
             <div className="mt-1 text-xs text-[#526071]">
-              {focusOutstanding === 0 ? 'All invoices settled' : 'Due this term'}
+              {focusOutstanding === 0
+                ? 'All invoices settled'
+                : focusOverdueCount > 0
+                ? `${focusOverdueCount} overdue invoice(s)`
+                : nextDueInvoice
+                ? `Next due ${nextDueInvoice.dueDate}`
+                : 'Due this term'}
             </div>
           </button>
         </section>
+      )}
+
+      {/* Student / Parent Attendance Alert Banner */}
+      {isPortalRole && focusStudent && focusAttSummary?.alertReason && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs font-medium text-amber-900">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Attendance attention for <strong>{focusStudent.fullName}</strong>: {focusAttSummary.alertReason}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('attendance')}
+            className="text-xs font-semibold text-amber-900 underline whitespace-nowrap self-start sm:self-auto"
+          >
+            Submit Leave / View Log
+          </button>
+        </div>
       )}
 
       {/* Two-Column Main Workspace Overview */}
@@ -465,7 +717,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                    Attendance Alerts & Parent Outreach
+                    Attendance Alerts &amp; Parent Outreach
                   </h2>
                   <p className="text-xs text-[#526071] mt-0.5">
                     Students flagged for 2+ consecutive absences or falling below 80% attendance.
@@ -533,45 +785,70 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           )}
 
-          {/* Student / Parent: Active Homework Tracker */}
-          {(effectiveRole === 'parent' || effectiveRole === 'student') && focusStudent && (
+          {/* Student / Parent: Enhanced Homework Tracker */}
+          {isPortalRole && focusStudent && (
             <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display text-lg font-semibold text-[#1E293B]">
                     Homework Assignments
                   </h2>
                   <p className="text-xs text-[#526071] mt-0.5">
-                    Assigned coursework and submission status for {focusStudent.fullName}.
+                    Track coursework, due dates, and teacher review notes for {focusStudent.fullName}.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('grades')}
-                  className="text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
-                >
-                  All Homework
-                </button>
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl text-[11px] font-semibold">
+                    {(['all', 'pending', 'submitted'] as const).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setHwFilter(key)}
+                        className={`px-2.5 py-1 rounded-lg capitalize transition-colors ${
+                          hwFilter === key
+                            ? 'bg-white text-[#1B4332] shadow-sm'
+                            : 'text-[#526071] hover:text-[#1E293B]'
+                        }`}
+                      >
+                        {key}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
-              {scopedHomework.length === 0 ? (
+              {filteredHomework.length === 0 ? (
                 <div className="mt-4 py-6 text-center text-xs text-[#526071]">
-                  No homework assignments posted for this class yet.
+                  {scopedHomework.length === 0
+                    ? 'No homework assignments posted for this class yet.'
+                    : 'No homework tasks match this filter.'}
                 </div>
               ) : (
                 <div className="mt-4 divide-y divide-[#E5DFD3]">
-                  {scopedHomework.slice(0, 4).map((hw) => {
-                    const status = hw.submissions[focusStudent.id]?.status || 'pending';
+                  {filteredHomework.slice(0, 5).map((hw) => {
+                    const submission = hw.submissions[focusStudent.id];
+                    const status = submission?.status || 'pending';
+                    const isOverdue = status === 'pending' && hw.dueDate < todayIso;
                     return (
                       <div
                         key={hw.id}
-                        className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        className="py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs text-[#526071]">
-                            {hw.subject} · Due <span className="font-mono tabular-nums">{hw.dueDate}</span>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#526071]">
+                            <span className="font-semibold text-[#1E293B]">{hw.subject}</span>
+                            <span>·</span>
+                            <span className={isOverdue ? 'text-red-700 font-semibold' : ''}>
+                              Due <span className="font-mono tabular-nums">{hw.dueDate}</span>
+                              {isOverdue ? ' (Overdue)' : ''}
+                            </span>
                           </div>
-                          <div className="text-sm font-semibold text-[#1E293B] mt-0.5">{hw.title}</div>
+                          <div className="text-sm font-semibold text-[#1E293B]">{hw.title}</div>
+                          {submission?.note && (
+                            <div className="rounded-lg bg-[#FAF8F4] border border-[#E5DFD3] px-2.5 py-1.5 text-[11px] text-[#526071]">
+                              <strong className="text-[#1E293B]">Teacher Note:</strong> {submission.note}
+                            </div>
+                          )}
                         </div>
                         {effectiveRole === 'student' && onToggleHomework ? (
                           <button
@@ -583,22 +860,28 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                                 status === 'pending' ? 'submitted' : 'pending'
                               )
                             }
-                            className={`rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap min-h-[40px] border transition-colors ${
+                            className={`rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap min-h-[38px] border transition-colors shrink-0 ${
                               status === 'pending'
                                 ? 'border-[#1B4332] text-[#1B4332] hover:bg-[#1B4332] hover:text-white'
                                 : 'border-[#16A34A]/30 bg-emerald-50 text-[#16A34A]'
                             }`}
                           >
-                            {status === 'pending' ? 'Mark Submitted' : `Status: ${status}`}
+                            {status === 'pending' ? 'Mark Submitted' : status === 'reviewed' ? 'Reviewed' : 'Submitted'}
                           </button>
                         ) : (
                           <span
-                            className={`text-xs font-semibold whitespace-nowrap ${
-                              status === 'pending' ? 'text-amber-700' : 'text-[#16A34A]'
+                            className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                              status === 'pending'
+                                ? isOverdue
+                                  ? 'text-red-700'
+                                  : 'text-amber-700'
+                                : 'text-[#16A34A]'
                             }`}
                           >
                             {status === 'pending'
-                              ? 'Pending'
+                              ? isOverdue
+                                ? 'Overdue'
+                                : 'Pending'
                               : status === 'submitted'
                               ? 'Submitted'
                               : 'Reviewed'}
@@ -609,6 +892,73 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   })}
                 </div>
               )}
+              <div className="mt-3 pt-3 border-t border-[#E5DFD3] flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('grades')}
+                  className="text-xs font-semibold text-[#1B4332] hover:underline"
+                >
+                  Open Full Homework &amp; Grades
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Student / Parent: Subject-Wise Performance Breakdown */}
+          {isPortalRole && focusStudent && subjectBreakdown.length > 0 && (
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                    Subject Performance Snapshot
+                  </h2>
+                  <p className="text-xs text-[#526071] mt-0.5">
+                    Average scores across recorded assessments by subject.
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B4332]">
+                  <Award className="w-3.5 h-3.5" />
+                  <span>Top: {subjectBreakdown[0].subject}</span>
+                </span>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                {subjectBreakdown.slice(0, 6).map((item) => (
+                  <div key={item.subject} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#1E293B] truncate">
+                        {item.subject}
+                        <span className="ml-1.5 font-normal text-[#526071]">
+                          ({item.count} {item.count === 1 ? 'assessment' : 'assessments'})
+                        </span>
+                      </span>
+                      <span
+                        className={`font-mono font-semibold tabular-nums shrink-0 ${
+                          item.average >= 80
+                            ? 'text-[#1B4332]'
+                            : item.average >= 60
+                            ? 'text-amber-700'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {item.average}% · {item.letterGrade}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#F3EFE6] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          item.average >= 80
+                            ? 'bg-[#1B4332]'
+                            : item.average >= 60
+                            ? 'bg-amber-600'
+                            : 'bg-red-600'
+                        }`}
+                        style={{ width: `${Math.min(100, Math.max(0, item.average))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -647,7 +997,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[#E5DFD3] text-[11px] font-semibold text-[#526071]">
-                      <th className="py-2.5 pr-3">Student</th>
+                      {!isPortalRole && <th className="py-2.5 pr-3">Student</th>}
                       <th className="py-2.5 pr-3">Subject · Assessment</th>
                       <th className="py-2.5 text-right">Score</th>
                       <th className="py-2.5 pl-4 text-right">Grade</th>
@@ -658,11 +1008,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       const st = bundle.students.find((s) => s.id === g.studentId);
                       return (
                         <tr key={g.id} className="hover:bg-[#FAF8F4]">
-                          <td className="py-3 pr-3 font-medium text-[#1E293B]">
-                            {st?.fullName || 'Student'}
-                          </td>
+                          {!isPortalRole && (
+                            <td className="py-3 pr-3 font-medium text-[#1E293B]">
+                              {st?.fullName || 'Student'}
+                            </td>
+                          )}
                           <td className="py-3 pr-3 text-[#526071] text-xs">
-                            {g.subject} · {g.assessmentName}
+                            <span className="font-semibold text-[#1E293B]">{g.subject}</span> · {g.assessmentName}
                           </td>
                           <td className="py-3 text-right font-mono text-xs text-[#1E293B] tabular-nums">
                             {g.score}/{g.maxScore} ({g.percentage}%)
@@ -680,8 +1032,91 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </section>
 
-        {/* Right Column: Today's Schedule, Leaves, Announcements & Calendar */}
+        {/* Right Column: Fee Summary (Portal), Today's Schedule, Announcements & Calendar */}
         <section className="lg:col-span-5 space-y-6">
+          {/* Student / Parent: Tuition & Fee Summary Card */}
+          {isPortalRole && focusStudent && (
+            <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                    Fee Summary
+                  </h2>
+                  <p className="text-xs text-[#526071]">
+                    Tuition balance &amp; payment receipts for {focusStudent.fullName}.
+                  </p>
+                </div>
+                <Wallet className="w-4 h-4 text-[#1B4332] shrink-0" />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 text-center">
+                <div className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] p-2.5">
+                  <div className="text-[11px] text-[#526071]">Billed</div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-[#1E293B] tabular-nums">
+                    {formatCurrency(focusFeeDue)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] p-2.5">
+                  <div className="text-[11px] text-[#526071]">Paid</div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-[#16A34A] tabular-nums">
+                    {formatCurrency(focusFeePaid)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] p-2.5">
+                  <div className="text-[11px] text-[#526071]">Balance</div>
+                  <div
+                    className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${
+                      focusOutstanding > 0 ? 'text-amber-700' : 'text-[#16A34A]'
+                    }`}
+                  >
+                    {formatCurrency(focusOutstanding)}
+                  </div>
+                </div>
+              </div>
+
+              {nextDueInvoice && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-amber-900 truncate">{nextDueInvoice.title}</div>
+                    <div className="text-[11px] text-amber-800">
+                      Due <span className="font-mono tabular-nums">{nextDueInvoice.dueDate}</span>
+                    </div>
+                  </div>
+                  <span className="font-mono font-semibold text-amber-900 tabular-nums shrink-0">
+                    {formatCurrency(nextDueInvoice.amountDue - nextDueInvoice.amountPaid)}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('fees')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] transition-colors"
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>Open Fee Ledger</span>
+                </button>
+                {latestPaidInvoice && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportFeeReceiptPdf({
+                        institute: bundle.institute,
+                        student: focusStudent,
+                        invoice: latestPaidInvoice,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] transition-colors"
+                  >
+                    <FileDown className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>Latest Receipt PDF</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Today's Schedule */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6">
             <div className="flex items-center justify-between gap-4">
@@ -713,18 +1148,34 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="mt-4 divide-y divide-[#E5DFD3]">
-                {todaysSlots.slice(0, 5).map((slot) => {
+              <div className="mt-4 space-y-2">
+                {todaysSlots.slice(0, 6).map((slot) => {
                   const cls = bundle.classes.find((c) => c.id === slot.classId);
+                  const teacher = slot.teacherId ? teacherById.get(slot.teacherId) : null;
+                  const isHighlighted = isPortalRole && slot.id === highlightedSlotId;
                   return (
-                    <div key={slot.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div
+                      key={slot.id}
+                      className={`rounded-xl px-3 py-2.5 flex items-center justify-between gap-3 border ${
+                        isHighlighted
+                          ? 'border-[#1B4332]/40 bg-[#1B4332]/5'
+                          : 'border-transparent hover:bg-[#FAF8F4]'
+                      }`}
+                    >
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[#1E293B] truncate">
-                          {slot.subject}
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-[#1E293B] truncate">
+                            {slot.subject}
+                          </span>
+                          {isHighlighted && (
+                            <span className="text-[10px] font-semibold text-[#1B4332]">
+                              Next / Now
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-[#526071] truncate">
-                          {cls?.name || 'Class'}
-                          {slot.room ? ` · ${slot.room}` : ''}
+                          {teacher ? teacher.fullName : cls?.name || 'Class'}
+                          {slot.room ? ` · Room ${slot.room}` : ''}
                         </div>
                       </div>
                       <span className="font-mono text-xs font-semibold text-[#1B4332] tabular-nums shrink-0">
@@ -828,16 +1279,20 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </div>
             )}
 
-            {effectiveRole === 'admin' && (
+            {(effectiveRole === 'admin' || effectiveRole === 'teacher') && (
               <div className="mt-4 pt-4 border-t border-[#E5DFD3] flex items-center justify-between text-xs">
-                <span className="text-[#526071]">Need to record fee payments?</span>
+                <span className="text-[#526071]">
+                  {effectiveRole === 'teacher'
+                    ? 'Manage fees for your assigned class?'
+                    : 'Need to record fee payments?'}
+                </span>
                 <button
                   type="button"
                   onClick={() => onNavigate('fees')}
                   className="inline-flex items-center gap-1 font-semibold text-[#1B4332] hover:underline"
                 >
                   <Wallet className="w-3.5 h-3.5" />
-                  <span>Open Fee Ledger</span>
+                  <span>{effectiveRole === 'teacher' ? 'Class Fee Ledger' : 'Open Fee Ledger'}</span>
                 </button>
               </div>
             )}

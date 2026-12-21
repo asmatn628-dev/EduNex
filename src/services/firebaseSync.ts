@@ -40,6 +40,7 @@ import type {
 import { compactRecord } from '../utils/compact';
 import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { computeLetterAndGpa } from '../utils/grading';
+import { getTeacherAssignedClassIds } from '../utils/teacherScope';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -297,14 +298,66 @@ export async function loadBundleFromFirestore(
     }
     const institute = { id: instSnap.id, ...(instSnap.data() as Omit<Institute, 'id'>) };
 
-    const studentsQuery = !isRestricted
+    const isTeacher = user.role === 'teacher';
+
+    // Load classes, subjects, timetable first for teachers so students/fees are strictly scoped
+    const [classesSnap, subjectsSnap, timetableSnap] = await Promise.all([
+      getDocs(query(collection(db, `${base}/classes`), limit(50))),
+      getDocs(query(collection(db, `${base}/subjects`), limit(80))),
+      getDocs(query(collection(db, `${base}/timetable`), limit(120))),
+    ]);
+
+    const allClasses = classesSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ClassSection, 'id'>),
+    }));
+    const allSubjects = subjectsSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<SubjectRecord, 'id'>),
+    }));
+    const allTimetable = timetableSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<TimetableSlot, 'id'>),
+    }));
+
+    const teacherAssignedClassList = isTeacher
+      ? getTeacherAssignedClassIds({
+          teacherId: user.teacherId,
+          classes: allClasses,
+          timetable: allTimetable,
+          subjects: allSubjects,
+        }).slice(0, 30)
+      : [];
+    const teacherAssignedClassSet = new Set(teacherAssignedClassList);
+
+    const studentsQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/students`), limit(100)))
+      : isTeacher
+      ? teacherAssignedClassList.length > 0
+        ? getDocs(
+            query(
+              collection(db, `${base}/students`),
+              where('classId', 'in', teacherAssignedClassList),
+              limit(100)
+            )
+          )
+        : emptySnap()
       : allowedList.length > 0
       ? getDocs(query(collection(db, `${base}/students`), where('id', 'in', allowedList), limit(10)))
       : emptySnap();
 
-    const attendanceQuery = !isRestricted
+    const attendanceQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/attendance`), limit(150)))
+      : isTeacher
+      ? teacherAssignedClassList.length > 0
+        ? getDocs(
+            query(
+              collection(db, `${base}/attendance`),
+              where('classId', 'in', teacherAssignedClassList),
+              limit(150)
+            )
+          )
+        : emptySnap()
       : allowedList.length > 0
       ? getDocs(
           query(
@@ -315,8 +368,18 @@ export async function loadBundleFromFirestore(
         )
       : emptySnap();
 
-    const gradesQuery = !isRestricted
+    const gradesQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/grades`), limit(150)))
+      : isTeacher
+      ? teacherAssignedClassList.length > 0
+        ? getDocs(
+            query(
+              collection(db, `${base}/grades`),
+              where('classId', 'in', teacherAssignedClassList),
+              limit(150)
+            )
+          )
+        : emptySnap()
       : allowedList.length > 0
       ? getDocs(
           query(
@@ -329,6 +392,16 @@ export async function loadBundleFromFirestore(
 
     const feesQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/fees`), limit(100)))
+      : isTeacher
+      ? teacherAssignedClassList.length > 0
+        ? getDocs(
+            query(
+              collection(db, `${base}/fees`),
+              where('classId', 'in', teacherAssignedClassList),
+              limit(100)
+            )
+          )
+        : emptySnap()
       : isRestricted && allowedList.length > 0
       ? getDocs(
           query(
@@ -339,21 +412,14 @@ export async function loadBundleFromFirestore(
         )
       : emptySnap();
 
+    // Staff payroll is strictly admin-only
     const payrollQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/payroll`), limit(60)))
-      : user.role === 'teacher' && user.teacherId
-      ? getDocs(
-          query(
-            collection(db, `${base}/payroll`),
-            where('teacherId', '==', user.teacherId),
-            limit(24)
-          )
-        )
       : emptySnap();
 
     const teacherAttQuery = isAdmin
       ? getDocs(query(collection(db, `${base}/teacherAttendance`), limit(60)))
-      : user.role === 'teacher' && user.teacherId
+      : isTeacher && user.teacherId
       ? getDocs(
           query(
             collection(db, `${base}/teacherAttendance`),
@@ -376,9 +442,6 @@ export async function loadBundleFromFirestore(
       : emptySnap();
 
     const [
-      classesSnap,
-      subjectsSnap,
-      timetableSnap,
       studentsSnap,
       attendanceSnap,
       leaveSnap,
@@ -391,9 +454,6 @@ export async function loadBundleFromFirestore(
       eventsSnap,
       announcementsSnap,
     ] = await Promise.all([
-      getDocs(query(collection(db, `${base}/classes`), limit(50))),
-      getDocs(query(collection(db, `${base}/subjects`), limit(80))),
-      getDocs(query(collection(db, `${base}/timetable`), limit(120))),
       studentsQuery,
       attendanceQuery,
       leaveQuery,
@@ -411,44 +471,70 @@ export async function loadBundleFromFirestore(
       id: d.id,
       ...(d.data() as Omit<StudentRecord, 'id'>),
     }));
-    const scopedStudents = isRestricted ? students.filter((s) => allowedIds.has(s.id)) : students;
+    const scopedStudents = isRestricted
+      ? students.filter((s) => allowedIds.has(s.id))
+      : isTeacher
+      ? students.filter((s) => teacherAssignedClassSet.has(s.classId))
+      : students;
+    const scopedStudentIds = new Set(scopedStudents.map((s) => s.id));
     const myClassIds = new Set(scopedStudents.map((s) => s.classId));
 
     return {
       institute,
-      classes: classesSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<ClassSection, 'id'>) }))
-        .filter((c) => !isRestricted || myClassIds.has(c.id)),
-      subjects: subjectsSnap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<SubjectRecord, 'id'>),
-      })),
-      timetable: timetableSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<TimetableSlot, 'id'>) }))
-        .filter((t) => !isRestricted || myClassIds.has(t.classId)),
+      classes: allClasses.filter((c) => !isRestricted || myClassIds.has(c.id)),
+      subjects: allSubjects,
+      timetable: allTimetable.filter((t) => !isRestricted || myClassIds.has(t.classId)),
       students: scopedStudents,
       attendance: attendanceSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) }))
-        .filter((a) => !isRestricted || allowedIds.has(a.studentId)),
+        .filter((a) =>
+          isRestricted
+            ? allowedIds.has(a.studentId)
+            : isTeacher
+            ? scopedStudentIds.has(a.studentId)
+            : true
+        ),
       leaveRequests: leaveSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<LeaveRequest, 'id'>) }))
-        .filter((l) => isAdmin || (isStaff && l.requesterRole !== 'teacher') || l.teacherId === user.teacherId || (l.studentId && allowedIds.has(l.studentId))),
+        .filter(
+          (l) =>
+            isAdmin ||
+            (isStaff && l.requesterRole !== 'teacher') ||
+            l.teacherId === user.teacherId ||
+            (l.studentId && allowedIds.has(l.studentId))
+        ),
       grades: gradesSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<GradeRecord, 'id'>) }))
-        .filter((g) => !isRestricted || allowedIds.has(g.studentId)),
+        .filter((g) =>
+          isRestricted
+            ? allowedIds.has(g.studentId)
+            : isTeacher
+            ? scopedStudentIds.has(g.studentId)
+            : true
+        ),
       homework: homeworkSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<HomeworkAssignment, 'id'>) }))
         .filter((h) => !isRestricted || myClassIds.has(h.classId)),
       fees: feesSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<FeeInvoice, 'id'>) }))
-        .filter((f) => isAdmin || (isRestricted && allowedIds.has(f.studentId))),
+        .filter((f) =>
+          isAdmin
+            ? true
+            : isTeacher
+            ? scopedStudentIds.has(f.studentId) ||
+              Boolean(f.classId && teacherAssignedClassSet.has(f.classId))
+            : isRestricted && allowedIds.has(f.studentId)
+        ),
       teachers: teachersSnap.docs.map((d) => ({
         id: d.id,
         ...(d.data() as Omit<TeacherProfile, 'id'>),
       })),
-      payroll: payrollSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<PayrollRecord, 'id'>) }))
-        .filter((p) => isAdmin || p.teacherId === user.teacherId),
+      payroll: isAdmin
+        ? payrollSnap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<PayrollRecord, 'id'>),
+          }))
+        : [],
       teacherAttendance: teacherAttSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherAttendanceRecord, 'id'>) }))
         .filter((t) => isAdmin || t.teacherId === user.teacherId),
@@ -673,9 +759,22 @@ export async function syncMutationToFirestore(
       case 'UPSERT_FEE': {
         const rec = p as unknown as Partial<FeeInvoice>;
         const id = rec.id || `fee-${Date.now()}`;
+        let resolvedClassId = rec.classId ? String(rec.classId) : '';
+        if (!resolvedClassId && rec.studentId) {
+          const stuSnap = await getDoc(doc(db, `${base}/students`, String(rec.studentId)));
+          if (stuSnap.exists()) {
+            const stuData = stuSnap.data() as Partial<StudentRecord>;
+            if (stuData.classId) resolvedClassId = String(stuData.classId);
+          }
+        }
         await setDoc(
           doc(db, `${base}/fees`, id),
-          compactRecord({ ...rec, id, instituteId }),
+          compactRecord({
+            ...rec,
+            ...(resolvedClassId ? { classId: resolvedClassId } : {}),
+            id,
+            instituteId,
+          }),
           { merge: true }
         );
         break;
@@ -688,12 +787,21 @@ export async function syncMutationToFirestore(
         if (snap.exists()) {
           const cur = snap.data() as FeeInvoice;
           const amountPaid = Math.min(cur.amountDue, cur.amountPaid + paymentAmount);
+          let resolvedClassId = cur.classId || '';
+          if (!resolvedClassId && cur.studentId) {
+            const stuSnap = await getDoc(doc(db, `${base}/students`, cur.studentId));
+            if (stuSnap.exists()) {
+              const stuData = stuSnap.data() as Partial<StudentRecord>;
+              if (stuData.classId) resolvedClassId = String(stuData.classId);
+            }
+          }
           await updateDoc(doc(db, `${base}/fees`, invoiceId), {
             amountPaid,
             status: amountPaid >= cur.amountDue ? 'paid' : 'partial',
             paymentMethod,
             paidAt: new Date().toISOString().slice(0, 10),
             receiptNo: cur.receiptNo || `RCP-${Date.now().toString().slice(-5)}`,
+            ...(resolvedClassId && !cur.classId ? { classId: resolvedClassId } : {}),
           });
         }
         break;

@@ -24,6 +24,7 @@ import { compactRecord } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
 import { computeRollNoShifts, validateSectionRollNo } from '../src/utils/rollNo.ts';
 import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
+import { getTeacherAssignedClassIds } from '../src/utils/teacherScope.ts';
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 
@@ -100,26 +101,51 @@ export function buildRoleScopedBundle(
             (l) => l.requesterRole !== 'teacher' || l.teacherId === user.teacherId
           );
 
+    const isAdmin = user.role === 'admin';
+    const assignedClassIds = !isAdmin
+      ? new Set(
+          getTeacherAssignedClassIds({
+            teacherId: user.teacherId,
+            classes: bucket.classes,
+            timetable: allTimetable,
+            subjects: bucket.subjects || [],
+          })
+        )
+      : null;
+    const scopedStudents =
+      isAdmin || !assignedClassIds
+        ? bucket.students
+        : bucket.students.filter((s) => assignedClassIds.has(s.classId));
+    const scopedStudentIds = new Set(scopedStudents.map((s) => s.id));
+    const scopedFees =
+      isAdmin || !assignedClassIds
+        ? bucket.fees
+        : bucket.fees.filter(
+            (f) =>
+              scopedStudentIds.has(f.studentId) ||
+              Boolean(f.classId && assignedClassIds.has(f.classId))
+          );
+
     return {
       institute: bucket.institute,
       classes: bucket.classes,
       subjects: bucket.subjects || [],
       timetable: allTimetable,
-      students: bucket.students,
-      attendance: bucket.attendance,
+      students: scopedStudents,
+      attendance: isAdmin
+        ? bucket.attendance
+        : bucket.attendance.filter((a) => scopedStudentIds.has(a.studentId)),
       leaveRequests: scopedLeaves,
-      grades: bucket.grades,
+      grades: isAdmin
+        ? bucket.grades
+        : bucket.grades.filter((g) => scopedStudentIds.has(g.studentId)),
       homework: bucket.homework,
-      fees: user.role === 'admin' ? bucket.fees : [],
+      fees: scopedFees,
       teachers: bucket.teachers,
-      payroll:
-        user.role === 'admin'
-          ? bucket.payroll
-          : bucket.payroll.filter((p) => p.teacherId === user.teacherId),
-      teacherAttendance:
-        user.role === 'admin'
-          ? bucket.teacherAttendance
-          : bucket.teacherAttendance.filter((t) => t.teacherId === user.teacherId),
+      payroll: isAdmin ? bucket.payroll : [],
+      teacherAttendance: isAdmin
+        ? bucket.teacherAttendance
+        : bucket.teacherAttendance.filter((t) => t.teacherId === user.teacherId),
       calendarEvents: bucket.calendarEvents,
       announcements: bucket.announcements.filter(
         (a) => a.targetRole === 'all' || a.targetRole === user.role
@@ -527,13 +553,203 @@ export function applyInstituteMutation(
       break;
     }
 
+    case 'UPSERT_FEE':
+    case 'RECORD_FEE_PAYMENT': {
+      if (user.role !== 'admin' && user.role !== 'teacher') {
+        throw new Error('Staff privileges required');
+      }
+      const assignedClassIds =
+        user.role === 'teacher'
+          ? new Set(
+              getTeacherAssignedClassIds({
+                teacherId: user.teacherId,
+                classes: bucket.classes,
+                timetable: bucket.timetable,
+                subjects: bucket.subjects,
+              })
+            )
+          : null;
+
+      if (m.type === 'UPSERT_FEE') {
+        const rec = payload as unknown as Partial<FeeInvoice>;
+        if (!rec.studentId || !rec.title) return;
+        const targetStudent = bucket.students.find((s) => s.id === String(rec.studentId));
+        if (assignedClassIds) {
+          if (!targetStudent || !assignedClassIds.has(targetStudent.classId)) {
+            throw new Error('Teachers can only manage fee invoices for students in their assigned class.');
+          }
+          if (rec.id) {
+            const existingInv = bucket.fees.find((f) => f.id === String(rec.id));
+            if (existingInv) {
+              const existingStu = bucket.students.find((s) => s.id === existingInv.studentId);
+              const existingClassId = existingStu?.classId || existingInv.classId;
+              if (!existingClassId || !assignedClassIds.has(existingClassId)) {
+                throw new Error('Teachers can only edit fee invoices for students in their assigned class.');
+              }
+            }
+          }
+        }
+        const amountDue = Math.max(0, Number(rec.amountDue ?? 0));
+        const amountPaid = Math.max(0, Math.min(amountDue, Number(rec.amountPaid ?? 0)));
+        const status: FeeInvoice['status'] =
+          amountPaid >= amountDue ? 'paid' : amountPaid > 0 ? 'partial' : rec.status || 'unpaid';
+        const id = rec.id || `fee-${Date.now()}`;
+        const next = compactRecord({
+          id,
+          instituteId: bucket.institute.id,
+          studentId: String(rec.studentId),
+          classId: targetStudent?.classId || (rec.classId ? String(rec.classId) : undefined),
+          title: String(rec.title).slice(0, 120),
+          term: String(rec.term || 'Term 3'),
+          amountDue,
+          amountPaid,
+          dueDate: String(rec.dueDate || new Date().toISOString().slice(0, 10)),
+          status,
+          receiptNo:
+            amountPaid > 0 ? rec.receiptNo || `RCP-${Date.now().toString().slice(-5)}` : undefined,
+          paymentMethod: rec.paymentMethod,
+          paidAt: amountPaid > 0 ? rec.paidAt || new Date().toISOString().slice(0, 10) : undefined,
+        }) as unknown as FeeInvoice;
+        const idx = bucket.fees.findIndex((f) => f.id === id);
+        if (idx >= 0) bucket.fees[idx] = next;
+        else bucket.fees.unshift(next);
+      } else {
+        const invoiceId = String(payload.invoiceId || '');
+        const paymentAmount = Math.max(0, Number(payload.paymentAmount || 0));
+        const paymentMethod = String(payload.paymentMethod || 'Bank Transfer');
+        const inv = bucket.fees.find((f) => f.id === invoiceId);
+        if (inv) {
+          const invStudent = bucket.students.find((s) => s.id === inv.studentId);
+          const invClassId = invStudent?.classId || inv.classId;
+          if (assignedClassIds && (!invClassId || !assignedClassIds.has(invClassId))) {
+            throw new Error('Teachers can only record payments for students in their assigned class.');
+          }
+          if (paymentAmount > 0) {
+            if (!inv.classId && invStudent?.classId) inv.classId = invStudent.classId;
+            inv.amountPaid = Math.min(inv.amountDue, inv.amountPaid + paymentAmount);
+            inv.status = inv.amountPaid >= inv.amountDue ? 'paid' : 'partial';
+            inv.paymentMethod = paymentMethod;
+            inv.paidAt = new Date().toISOString().slice(0, 10);
+            inv.receiptNo = inv.receiptNo || `RCP-${Date.now().toString().slice(-5)}`;
+          }
+        }
+      }
+      break;
+    }
+
+    case 'UPSERT_STUDENT':
+    case 'DELETE_STUDENT': {
+      if (user.role !== 'admin' && user.role !== 'teacher') {
+        throw new Error('Staff privileges required');
+      }
+      const assignedClassIds =
+        user.role === 'teacher'
+          ? new Set(
+              getTeacherAssignedClassIds({
+                teacherId: user.teacherId,
+                classes: bucket.classes,
+                timetable: bucket.timetable,
+                subjects: bucket.subjects,
+              })
+            )
+          : null;
+
+      if (m.type === 'UPSERT_STUDENT') {
+        const rec = payload as unknown as Partial<StudentRecord>;
+        if (!rec.fullName || !rec.classId) return;
+        const id = rec.id || `stu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const existing = bucket.students.find((s) => s.id === id);
+        const targetClassId = String(rec.classId);
+        if (assignedClassIds) {
+          if (!assignedClassIds.has(targetClassId)) {
+            throw new Error('Teachers can only add or edit students in their assigned class.');
+          }
+          if (existing && !assignedClassIds.has(existing.classId)) {
+            throw new Error('Teachers can only manage students in their assigned class.');
+          }
+        }
+        const cls = bucket.classes.find((c) => c.id === rec.classId);
+        const requestedRoll = String(rec.rollNo ?? '').trim();
+        const rollValidation = validateSectionRollNo({
+          students: bucket.students,
+          classId: targetClassId,
+          targetRollNo: requestedRoll,
+          excludeStudentId: existing ? id : undefined,
+        });
+        if (!rollValidation.valid) {
+          throw new Error(rollValidation.error || 'Invalid roll number for this section.');
+        }
+        const resolvedRollNo = rollValidation.normalizedRollNo;
+        const rollShifts = computeRollNoShifts({
+          students: bucket.students,
+          classId: targetClassId,
+          targetRollNo: resolvedRollNo,
+          excludeStudentId: existing ? id : undefined,
+        });
+        if (rollShifts.length > 0) {
+          const shiftMap = new Map(rollShifts.map((item) => [item.studentId, item.nextRollNo]));
+          bucket.students = bucket.students.map((s) => {
+            const shifted = shiftMap.get(s.id);
+            return shifted ? { ...s, rollNo: shifted } : s;
+          });
+        }
+        const next = compactRecord(
+          {
+            id,
+            instituteId: bucket.institute.id,
+            admissionNo: String(
+              rec.admissionNo || existing?.admissionNo || `ADM-${Date.now().toString().slice(-4)}`
+            ),
+            fullName: String(rec.fullName).trim().slice(0, 100),
+            classId: targetClassId,
+            section: String(rec.section || cls?.section || existing?.section || 'A'),
+            rollNo: resolvedRollNo,
+            phone: String(rec.phone ?? existing?.phone ?? '').trim(),
+            guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
+            guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),
+            guardianPhone: String(rec.guardianPhone ?? existing?.guardianPhone ?? '').trim(),
+            bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'Not Set'),
+            dob: String(rec.dob || existing?.dob || '2010-01-01'),
+            address: String(rec.address ?? existing?.address ?? ''),
+            photoUrl:
+              rec.photoUrl !== undefined
+                ? String(rec.photoUrl).trim() || undefined
+                : existing?.photoUrl,
+            photoKey:
+              rec.photoKey !== undefined
+                ? String(rec.photoKey).trim() || undefined
+                : existing?.photoKey,
+            monthlyFee:
+              rec.monthlyFee !== undefined
+                ? Number.isFinite(Number(rec.monthlyFee)) && Number(rec.monthlyFee) > 0
+                  ? Math.round(Number(rec.monthlyFee))
+                  : undefined
+                : existing?.monthlyFee,
+            status: rec.status === 'inactive' ? 'inactive' : 'active',
+          },
+          { keepEmptyStrings: ['guardianEmail', 'guardianPhone', 'address'] }
+        ) as unknown as StudentRecord;
+        const idx = bucket.students.findIndex((s) => s.id === id);
+        if (idx >= 0) bucket.students[idx] = next;
+        else bucket.students.push(next);
+      } else {
+        const id = String(payload.id || '');
+        const existing = bucket.students.find((s) => s.id === id);
+        if (assignedClassIds && existing && !assignedClassIds.has(existing.classId)) {
+          throw new Error('Teachers can only remove students in their assigned class.');
+        }
+        bucket.students = bucket.students.filter((s) => s.id !== id);
+        bucket.attendance = bucket.attendance.filter((a) => a.studentId !== id);
+        bucket.leaveRequests = bucket.leaveRequests.filter((l) => l.studentId !== id);
+        bucket.grades = bucket.grades.filter((g) => g.studentId !== id);
+        bucket.fees = bucket.fees.filter((f) => f.studentId !== id);
+      }
+      break;
+    }
+
     case 'UPSERT_TIMETABLE_SLOT':
     case 'DELETE_TIMETABLE_SLOT':
-    case 'UPSERT_FEE':
-    case 'RECORD_FEE_PAYMENT':
     case 'UPSERT_PAYROLL':
-    case 'UPSERT_STUDENT':
-    case 'DELETE_STUDENT':
     case 'UPSERT_TEACHER':
     case 'DELETE_TEACHER':
     case 'UPSERT_CLASS':
@@ -568,44 +784,6 @@ export function applyInstituteMutation(
       } else if (m.type === 'DELETE_TIMETABLE_SLOT') {
         const id = String(payload.id || '');
         bucket.timetable = bucket.timetable.filter((t) => t.id !== id);
-      } else if (m.type === 'UPSERT_FEE') {
-        const rec = payload as unknown as Partial<FeeInvoice>;
-        if (!rec.studentId || !rec.title) return;
-        const amountDue = Math.max(0, Number(rec.amountDue ?? 0));
-        const amountPaid = Math.max(0, Math.min(amountDue, Number(rec.amountPaid ?? 0)));
-        const status: FeeInvoice['status'] =
-          amountPaid >= amountDue ? 'paid' : amountPaid > 0 ? 'partial' : rec.status || 'unpaid';
-        const id = rec.id || `fee-${Date.now()}`;
-        const next = compactRecord({
-          id,
-          instituteId: bucket.institute.id,
-          studentId: String(rec.studentId),
-          title: String(rec.title).slice(0, 120),
-          term: String(rec.term || 'Term 3'),
-          amountDue,
-          amountPaid,
-          dueDate: String(rec.dueDate || new Date().toISOString().slice(0, 10)),
-          status,
-          receiptNo:
-            amountPaid > 0 ? rec.receiptNo || `RCP-${Date.now().toString().slice(-5)}` : undefined,
-          paymentMethod: rec.paymentMethod,
-          paidAt: amountPaid > 0 ? rec.paidAt || new Date().toISOString().slice(0, 10) : undefined,
-        }) as unknown as FeeInvoice;
-        const idx = bucket.fees.findIndex((f) => f.id === id);
-        if (idx >= 0) bucket.fees[idx] = next;
-        else bucket.fees.unshift(next);
-      } else if (m.type === 'RECORD_FEE_PAYMENT') {
-        const invoiceId = String(payload.invoiceId || '');
-        const paymentAmount = Math.max(0, Number(payload.paymentAmount || 0));
-        const paymentMethod = String(payload.paymentMethod || 'Bank Transfer');
-        const inv = bucket.fees.find((f) => f.id === invoiceId);
-        if (inv && paymentAmount > 0) {
-          inv.amountPaid = Math.min(inv.amountDue, inv.amountPaid + paymentAmount);
-          inv.status = inv.amountPaid >= inv.amountDue ? 'paid' : 'partial';
-          inv.paymentMethod = paymentMethod;
-          inv.paidAt = new Date().toISOString().slice(0, 10);
-          inv.receiptNo = inv.receiptNo || `RCP-${Date.now().toString().slice(-5)}`;
-        }
       } else if (m.type === 'UPSERT_PAYROLL') {
         const rec = payload as unknown as Partial<PayrollRecord>;
         if (!rec.teacherId || !rec.month) return;
@@ -920,83 +1098,6 @@ export function applyInstituteMutation(
           ...sub,
           teacherIds: sub.teacherIds.filter((tid) => tid !== id),
         }));
-      } else if (m.type === 'UPSERT_STUDENT') {
-        const rec = payload as unknown as Partial<StudentRecord>;
-        if (!rec.fullName || !rec.classId) return;
-        const id = rec.id || `stu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-        const existing = bucket.students.find((s) => s.id === id);
-        const cls = bucket.classes.find((c) => c.id === rec.classId);
-        const targetClassId = String(rec.classId);
-        const requestedRoll = String(rec.rollNo ?? '').trim();
-        const rollValidation = validateSectionRollNo({
-          students: bucket.students,
-          classId: targetClassId,
-          targetRollNo: requestedRoll,
-          excludeStudentId: existing ? id : undefined,
-        });
-        if (!rollValidation.valid) {
-          throw new Error(rollValidation.error || 'Invalid roll number for this section.');
-        }
-        const resolvedRollNo = rollValidation.normalizedRollNo;
-        const rollShifts = computeRollNoShifts({
-          students: bucket.students,
-          classId: targetClassId,
-          targetRollNo: resolvedRollNo,
-          excludeStudentId: existing ? id : undefined,
-        });
-        if (rollShifts.length > 0) {
-          const shiftMap = new Map(rollShifts.map((item) => [item.studentId, item.nextRollNo]));
-          bucket.students = bucket.students.map((s) => {
-            const shifted = shiftMap.get(s.id);
-            return shifted ? { ...s, rollNo: shifted } : s;
-          });
-        }
-        const next = compactRecord(
-          {
-            id,
-            instituteId: bucket.institute.id,
-            admissionNo: String(
-              rec.admissionNo || existing?.admissionNo || `ADM-${Date.now().toString().slice(-4)}`
-            ),
-            fullName: String(rec.fullName).trim().slice(0, 100),
-            classId: targetClassId,
-            section: String(rec.section || cls?.section || existing?.section || 'A'),
-            rollNo: resolvedRollNo,
-            phone: String(rec.phone ?? existing?.phone ?? '').trim(),
-            guardianName: String(rec.guardianName ?? existing?.guardianName ?? 'Parent').trim(),
-            guardianEmail: String(rec.guardianEmail ?? existing?.guardianEmail ?? '').trim(),
-            guardianPhone: String(rec.guardianPhone ?? existing?.guardianPhone ?? '').trim(),
-            bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'Not Set'),
-            dob: String(rec.dob || existing?.dob || '2010-01-01'),
-            address: String(rec.address ?? existing?.address ?? ''),
-            photoUrl:
-              rec.photoUrl !== undefined
-                ? String(rec.photoUrl).trim() || undefined
-                : existing?.photoUrl,
-            photoKey:
-              rec.photoKey !== undefined
-                ? String(rec.photoKey).trim() || undefined
-                : existing?.photoKey,
-            monthlyFee:
-              rec.monthlyFee !== undefined
-                ? Number.isFinite(Number(rec.monthlyFee)) && Number(rec.monthlyFee) > 0
-                  ? Math.round(Number(rec.monthlyFee))
-                  : undefined
-                : existing?.monthlyFee,
-            status: rec.status === 'inactive' ? 'inactive' : 'active',
-          },
-          { keepEmptyStrings: ['guardianEmail', 'guardianPhone', 'address'] }
-        ) as unknown as StudentRecord;
-        const idx = bucket.students.findIndex((s) => s.id === id);
-        if (idx >= 0) bucket.students[idx] = next;
-        else bucket.students.push(next);
-      } else if (m.type === 'DELETE_STUDENT') {
-        const id = String(payload.id || '');
-        bucket.students = bucket.students.filter((s) => s.id !== id);
-        bucket.attendance = bucket.attendance.filter((a) => a.studentId !== id);
-        bucket.leaveRequests = bucket.leaveRequests.filter((l) => l.studentId !== id);
-        bucket.grades = bucket.grades.filter((g) => g.studentId !== id);
-        bucket.fees = bucket.fees.filter((f) => f.studentId !== id);
       } else if (m.type === 'UPDATE_INSTITUTE') {
         const rec = payload as unknown as Partial<Institute>;
         if (rec.name) bucket.institute.name = String(rec.name).slice(0, 100);

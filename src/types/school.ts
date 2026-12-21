@@ -192,6 +192,7 @@ export interface FeeInvoice {
   id: string;
   instituteId: string;
   studentId: string;
+  classId?: string;
   title: string;
   term: string;
   amountDue: number;

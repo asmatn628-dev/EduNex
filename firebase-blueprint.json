@@ -117,6 +117,24 @@
         "gradedAt": { "type": "string", "maxLength": 32 }
       },
       "required": ["id", "instituteId", "studentId", "subject", "assessmentName", "score", "maxScore"]
+    },
+    "FeeInvoice": {
+      "title": "FeeInvoice",
+      "description": "Student tuition or fee invoice scoped to a class section for teacher ledger access.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "term": { "type": "string", "maxLength": 40 },
+        "amountDue": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["paid", "partial", "unpaid", "overdue"] }
+      },
+      "required": ["id", "instituteId", "studentId", "title", "amountDue", "amountPaid", "dueDate", "status"]
     }
   },
   "firestore": {
@@ -143,6 +161,10 @@
     "/institutes/{instituteId}/grades/{gradeId}": {
       "schema": { "$ref": "#/entities/GradeRecord" },
       "description": "Recorded tests, quizzes, homework, and exam scores."
+    },
+    "/institutes/{instituteId}/fees/{feeId}": {
+      "schema": { "$ref": "#/entities/FeeInvoice" },
+      "description": "Student fee invoices scoped by student and class section."
     }
   }
 }

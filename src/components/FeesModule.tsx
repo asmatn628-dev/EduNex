@@ -46,6 +46,8 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   onQuickAdd,
 }) => {
   const isAdmin = effectiveRole === 'admin';
+  const isTeacher = effectiveRole === 'teacher';
+  const canManageFees = isAdmin || isTeacher;
   const [filterStatus, setFilterStatus] = useState<'all' | FeeInvoice['status']>('all');
   const [filterGradeLevel, setFilterGradeLevel] = useState<string>('all');
   const [filterSectionId, setFilterSectionId] = useState<string>('all');
@@ -281,10 +283,12 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Tuition, Receipts &amp; Reminders
+            {isTeacher
+              ? `Assigned Class Fee Ledger · ${bundle.classes.map((c) => c.name).join(', ') || 'No assigned class yet'}`
+              : 'Tuition, Receipts & Reminders'}
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            Fee Ledger
+            {isTeacher ? 'My Class Fee Ledger' : 'Fee Ledger'}
           </h1>
         </div>
 
@@ -303,7 +307,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             onExport={(active) => handleExportPdf(active)}
           />
 
-          {isAdmin && (
+          {canManageFees && bundle.students.length > 0 && (
             <button
               type="button"
               onClick={openCreateInvoice}
@@ -362,7 +366,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       )}
 
       <FormModal
-        isOpen={showAddInvoice && isAdmin}
+        isOpen={showAddInvoice && canManageFees}
         onClose={() => {
           setShowAddInvoice(false);
           setEditingFeeId(null);
@@ -714,7 +718,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                           <span>Reset Filters</span>
                         </button>
                       )}
-                      {isAdmin && bundle.fees.length === 0 && (
+                      {canManageFees && bundle.fees.length === 0 && bundle.students.length > 0 && (
                         <button
                           type="button"
                           onClick={openCreateInvoice}
@@ -784,7 +788,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                               <span>Receipt</span>
                             </button>
                           )}
-                          {isAdmin && (
+                          {canManageFees && (
                             <button
                               type="button"
                               onClick={() => openEditInvoice(inv)}
@@ -794,7 +798,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                               <span>Edit</span>
                             </button>
                           )}
-                          {isAdmin && balance > 0 && (
+                          {canManageFees && balance > 0 && (
                             <button
                               type="button"
                               onClick={() => {
@@ -807,7 +811,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                               <span>Pay</span>
                             </button>
                           )}
-                          {isAdmin && balance > 0 && stu && (
+                          {canManageFees && balance > 0 && stu && (
                             <a
                               href={buildWhatsAppLink(
                                 stu.guardianPhone,

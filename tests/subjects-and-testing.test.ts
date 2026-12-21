@@ -2203,4 +2203,298 @@ describe('Section Roll No prefill, +1 shifting & sorting', () => {
   });
 });
 
+describe('Teacher RBAC: payroll restricted, class-scoped fees & student management', () => {
+  it('hides payroll from teachers, blocks UPSERT_PAYROLL, and scopes fees and students strictly to assigned classes', async () => {
+    const { getTeacherAssignedClassIds } = await import('../src/utils/teacherScope.ts');
+    const { bucket, admin, teacher, store } = createFixtures();
+
+    // Add a second class owned by a different teacher (tch-2)
+    bucket.teachers.push({
+      id: 'tch-2',
+      instituteId: bucket.institute.id,
+      employeeNo: 'FAC-102',
+      fullName: 'Tariq Mahmood',
+      email: 'tariq@edunex.edu',
+      phone: '+15550099',
+      department: 'Sciences',
+      subjects: ['Physics'],
+      baseSalary: 4200,
+      allowances: 0,
+      deductions: 0,
+      status: 'active',
+    });
+    bucket.classes.push({
+      id: 'cls-9a',
+      instituteId: bucket.institute.id,
+      name: 'Grade 9 - Section A',
+      gradeLevel: 'Grade 9',
+      section: 'A',
+      classTeacherId: 'tch-2',
+      room: 'Room 901',
+      subjects: ['Physics'],
+      academicYear: '2026–2027',
+    });
+    bucket.students.push({
+      id: 'stu-other',
+      instituteId: bucket.institute.id,
+      admissionNo: 'ADM-901',
+      fullName: 'Other Class Student',
+      classId: 'cls-9a',
+      section: 'A',
+      rollNo: '01',
+      phone: '+15550901',
+      guardianName: 'Other Parent',
+      guardianEmail: '',
+      guardianPhone: '+15550902',
+      bloodGroup: 'Not Set',
+      dob: '2011-01-01',
+      address: '',
+      status: 'active',
+    });
+    bucket.fees.push({
+      id: 'fee-other',
+      instituteId: bucket.institute.id,
+      studentId: 'stu-other',
+      classId: 'cls-9a',
+      title: 'Term 1 Tuition',
+      term: 'Term 1',
+      amountDue: 1000,
+      amountPaid: 0,
+      dueDate: '2026-09-30',
+      status: 'unpaid',
+    });
+    bucket.payroll.push({
+      id: 'pay-tch-1',
+      instituteId: bucket.institute.id,
+      teacherId: 'tch-1',
+      month: '2026-09',
+      baseSalary: 4500,
+      allowances: 300,
+      deductions: 150,
+      netPay: 4650,
+      paymentStatus: 'paid',
+    });
+
+    // Teacher scope resolves to cls-10a and cls-10b (where tch-1 is classTeacherId), NOT cls-9a
+    assert.deepEqual(
+      getTeacherAssignedClassIds({
+        teacherId: 'tch-1',
+        classes: bucket.classes,
+        timetable: bucket.timetable,
+        subjects: bucket.subjects,
+      }).sort(),
+      ['cls-10a', 'cls-10b']
+    );
+
+    // Teacher bundle hides payroll and excludes other classes' students and fees
+    const teacherBundle = buildRoleScopedBundle(bucket, teacher, false, store);
+    assert.deepEqual(teacherBundle.payroll, []);
+    assert.deepEqual(
+      teacherBundle.students.map((s) => s.id).sort(),
+      ['stu-1', 'stu-2']
+    );
+    assert.deepEqual(
+      teacherBundle.fees.map((f) => f.id).sort(),
+      ['fee-1', 'fee-2']
+    );
+
+    // Admin bundle retains full payroll, students, and fees
+    const adminBundle = buildRoleScopedBundle(bucket, admin, false, store);
+    assert.equal(adminBundle.payroll.length, 1);
+    assert.equal(adminBundle.students.length, 3);
+    assert.equal(adminBundle.fees.length, 3);
+
+    // Teacher CANNOT run UPSERT_PAYROLL
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('UPSERT_PAYROLL', {
+            teacherId: 'tch-1',
+            month: '2026-10',
+            baseSalary: 5000,
+          })
+        ),
+      /Administrator privileges required/
+    );
+
+    // Teacher CAN issue fee invoice for their own class student (auto-attaches classId)
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('UPSERT_FEE', {
+        id: 'fee-t-new',
+        studentId: 'stu-1',
+        title: 'Lab Fee',
+        term: 'Term 2',
+        amountDue: 500,
+        amountPaid: 0,
+        dueDate: '2026-10-15',
+      })
+    );
+    const createdFee = bucket.fees.find((f) => f.id === 'fee-t-new');
+    assert.ok(createdFee);
+    assert.equal(createdFee.classId, 'cls-10a');
+
+    // Teacher CAN record payment on their own class student's invoice
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('RECORD_FEE_PAYMENT', {
+        invoiceId: 'fee-t-new',
+        paymentAmount: 250,
+        paymentMethod: 'Cash',
+      })
+    );
+    assert.equal(bucket.fees.find((f) => f.id === 'fee-t-new')?.amountPaid, 250);
+    assert.equal(bucket.fees.find((f) => f.id === 'fee-t-new')?.status, 'partial');
+
+    // Teacher CANNOT issue, edit, or record payment on another class student's fee
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('UPSERT_FEE', {
+            id: 'fee-cross',
+            studentId: 'stu-other',
+            title: 'Unauthorized Fee',
+            amountDue: 500,
+          })
+        ),
+      /assigned class/
+    );
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('RECORD_FEE_PAYMENT', {
+            invoiceId: 'fee-other',
+            paymentAmount: 100,
+            paymentMethod: 'Cash',
+          })
+        ),
+      /assigned class/
+    );
+
+    // Teacher CAN add, edit, and remove a student in their own class
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-t-added',
+        fullName: 'Sara Khan',
+        classId: 'cls-10a',
+        rollNo: '03',
+      })
+    );
+    assert.ok(bucket.students.some((s) => s.id === 'stu-t-added'));
+
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('UPSERT_STUDENT', {
+        id: 'stu-t-added',
+        fullName: 'Sara Khan Updated',
+        classId: 'cls-10a',
+        rollNo: '03',
+      })
+    );
+    assert.equal(
+      bucket.students.find((s) => s.id === 'stu-t-added')?.fullName,
+      'Sara Khan Updated'
+    );
+
+    // Teacher CANNOT add into, edit, or delete a student in another class
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('UPSERT_STUDENT', {
+            id: 'stu-unauth',
+            fullName: 'Cross Class Kid',
+            classId: 'cls-9a',
+            rollNo: '02',
+          })
+        ),
+      /assigned class/
+    );
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('UPSERT_STUDENT', {
+            id: 'stu-other',
+            fullName: 'Hijacked',
+            classId: 'cls-10a',
+            rollNo: '04',
+          })
+        ),
+      /assigned class/
+    );
+    assert.throws(
+      () =>
+        applyInstituteMutation(
+          bucket,
+          teacher,
+          makeMutation('DELETE_STUDENT', { id: 'stu-other' })
+        ),
+      /assigned class/
+    );
+
+    // Teacher CAN remove their own class student
+    applyInstituteMutation(
+      bucket,
+      teacher,
+      makeMutation('DELETE_STUDENT', { id: 'stu-t-added' })
+    );
+    assert.equal(bucket.students.some((s) => s.id === 'stu-t-added'), false);
+  });
+
+  it('falls back to timetable and subject assignments when teacher has no classTeacherId sections', async () => {
+    const { getTeacherAssignedClassIds } = await import('../src/utils/teacherScope.ts');
+    const { bucket } = createFixtures();
+    const fallbackClasses = getTeacherAssignedClassIds({
+      teacherId: 'tch-sub',
+      classes: bucket.classes,
+      timetable: [
+        {
+          id: 'tt-1',
+          instituteId: bucket.institute.id,
+          classId: 'cls-10b',
+          dayOfWeek: 'Mon',
+          periodNumber: 1,
+          startTime: '08:30',
+          endTime: '09:15',
+          subject: 'Urdu',
+          teacherId: 'tch-sub',
+        },
+      ],
+      subjects: [
+        {
+          id: 'sub-1',
+          instituteId: bucket.institute.id,
+          code: 'ENG-10',
+          name: 'English',
+          department: 'Languages',
+          description: '',
+          credits: 3,
+          weeklyPeriods: 4,
+          passingScore: 50,
+          maxScore: 100,
+          teacherIds: ['tch-sub'],
+          classIds: ['cls-10a'],
+          status: 'active',
+          createdAt: '2026-09-01',
+        },
+      ],
+    });
+    assert.deepEqual(fallbackClasses.sort(), ['cls-10a', 'cls-10b']);
+  });
+});
+
 
