@@ -555,15 +555,21 @@ export function normalizeDetectedMarksheet(params: {
 
       if (aiMark.status === 'unclear' || aiMark.score === null || !Number.isFinite(Number(aiMark.score))) {
         reviewCount += 1;
+        const cleanRaw = (aiMark.rawText || '').trim();
+        const shortInputVal = cleanRaw.length <= 6 && /^[\d./?a-zA-Z-]+$/.test(cleanRaw) ? cleanRaw : '';
         cells[key] = {
           subject: sub,
-          rawText: aiMark.rawText || '',
-          scoreText: aiMark.rawText || '',
+          rawText: cleanRaw,
+          scoreText: shortInputVal,
           score: null,
           status: 'unclear',
           confidence: 'low',
           needsReview: true,
-          warning: 'Handwriting unclear — enter score',
+          warning: shortInputVal
+            ? 'Handwriting unclear — enter score'
+            : cleanRaw
+            ? `Unclear (${cleanRaw.slice(0, 60)}${cleanRaw.length > 60 ? '…' : ''})`
+            : 'Handwriting unclear — enter score',
         };
         continue;
       }
