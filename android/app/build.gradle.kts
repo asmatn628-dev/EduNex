@@ -17,7 +17,7 @@ android {
 
         // Primary production EduNex API (edunexpro.vercel.app) + dev/emulator presets configurable at runtime
         buildConfigField("String", "API_BASE_URL", "\"https://edunexpro.vercel.app\"")
-        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-cfhtywuhgrv3g6epq4ctbp-472246786330.asia-east1.run.app\"")
+        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-n45srjvvpcwtaurgrzwjvk-241299492085.asia-east1.run.app\"")
         buildConfigField("String", "LOCAL_API_BASE_URL", "\"http://10.0.2.2:3000\"")
     }
 
@@ -59,4 +59,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 }

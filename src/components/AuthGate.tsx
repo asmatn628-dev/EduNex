@@ -426,7 +426,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       }
 
       if (!res.ok) {
-        throw new Error(data.error || 'Unable to verify Google account.');
+        throw new Error(
+          data.error ||
+            (res.status >= 500
+              ? `Server is temporarily unavailable (HTTP ${res.status}). Please try again shortly.`
+              : 'Unable to verify Google account.')
+        );
       }
 
       if (data.matched && intent === 'login') {

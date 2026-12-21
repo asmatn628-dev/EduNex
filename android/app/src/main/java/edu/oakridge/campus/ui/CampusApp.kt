@@ -55,6 +55,12 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import edu.oakridge.campus.BuildConfig
 import edu.oakridge.campus.data.CampusRepository
 import edu.oakridge.campus.data.UnauthorizedException
@@ -542,7 +548,10 @@ fun CampusApp() {
 
     // ==================== AUTH GATE SCREEN ====================
     if (auth == null) {
-        var authMode by remember { mutableStateOf("login") } // "login" | "create"
+        val initialGoogleSetup = remember { repo.loadPendingGoogleSetup() }
+        var googleSetup by remember { mutableStateOf(initialGoogleSetup) }
+        var googleLoading by remember { mutableStateOf(false) }
+        var authMode by remember { mutableStateOf(if (initialGoogleSetup != null) "create" else "login") } // "login" | "create"
         var selectedRole by remember { mutableStateOf("admin") }
         var identifier by remember { mutableStateOf("") }
         var password by remember { mutableStateOf("") }
@@ -553,12 +562,92 @@ fun CampusApp() {
         var instType by remember { mutableStateOf("School") }
         var instName by remember { mutableStateOf("") }
         var instCode by remember { mutableStateOf("") }
-        var adminName by remember { mutableStateOf("") }
+        var adminName by remember { mutableStateOf(initialGoogleSetup?.displayName.orEmpty()) }
         var adminTitle by remember { mutableStateOf("Principal") }
         var adminPhone by remember { mutableStateOf("") }
-        var adminEmail by remember { mutableStateOf("") }
+        var adminEmail by remember { mutableStateOf(initialGoogleSetup?.email.orEmpty()) }
         var adminPassword by remember { mutableStateOf("") }
         var adminConfirmPw by remember { mutableStateOf("") }
+
+        fun applyGoogleOutcome(outcome: GoogleLoginOutcome) {
+            when (outcome) {
+                is GoogleLoginOutcome.RequiresInstituteSelection -> {
+                    pendingSelection = LoginOutcome.RequiresInstituteSelection(
+                        outcome.selectionToken,
+                        outcome.institutes
+                    )
+                }
+                is GoogleLoginOutcome.Authenticated -> {
+                    googleSetup = null
+                    auth = outcome.auth
+                    scope.launch {
+                        runCatching {
+                            repo.fetchBundle(
+                                outcome.auth.token,
+                                outcome.auth.user.instituteId,
+                                outcome.auth.user.id
+                            )
+                        }.onSuccess { data ->
+                            bundle = data
+                            pendingCount = repo.getPendingCount(
+                                outcome.auth.user.instituteId,
+                                outcome.auth.user.id
+                            )
+                        }
+                    }
+                }
+                is GoogleLoginOutcome.NeedsInstituteSetup -> {
+                    googleSetup = outcome.profile
+                    adminEmail = outcome.profile.email
+                    if (adminName.isBlank() && outcome.profile.displayName.isNotBlank()) {
+                        adminName = outcome.profile.displayName
+                    }
+                    errorMsg = null
+                    authMode = "create"
+                }
+            }
+        }
+
+        fun launchGoogleAdminAuth(autoAdvanceOnUnmatched: Boolean) {
+            googleLoading = true
+            errorMsg = null
+            scope.launch {
+                runCatching {
+                    val existing = googleSetup
+                    if (existing != null) {
+                        repo.loginWithFirebaseGoogle(existing, autoAdvanceOnUnmatched)
+                    } else {
+                        val cm = CredentialManager.create(context)
+                        val googleIdOption = GetGoogleIdOption.Builder()
+                            .setFilterByAuthorizedAccounts(false)
+                            .setServerClientId(FirebaseConfig.OAUTH_CLIENT_ID)
+                            .setAutoSelectEnabled(false)
+                            .build()
+                        val request = GetCredentialRequest.Builder()
+                            .addCredentialOption(googleIdOption)
+                            .build()
+                        val result = cm.getCredential(request = request, context = context)
+                        val cred = result.credential
+                        if (cred !is CustomCredential ||
+                            cred.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                        ) {
+                            throw IllegalStateException("Unexpected Google credential response.")
+                        }
+                        val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                        val firebaseProfile = repo.exchangeGoogleIdTokenForFirebase(googleCred.idToken)
+                        repo.loginWithFirebaseGoogle(firebaseProfile, autoAdvanceOnUnmatched)
+                    }
+                }.onSuccess { outcome ->
+                    applyGoogleOutcome(outcome)
+                }.onFailure { err ->
+                    errorMsg = when (err) {
+                        is GetCredentialCancellationException -> "Google sign-in was cancelled."
+                        else -> err.message ?: "Google sign-in failed. You can continue with Phone & Password."
+                    }
+                }
+                googleLoading = false
+            }
+        }
 
         LaunchedEffect(showEndpointDialog) {
             runCatching { repo.fetchPublicInstitutes() }
@@ -806,6 +895,29 @@ fun CampusApp() {
                                 )
                             }
 
+                            if (selectedRole == "admin") {
+                                OutlinedButton(
+                                    enabled = !googleLoading && !loading,
+                                    onClick = { launchGoogleAdminAuth(autoAdvanceOnUnmatched = true) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, HairlineBorder),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.AccountCircle,
+                                        contentDescription = null,
+                                        tint = ForestGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (googleLoading) "Connecting to Google..." else "Continue with Google (Admin)",
+                                        color = SlateInk,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
                             if (institutes.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
@@ -839,6 +951,71 @@ fun CampusApp() {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SlateMuted
                             )
+                            val activeGoogle = googleSetup
+                            if (activeGoogle != null) {
+                                Card(
+                                    border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.35f)),
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFFECFDF5)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Google verified: ${activeGoogle.email}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF064E3B),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    repo.clearPendingGoogleSetup()
+                                                    googleSetup = null
+                                                    adminEmail = ""
+                                                }
+                                            ) {
+                                                Text("Use a different account", color = ForestGreen)
+                                            }
+                                        }
+                                        if (activeGoogle.autoAdvancedFromLogin) {
+                                            Text(
+                                                "No admin account exists for this Google email yet. You're already verified — complete the details below without signing in with Google again.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFF065F46)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    enabled = !googleLoading && !loading,
+                                    onClick = { launchGoogleAdminAuth(autoAdvanceOnUnmatched = false) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, HairlineBorder),
+                                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.AccountCircle,
+                                        contentDescription = null,
+                                        tint = ForestGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (googleLoading) "Verifying..." else "Verify Email with Google",
+                                        color = SlateInk,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -887,8 +1064,9 @@ fun CampusApp() {
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
-                                value = adminEmail,
-                                onValueChange = { adminEmail = it },
+                                value = if (googleSetup != null) googleSetup!!.email else adminEmail,
+                                onValueChange = { if (googleSetup == null) adminEmail = it },
+                                readOnly = googleSetup != null,
                                 label = { Text("Admin Email (For updates only)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -937,19 +1115,45 @@ fun CampusApp() {
                                     errorMsg = null
                                     scope.launch {
                                         runCatching {
-                                            val res = repo.registerInstitute(
-                                                instituteName = instName,
-                                                instituteType = instType,
-                                                instituteCode = instCode,
-                                                adminName = adminName,
-                                                adminTitle = adminTitle,
-                                                phone = adminPhone,
-                                                email = adminEmail,
-                                                password = adminPassword
-                                            )
+                                            val activeGoogle = googleSetup
+                                            val resolvedEmail = activeGoogle?.email ?: adminEmail
+                                            val res = try {
+                                                repo.registerInstitute(
+                                                    instituteName = instName,
+                                                    instituteType = instType,
+                                                    instituteCode = instCode,
+                                                    adminName = adminName,
+                                                    adminTitle = adminTitle,
+                                                    phone = adminPhone,
+                                                    email = resolvedEmail,
+                                                    password = adminPassword,
+                                                    firebaseIdToken = activeGoogle?.idToken
+                                                )
+                                            } catch (err: UnauthorizedException) {
+                                                if (!activeGoogle?.refreshToken.isNullOrBlank()) {
+                                                    val freshToken = repo.refreshFirebaseIdToken(activeGoogle!!.refreshToken!!)
+                                                    val updatedGoogle = activeGoogle.copy(idToken = freshToken)
+                                                    repo.savePendingGoogleSetup(updatedGoogle)
+                                                    googleSetup = updatedGoogle
+                                                    repo.registerInstitute(
+                                                        instituteName = instName,
+                                                        instituteType = instType,
+                                                        instituteCode = instCode,
+                                                        adminName = adminName,
+                                                        adminTitle = adminTitle,
+                                                        phone = adminPhone,
+                                                        email = resolvedEmail,
+                                                        password = adminPassword,
+                                                        firebaseIdToken = freshToken
+                                                    )
+                                                } else {
+                                                    throw err
+                                                }
+                                            }
                                             val data = repo.fetchBundle(res.token, res.user.instituteId, res.user.id)
                                             res to data
                                         }.onSuccess { (res, data) ->
+                                            googleSetup = null
                                             auth = res
                                             bundle = data
                                             pendingCount = 0

@@ -16,7 +16,7 @@ import {
   computeStudentAttendanceSummary,
   computeStudentGpaSummary,
   type StudentAttendanceSummary,
-} from './grading';
+} from './grading.ts';
 
 export interface SubjectPerformanceStat {
   subject: string;

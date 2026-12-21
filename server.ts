@@ -836,113 +836,120 @@ export function createApiApp() {
 
   // Firebase Google Sign-In for Principals & Administrators
   app.post('/api/auth/firebase-google', async (req, res) => {
-    const { idToken, instituteId } = req.body || {};
-    if (typeof idToken !== 'string' || !idToken.trim()) {
-      res.status(400).json({ error: 'Firebase idToken is required.' });
-      return;
-    }
+    try {
+      const { idToken, instituteId } = req.body || {};
+      if (typeof idToken !== 'string' || !idToken.trim()) {
+        res.status(400).json({ error: 'Firebase idToken is required.' });
+        return;
+      }
 
-    const fb = await verifyFirebaseIdToken(idToken.trim());
-    if (!fb) {
-      res.status(401).json({ error: 'Google verification failed or expired. Please try again.' });
-      return;
-    }
-    if (!fb.emailVerified) {
-      res.status(403).json({ error: 'Your Google account email must be verified.' });
-      return;
-    }
+      const fb = await verifyFirebaseIdToken(idToken.trim());
+      if (!fb) {
+        res.status(401).json({ error: 'Google verification failed or expired. Please try again.' });
+        return;
+      }
+      if (!fb.emailVerified) {
+        res.status(403).json({ error: 'Your Google account email must be verified.' });
+        return;
+      }
 
-    const scopeByInstitute =
-      typeof instituteId === 'string' && instituteId.trim() && instituteId !== 'all';
+      const scopeByInstitute =
+        typeof instituteId === 'string' && instituteId.trim() && instituteId !== 'all';
 
-    const matchedAdmins = (await lookupAdminAccountsByGoogle(fb.uid, fb.email)).filter(
-      (u) => !scopeByInstitute || u.instituteId === instituteId
-    );
+      const matchedAdmins = (await lookupAdminAccountsByGoogle(fb.uid, fb.email)).filter(
+        (u) => !scopeByInstitute || u.instituteId === instituteId
+      );
 
-    if (matchedAdmins.length > 0) {
-      const uniqueChoices: Array<{ user: StoredUser; institute: Institute }> = [];
-      const seenInst = new Set<string>();
+      if (matchedAdmins.length > 0) {
+        const uniqueChoices: Array<{ user: StoredUser; institute: Institute }> = [];
+        const seenInst = new Set<string>();
 
-      for (const candidate of matchedAdmins) {
-        if (seenInst.has(candidate.instituteId)) continue;
-        const inst = await getInstituteMetaOnly(candidate.instituteId);
-        if (!inst) continue;
+        for (const candidate of matchedAdmins) {
+          if (seenInst.has(candidate.instituteId)) continue;
+          const inst = await getInstituteMetaOnly(candidate.instituteId);
+          if (!inst) continue;
 
-        seenInst.add(candidate.instituteId);
-        // Link firebaseUid / avatarUrl if first Google login for this admin
-        if (!candidate.firebaseUid || (!candidate.avatarUrl && fb.photoUrl)) {
-          const snap = await loadInstituteSnapshot(candidate.instituteId);
-          if (snap) {
-            const prevUsers = structuredClone(snap.users);
-            const target = snap.users.find((u) => u.id === candidate.id);
-            if (target) {
-              target.firebaseUid = target.firebaseUid || fb.uid;
-              if (!target.avatarUrl && fb.photoUrl) target.avatarUrl = fb.photoUrl;
-              await saveInstituteSnapshot({
-                instituteId: candidate.instituteId,
-                nextBucket: snap.bucket,
-                prevUsers,
-                nextUsers: snap.users,
-                changedShards: ['accounts'],
-              });
-              uniqueChoices.push({ user: target, institute: inst });
-              continue;
+          seenInst.add(candidate.instituteId);
+          // Link firebaseUid / avatarUrl if first Google login for this admin
+          if (!candidate.firebaseUid || (!candidate.avatarUrl && fb.photoUrl)) {
+            const snap = await loadInstituteSnapshot(candidate.instituteId);
+            if (snap) {
+              const prevUsers = structuredClone(snap.users);
+              const target = snap.users.find((u) => u.id === candidate.id);
+              if (target) {
+                target.firebaseUid = target.firebaseUid || fb.uid;
+                if (!target.avatarUrl && fb.photoUrl) target.avatarUrl = fb.photoUrl;
+                await saveInstituteSnapshot({
+                  instituteId: candidate.instituteId,
+                  nextBucket: snap.bucket,
+                  prevUsers,
+                  nextUsers: snap.users,
+                  changedShards: ['accounts'],
+                });
+                uniqueChoices.push({ user: target, institute: inst });
+                continue;
+              }
             }
           }
+          uniqueChoices.push({ user: candidate, institute: inst });
         }
-        uniqueChoices.push({ user: candidate, institute: inst });
+
+        if (uniqueChoices.length > 1 && !scopeByInstitute) {
+          const selectionToken = signSelectionToken(
+            uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
+          );
+          res.json({
+            matched: true,
+            requiresInstituteSelection: true,
+            selectionToken,
+            institutes: uniqueChoices.map((c) => ({
+              instituteId: c.institute.id,
+              name: c.institute.name,
+              instituteType: c.institute.instituteType || 'School',
+              code: c.institute.code,
+              academicYear: c.institute.academicYear,
+              role: c.user.role,
+              displayName: c.user.displayName,
+            })),
+          });
+          return;
+        }
+
+        if (uniqueChoices.length >= 1) {
+          const chosen = uniqueChoices[0];
+          const token = signToken({
+            uid: chosen.user.id,
+            instituteId: chosen.user.instituteId,
+            role: chosen.user.role,
+            exp: Date.now() + SESSION_TTL_MS,
+          });
+          setSessionCookie(req, res, token);
+          res.json({
+            matched: true,
+            token,
+            user: toSessionUser(chosen.user),
+            institute: chosen.institute,
+          });
+          return;
+        }
       }
 
-      if (uniqueChoices.length > 1 && !scopeByInstitute) {
-        const selectionToken = signSelectionToken(
-          uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
-        );
-        res.json({
-          matched: true,
-          requiresInstituteSelection: true,
-          selectionToken,
-          institutes: uniqueChoices.map((c) => ({
-            instituteId: c.institute.id,
-            name: c.institute.name,
-            instituteType: c.institute.instituteType || 'School',
-            code: c.institute.code,
-            academicYear: c.institute.academicYear,
-            role: c.user.role,
-            displayName: c.user.displayName,
-          })),
-        });
-        return;
-      }
-
-      if (uniqueChoices.length >= 1) {
-        const chosen = uniqueChoices[0];
-        const token = signToken({
-          uid: chosen.user.id,
-          instituteId: chosen.user.instituteId,
-          role: chosen.user.role,
-          exp: Date.now() + SESSION_TTL_MS,
-        });
-        setSessionCookie(req, res, token);
-        res.json({
-          matched: true,
-          token,
-          user: toSessionUser(chosen.user),
-          institute: chosen.institute,
-        });
-        return;
-      }
+      res.json({
+        matched: false,
+        needsInstituteSetup: true,
+        googleProfile: {
+          uid: fb.uid,
+          email: fb.email,
+          displayName: fb.displayName || fb.email.split('@')[0],
+          photoUrl: fb.photoUrl,
+        },
+      });
+    } catch (err) {
+      console.error('[auth] /api/auth/firebase-google failed:', err);
+      res.status(500).json({
+        error: 'Server error while verifying Google account. Please try again shortly.',
+      });
     }
-
-    res.json({
-      matched: false,
-      needsInstituteSetup: true,
-      googleProfile: {
-        uid: fb.uid,
-        email: fb.email,
-        displayName: fb.displayName || fb.email.split('@')[0],
-        photoUrl: fb.photoUrl,
-      },
-    });
   });
 
   // Firebase ID token -> server storage bridge token (for R2 uploads/downloads)
@@ -1422,6 +1429,13 @@ export function createApiApp() {
       res.status(403).json({
         error: err instanceof Error ? err.message : 'Access denied',
       });
+    }
+  });
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[api] Unhandled server error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Server error occurred. Please try again.' });
     }
   });
 

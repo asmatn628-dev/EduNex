@@ -1,5 +1,5 @@
 import type { AttendanceRecord, CalendarEvent, GradeRecord } from '../types/school';
-import { getHolidayForDate, getHolidaysInRange } from './holidays';
+import { getHolidayForDate, getHolidaysInRange } from './holidays.ts';
 
 export interface GradeComputation {
   percentage: number;

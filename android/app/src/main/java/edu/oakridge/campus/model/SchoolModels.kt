@@ -63,6 +63,23 @@ sealed class LoginOutcome {
     ) : LoginOutcome()
 }
 
+data class GoogleVerifiedProfile(
+    val idToken: String,
+    val refreshToken: String? = null,
+    val email: String,
+    val displayName: String,
+    val autoAdvancedFromLogin: Boolean = false
+)
+
+sealed class GoogleLoginOutcome {
+    data class Authenticated(val auth: AuthResponse) : GoogleLoginOutcome()
+    data class RequiresInstituteSelection(
+        val selectionToken: String,
+        val institutes: List<LoginChoiceItem>
+    ) : GoogleLoginOutcome()
+    data class NeedsInstituteSetup(val profile: GoogleVerifiedProfile) : GoogleLoginOutcome()
+}
+
 data class ClassSection(
     val id: String,
     val instituteId: String = "",

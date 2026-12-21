@@ -1,5 +1,5 @@
 import type { GradeRecord } from '../types/school';
-import { normalizeSubjectList } from './sectionSubjects';
+import { normalizeSubjectList } from './sectionSubjects.ts';
 
 export interface TestSubjectConfig {
   subject: string;
