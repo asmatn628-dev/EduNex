@@ -84,6 +84,8 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 }) => {
   const canEdit = effectiveRole === 'admin';
   const canManageTimetable = effectiveRole === 'admin';
+  const isStudent = effectiveRole === 'student';
+  const studentOwnClass = isStudent ? bundle.classes[0] || null : null;
   const canSaveTimetable = Boolean(onSaveTimetableSlots || onSaveTimetableSlot);
   const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
   useSystemBack(subTab !== 'calendar', () => setSubTab('calendar'), 20);
@@ -177,11 +179,13 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     return cells;
   }, [year, month, monthPrefix]);
 
+  const effectiveTtClassId = isStudent ? (studentOwnClass?.id || 'all') : ttClassId;
+
   const filteredSlots = useMemo(() => {
     return (bundle.timetable || [])
-      .filter((s) => ttClassId === 'all' || s.classId === ttClassId)
+      .filter((s) => effectiveTtClassId === 'all' || s.classId === effectiveTtClassId)
       .sort((a, b) => (a.periodNumber - b.periodNumber) || a.startTime.localeCompare(b.startTime));
-  }, [bundle.timetable, ttClassId]);
+  }, [bundle.timetable, effectiveTtClassId]);
 
   const visibleAgendaEvents = useMemo(() => {
     if (selectedDate) {
@@ -1443,41 +1447,47 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
             </form>
           </FormModal>
 
-          {/* Filter by Class */}
+          {/* Filter by Class (hidden for students who only view their own class) */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#526071]">
               <Clock className="w-4 h-4 text-[#1B4332]" />
-              <span>Filter Timetable Section:</span>
+              <span>{isStudent ? 'My Class Timetable:' : 'Filter Timetable Section:'}</span>
             </div>
-            <select
-              value={ttClassId}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (val === '__add_section__' && onQuickAdd) {
-                  onQuickAdd('section', {
-                    onCreated: (res) => setTtClassId(res.id),
-                  });
-                  return;
-                }
-                setTtClassId(val);
-              }}
-              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
-            >
-              <option value="all">All Class Sections</option>
-              {bundle.classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-              {effectiveRole === 'admin' && onQuickAdd && (
-                <option value="__add_section__">+ Add Section...</option>
-              )}
-            </select>
+            {isStudent ? (
+              <span className="inline-flex items-center rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
+                {studentOwnClass?.name || 'My Class'}
+              </span>
+            ) : (
+              <select
+                value={ttClassId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__add_section__' && onQuickAdd) {
+                    onQuickAdd('section', {
+                      onCreated: (res) => setTtClassId(res.id),
+                    });
+                    return;
+                  }
+                  setTtClassId(val);
+                }}
+                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+              >
+                <option value="all">All Class Sections</option>
+                {bundle.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                {effectiveRole === 'admin' && onQuickAdd && (
+                  <option value="__add_section__">+ Add Section...</option>
+                )}
+              </select>
+            )}
           </div>
 
           {/* Mon–Sat Schedule Grid */}
           <div
-            key={`tt-grid-${ttClassId}`}
+            key={`tt-grid-${effectiveTtClassId}`}
             className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 animate-subview-enter"
           >
             {WEEKDAYS.map((dayObj) => {

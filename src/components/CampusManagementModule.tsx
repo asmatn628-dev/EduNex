@@ -9,6 +9,7 @@ import {
   Copy,
   Edit3,
   GraduationCap,
+  Hash,
   KeyRound,
   Plus,
   RotateCcw,
@@ -77,6 +78,7 @@ import {
 } from '../utils/sectionSubjects';
 import { exportStudentsDirectoryPdf } from '../services/pdfGenerator';
 import { PdfExportButton } from './PdfExportButton';
+import { RollNumberOptionsModal, type RollNumberScopeMode } from './RollNumberOptionsModal';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 import { PromoteModal, type PromoteTab } from './PromoteModal';
 import {
@@ -169,6 +171,19 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [showAddClassOnlyModal, setShowAddClassOnlyModal] = useState(false);
   const [pendingNewClasses, setPendingNewClasses] = useState<string[]>([]);
   const [manualClassInput, setManualClassInput] = useState('');
+  const [rollModalState, setRollModalState] = useState<{
+    open: boolean;
+    scopeMode: RollNumberScopeMode;
+    gradeLevel: string;
+    classId: string;
+    docType: 'list' | 'slips';
+  }>({
+    open: false,
+    scopeMode: 'all',
+    gradeLevel: '',
+    classId: '',
+    docType: 'list',
+  });
 
   // Section form state
   const [showClassForm, setShowClassForm] = useState(false);
@@ -1429,6 +1444,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   )}
                   <button
                     type="button"
+                    onClick={() =>
+                      setRollModalState({
+                        open: true,
+                        scopeMode: 'grade',
+                        gradeLevel: activeClassGroupObj.gradeLevel,
+                        classId: '',
+                        docType: 'list',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
+                  >
+                    <Hash className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>Roll Numbers</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openCreateClass(activeClassGroupObj.gradeLevel)}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[38px]"
                   >
@@ -1698,6 +1729,22 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                       <span>Promote Section</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRollModalState({
+                        open: true,
+                        scopeMode: 'section',
+                        gradeLevel: managingSection.gradeLevel,
+                        classId: managingSection.id,
+                        docType: 'list',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px]"
+                  >
+                    <Hash className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>Roll Numbers</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => openSectionSettings(managingSection)}
@@ -2368,6 +2415,26 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   </span>
                 </button>
               )}
+              <button
+                type="button"
+                disabled={bundle.students.length === 0}
+                onClick={() =>
+                  setRollModalState({
+                    open: true,
+                    scopeMode: stuFilterClassId !== 'all' ? 'section' : 'all',
+                    gradeLevel:
+                      stuFilterClassId !== 'all'
+                        ? bundle.classes.find((c) => c.id === stuFilterClassId)?.gradeLevel || ''
+                        : '',
+                    classId: stuFilterClassId !== 'all' ? stuFilterClassId : '',
+                    docType: 'list',
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px]"
+              >
+                <Hash className="w-3.5 h-3.5 text-[#1B4332]" />
+                <span>Roll Numbers PDF</span>
+              </button>
               <PdfExportButton
                 compact
                 disabled={filteredStudents.length === 0}
@@ -2453,7 +2520,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                         />
                       </th>
                     )}
-                    <th className="py-3 px-4">Student</th>
+                    <th className="py-3 px-4">Student &amp; Parent</th>
                     <th className="py-3 px-4">Class · Roll</th>
                     <th className="py-3 px-4">Student Login & Temp Password</th>
                     <th className="py-3 px-4">Parent Login & Temp Password</th>
@@ -2575,6 +2642,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                       {stu.fullName}
                                     </div>
                                     <div className="font-mono text-xs text-[#526071]">{stu.admissionNo}</div>
+                                    {stu.guardianName && (
+                                      <div className="text-[11px] text-[#526071] truncate">
+                                        Parent: <span className="font-medium text-[#1E293B]">{stu.guardianName}</span>
+                                      </div>
+                                    )}
                                   </div>
                                 </button>
                               </td>
@@ -3827,6 +3899,17 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           onQuickAdd={onQuickAdd}
         />
       )}
+
+      <RollNumberOptionsModal
+        open={rollModalState.open}
+        onClose={() => setRollModalState((prev) => ({ ...prev, open: false }))}
+        bundle={bundle}
+        token={token}
+        initialScopeMode={rollModalState.scopeMode}
+        initialGradeLevel={rollModalState.gradeLevel}
+        initialClassId={rollModalState.classId}
+        initialDocType={rollModalState.docType}
+      />
     </div>
   );
 };

@@ -47,6 +47,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
 }) => {
   const isAdmin = effectiveRole === 'admin';
   const isTeacher = effectiveRole === 'teacher';
+  const isStudent = effectiveRole === 'student';
   const canManageFees = isAdmin || isTeacher;
   const [filterStatus, setFilterStatus] = useState<'all' | FeeInvoice['status']>('all');
   const [filterGradeLevel, setFilterGradeLevel] = useState<string>('all');
@@ -589,88 +590,99 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       {/* Class, Section, Status & Search Filter Strip */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-medium text-[#526071] whitespace-nowrap">Class</label>
-            <select
-              value={filterGradeLevel}
-              onChange={(e) => {
-                const nextGrade = e.target.value;
-                if (nextGrade === '__add_class__' && onQuickAdd) {
-                  onQuickAdd('class', {
-                    onCreated: (res) => {
-                      setFilterGradeLevel(res.gradeLevel || res.label);
-                      setFilterSectionId('all');
-                    },
-                  });
-                  return;
-                }
-                setFilterGradeLevel(nextGrade);
-                setFilterSectionId('all');
-              }}
-              aria-label="Filter fee ledger by class"
-              className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
-            >
-              <option value="all">All Classes</option>
-              {orderedClasses.map((grade) => (
-                <option key={grade} value={grade}>
-                  {grade}
-                </option>
-              ))}
-              {isAdmin && onQuickAdd && (
-                <option value="__add_class__">+ Add Class...</option>
-              )}
-            </select>
-          </div>
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-medium text-[#526071] whitespace-nowrap">Section</label>
-            <select
-              value={filterSectionId}
-              onChange={(e) => {
-                const nextSec = e.target.value;
-                if (nextSec === '__add_section__' && onQuickAdd) {
-                  onQuickAdd('section', {
-                    presetGradeLevel: filterGradeLevel !== 'all' ? filterGradeLevel : undefined,
-                    onCreated: (res) => {
-                      if (res.gradeLevel) setFilterGradeLevel(res.gradeLevel);
-                      setFilterSectionId(res.id);
-                    },
-                  });
-                  return;
-                }
-                setFilterSectionId(nextSec);
-              }}
-              aria-label="Filter fee ledger by section"
-              className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
-            >
-              <option value="all">All Sections</option>
-              {sectionOptions.map((cls) => (
-                <option key={cls.id} value={cls.id}>
-                  {filterGradeLevel === 'all'
-                    ? `${cls.gradeLevel} — Sec ${cls.section}`
-                    : `Sec ${cls.section}`}
-                </option>
-              ))}
-              {isAdmin && onQuickAdd && (
-                <option value="__add_section__">
-                  {filterGradeLevel !== 'all'
-                    ? `+ Add Section to ${filterGradeLevel}...`
-                    : '+ Add Section...'}
-                </option>
-              )}
-            </select>
-          </div>
-          {hasScopeFilter && (
-            <button
-              type="button"
-              onClick={() => {
-                setFilterGradeLevel('all');
-                setFilterSectionId('all');
-              }}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-2 text-xs font-medium text-[#526071]"
-            >
+          {isStudent ? (
+            <div className="inline-flex items-center gap-2 rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
+              <span>My Fee Ledger:</span>
+              <span className="text-[#1E293B]">
+                {bundle.classes[0]?.name || bundle.students[0]?.section || 'My Class'}
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-medium text-[#526071] whitespace-nowrap">Class</label>
+                <select
+                  value={filterGradeLevel}
+                  onChange={(e) => {
+                    const nextGrade = e.target.value;
+                    if (nextGrade === '__add_class__' && onQuickAdd) {
+                      onQuickAdd('class', {
+                        onCreated: (res) => {
+                          setFilterGradeLevel(res.gradeLevel || res.label);
+                          setFilterSectionId('all');
+                        },
+                      });
+                      return;
+                    }
+                    setFilterGradeLevel(nextGrade);
+                    setFilterSectionId('all');
+                  }}
+                  aria-label="Filter fee ledger by class"
+                  className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
+                >
+                  <option value="all">All Classes</option>
+                  {orderedClasses.map((grade) => (
+                    <option key={grade} value={grade}>
+                      {grade}
+                    </option>
+                  ))}
+                  {isAdmin && onQuickAdd && (
+                    <option value="__add_class__">+ Add Class...</option>
+                  )}
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-medium text-[#526071] whitespace-nowrap">Section</label>
+                <select
+                  value={filterSectionId}
+                  onChange={(e) => {
+                    const nextSec = e.target.value;
+                    if (nextSec === '__add_section__' && onQuickAdd) {
+                      onQuickAdd('section', {
+                        presetGradeLevel: filterGradeLevel !== 'all' ? filterGradeLevel : undefined,
+                        onCreated: (res) => {
+                          if (res.gradeLevel) setFilterGradeLevel(res.gradeLevel);
+                          setFilterSectionId(res.id);
+                        },
+                      });
+                      return;
+                    }
+                    setFilterSectionId(nextSec);
+                  }}
+                  aria-label="Filter fee ledger by section"
+                  className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
+                >
+                  <option value="all">All Sections</option>
+                  {sectionOptions.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {filterGradeLevel === 'all'
+                        ? `${cls.gradeLevel} — Sec ${cls.section}`
+                        : `Sec ${cls.section}`}
+                    </option>
+                  ))}
+                  {isAdmin && onQuickAdd && (
+                    <option value="__add_section__">
+                      {filterGradeLevel !== 'all'
+                        ? `+ Add Section to ${filterGradeLevel}...`
+                        : '+ Add Section...'}
+                    </option>
+                  )}
+                </select>
+              </div>
+              {hasScopeFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterGradeLevel('all');
+                    setFilterSectionId('all');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-2 text-xs font-medium text-[#526071]"
+                >
               <RotateCcw className="w-3 h-3" />
-              <span>Clear Filter</span>
-            </button>
+                  <span>Clear Filter</span>
+                </button>
+              )}
+            </>
           )}
         </div>
 

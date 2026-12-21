@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, CreditCard, Edit3, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { Camera, CreditCard, Edit3, Hash, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import type { InstituteBundle, StudentRecord, UserRole } from '../types/school';
 import { exportStudentIdCardPdf, resolveStudentPhotoDataUrl } from '../services/pdfGenerator';
 import {
@@ -21,6 +21,7 @@ import { getPreviousStudentFee } from '../utils/studentFee';
 import { AvatarBox } from './AvatarBox';
 import { FormModal } from './FormModal';
 import { PdfExportButton } from './PdfExportButton';
+import { RollNumberOptionsModal } from './RollNumberOptionsModal';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
@@ -60,6 +61,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
+  const [showRollModal, setShowRollModal] = useState(false);
 
   // Add student form
   const [fullName, setFullName] = useState('');
@@ -341,6 +343,16 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
             >
               <Plus className="w-4 h-4" />
               <span>Enroll Student</span>
+            </button>
+          )}
+          {canManageStudents && bundle.students.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowRollModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap min-h-[40px]"
+            >
+              <Hash className="w-3.5 h-3.5 text-[#1B4332]" />
+              <span>Roll Numbers PDF</span>
             </button>
           )}
           {activeStudent && (
@@ -1036,6 +1048,17 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
           )}
         </section>
       </div>
+
+      <RollNumberOptionsModal
+        open={showRollModal}
+        onClose={() => setShowRollModal(false)}
+        bundle={bundle}
+        token={token}
+        initialScopeMode={activeClass ? 'section' : 'all'}
+        initialGradeLevel={activeClass?.gradeLevel || ''}
+        initialClassId={activeClass?.id || ''}
+        initialDocType="slips"
+      />
     </div>
   );
 };

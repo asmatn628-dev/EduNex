@@ -100,9 +100,26 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   onAddSubjectToSection,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
-  const [subTab, setSubTab] = useState<'gradebook' | 'testing' | 'homework'>('gradebook');
-  useSystemBack(subTab !== 'gradebook', () => setSubTab('gradebook'), 20);
+  const isStudent = effectiveRole === 'student';
+  const studentOwnRecord = useMemo(
+    () =>
+      isStudent
+        ? bundle.students.find((s) => s.id === focusedStudentId) || bundle.students[0] || null
+        : null,
+    [isStudent, bundle.students, focusedStudentId]
+  );
+  const studentOwnClassId = studentOwnRecord?.classId || bundle.classes[0]?.id || '';
+  const studentOwnClass = useMemo(
+    () => bundle.classes.find((c) => c.id === studentOwnClassId) || null,
+    [bundle.classes, studentOwnClassId]
+  );
+  const [subTab, setSubTab] = useState<'gradebook' | 'testing' | 'homework'>(
+    effectiveRole === 'student' ? 'homework' : 'gradebook'
+  );
+  const defaultSubTab = isStudent ? 'homework' : 'gradebook';
+  useSystemBack(subTab !== defaultSubTab, () => setSubTab(defaultSubTab), 20);
   const [selectedClassId, setSelectedClassId] = useState<string>(bundle.classes[0]?.id || 'all');
+  const effectiveClassId = isStudent ? (studentOwnClassId || 'all') : selectedClassId;
   const [selectedTerm, setSelectedTerm] = useState<string>('Term 3');
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,15 +145,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   );
 
   const filterSubjectOptions = useMemo(() => {
-    if (selectedClassId === 'all') return availableSubjects;
-    const targetCls = bundle.classes.find((c) => c.id === selectedClassId);
+    if (effectiveClassId === 'all') return availableSubjects;
+    const targetCls = bundle.classes.find((c) => c.id === effectiveClassId);
     if (!targetCls) return availableSubjects;
     const loggedInSection = [
-      ...bundle.grades.filter((g) => g.classId === selectedClassId).map((g) => g.subject),
-      ...bundle.homework.filter((h) => h.classId === selectedClassId).map((h) => h.subject),
+      ...bundle.grades.filter((g) => g.classId === effectiveClassId).map((g) => g.subject),
+      ...bundle.homework.filter((h) => h.classId === effectiveClassId).map((h) => h.subject),
     ];
     return normalizeSubjectList([...getEffectiveSectionSubjects(targetCls), ...loggedInSection]);
-  }, [selectedClassId, bundle.classes, bundle.grades, bundle.homework, availableSubjects]);
+  }, [effectiveClassId, bundle.classes, bundle.grades, bundle.homework, availableSubjects]);
 
   const getScopedSubjectsForClass = (classId?: string): string[] => {
     if (!classId || classId === 'all') return availableSubjects;
@@ -351,7 +368,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const filteredGrades = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return bundle.grades.filter((g) => {
-      if (selectedClassId !== 'all' && g.classId !== selectedClassId) return false;
+      if (effectiveClassId !== 'all' && g.classId !== effectiveClassId) return false;
       if (selectedTerm !== 'all' && g.term !== selectedTerm) return false;
       if (
         selectedSubjectFilter !== 'all' &&
@@ -369,7 +386,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       }
       return true;
     });
-  }, [bundle.grades, bundle.students, selectedClassId, selectedTerm, selectedSubjectFilter, searchQuery]);
+  }, [bundle.grades, bundle.students, effectiveClassId, selectedTerm, selectedSubjectFilter, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredGrades.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -441,14 +458,14 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
     return bundle.students
       .filter((s) => {
         if (focusedStudentId && !canEdit && s.id !== focusedStudentId) return false;
-        if (selectedClassId !== 'all' && s.classId !== selectedClassId) return false;
+        if (effectiveClassId !== 'all' && s.classId !== effectiveClassId) return false;
         if (q && !s.fullName.toLowerCase().includes(q) && !s.admissionNo.toLowerCase().includes(q)) {
           return false;
         }
         return true;
       })
       .sort((a, b) => sortStudentsByClassAndRoll(a, b, classInfoMap));
-  }, [bundle.students, bundle.classes, focusedStudentId, canEdit, selectedClassId, searchQuery]);
+  }, [bundle.students, bundle.classes, focusedStudentId, canEdit, effectiveClassId, searchQuery]);
 
   const visibleReportCardStudents = showAllReportCards
     ? reportCardStudents
@@ -457,7 +474,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const filteredHomework = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return bundle.homework.filter((h) => {
-      if (selectedClassId !== 'all' && h.classId !== selectedClassId) return false;
+      if (effectiveClassId !== 'all' && h.classId !== effectiveClassId) return false;
       if (
         selectedSubjectFilter !== 'all' &&
         h.subject.trim().toLowerCase() !== selectedSubjectFilter.trim().toLowerCase()
@@ -484,7 +501,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   }, [
     bundle.homework,
     bundle.students,
-    selectedClassId,
+    effectiveClassId,
     selectedSubjectFilter,
     searchQuery,
     hwStatusFilter,
@@ -639,14 +656,14 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
   // Class / Section Testing Report rows
   const activeClassObj =
-    bundle.classes.find((c) => c.id === selectedClassId) || bundle.classes[0];
+    bundle.classes.find((c) => c.id === effectiveClassId) || bundle.classes[0];
 
   const sectionTestingRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const studentsInSection = (
-      selectedClassId === 'all'
+      effectiveClassId === 'all'
         ? bundle.students
-        : bundle.students.filter((s) => s.classId === selectedClassId)
+        : bundle.students.filter((s) => s.classId === effectiveClassId)
     ).filter(
       (s) =>
         !q ||
@@ -674,7 +691,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
         status: summary.standing,
       };
     });
-  }, [bundle.students, bundle.grades, selectedClassId, selectedTerm, selectedSubjectFilter, searchQuery]);
+  }, [bundle.students, bundle.grades, effectiveClassId, selectedTerm, selectedSubjectFilter, searchQuery]);
 
   const handleExportTestingCsv = () => {
     downloadCsv(
@@ -733,7 +750,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               subTab === 'homework' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
             }`}
           >
-            Homework ({bundle.homework.length})
+            Homework ({isStudent ? bundle.homework.filter((h) => effectiveClassId === 'all' || h.classId === effectiveClassId).length : bundle.homework.length})
           </button>
         </div>
       </div>
@@ -741,44 +758,54 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       {/* Filters */}
       <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          {(bundle.classes.length > 0 || (effectiveRole === 'admin' && onQuickAdd)) && (
-            <select
-              value={selectedClassId}
-              onChange={(e) => {
-                const nextClsId = e.target.value;
-                if (nextClsId === '__add_section__' && onQuickAdd) {
-                  onQuickAdd('section', {
-                    onCreated: (res) => {
-                      setSelectedClassId(res.id);
-                      setPage(1);
-                    },
-                  });
-                  return;
-                }
-                setSelectedClassId(nextClsId);
-                if (nextClsId !== 'all' && selectedSubjectFilter !== 'all') {
-                  const nextCls = bundle.classes.find((c) => c.id === nextClsId);
-                  const nextSubs = nextCls
-                    ? getEffectiveSectionSubjects(nextCls)
-                    : availableSubjects;
-                  if (!nextSubs.some((s) => s.toLowerCase() === selectedSubjectFilter.toLowerCase())) {
-                    setSelectedSubjectFilter('all');
+          {isStudent ? (
+            <div className="inline-flex items-center gap-2 rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
+              <span>My Class:</span>
+              <span className="text-[#1E293B]">
+                {studentOwnClass?.name || studentOwnRecord?.section || 'Assigned Class'}
+                {studentOwnRecord?.rollNo ? ` · Roll ${studentOwnRecord.rollNo}` : ''}
+              </span>
+            </div>
+          ) : (
+            (bundle.classes.length > 0 || (effectiveRole === 'admin' && onQuickAdd)) && (
+              <select
+                value={selectedClassId}
+                onChange={(e) => {
+                  const nextClsId = e.target.value;
+                  if (nextClsId === '__add_section__' && onQuickAdd) {
+                    onQuickAdd('section', {
+                      onCreated: (res) => {
+                        setSelectedClassId(res.id);
+                        setPage(1);
+                      },
+                    });
+                    return;
                   }
-                }
-                setPage(1);
-              }}
-              className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
-            >
-              <option value="all">All Sections</option>
-              {bundle.classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-              {effectiveRole === 'admin' && onQuickAdd && (
-                <option value="__add_section__">+ Add Section...</option>
-              )}
-            </select>
+                  setSelectedClassId(nextClsId);
+                  if (nextClsId !== 'all' && selectedSubjectFilter !== 'all') {
+                    const nextCls = bundle.classes.find((c) => c.id === nextClsId);
+                    const nextSubs = nextCls
+                      ? getEffectiveSectionSubjects(nextCls)
+                      : availableSubjects;
+                    if (!nextSubs.some((s) => s.toLowerCase() === selectedSubjectFilter.toLowerCase())) {
+                      setSelectedSubjectFilter('all');
+                    }
+                  }
+                  setPage(1);
+                }}
+                className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
+              >
+                <option value="all">All Sections</option>
+                {bundle.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                {effectiveRole === 'admin' && onQuickAdd && (
+                  <option value="__add_section__">+ Add Section...</option>
+                )}
+              </select>
+            )
           )}
 
           <select
@@ -912,9 +939,9 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               instituteName={bundle.institute.name}
               onExport={(designOverride) => {
                 const clsLabel =
-                  selectedClassId === 'all'
+                  effectiveClassId === 'all'
                     ? 'All Sections'
-                    : bundle.classes.find((c) => c.id === selectedClassId)?.name || 'Section';
+                    : bundle.classes.find((c) => c.id === effectiveClassId)?.name || 'Section';
                 const termLabel = selectedTerm === 'all' ? 'All Terms' : selectedTerm;
                 const subLabel = selectedSubjectFilter === 'all' ? 'All Subjects' : selectedSubjectFilter;
                 exportGradebookPdf({
@@ -1381,11 +1408,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                             : 'No grades match your current filters'}
                         </div>
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                          {(selectedClassId !== 'all' || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
+                          {((!isStudent && selectedClassId !== 'all') || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
                             <button
                               type="button"
                               onClick={() => {
-                                setSelectedClassId('all');
+                                if (!isStudent) setSelectedClassId('all');
                                 setSelectedTerm('all');
                                 setSelectedSubjectFilter('all');
                                 setSearchQuery('');
@@ -2013,11 +2040,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                         No student testing records match your current filter
                       </div>
                       <div className="flex flex-wrap items-center justify-center gap-2">
-                        {(selectedClassId !== 'all' || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
+                        {((!isStudent && selectedClassId !== 'all') || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
                           <button
                             type="button"
                             onClick={() => {
-                              setSelectedClassId('all');
+                              if (!isStudent) setSelectedClassId('all');
                               setSelectedTerm('all');
                               setSelectedSubjectFilter('all');
                               setSearchQuery('');
@@ -2292,11 +2319,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   : 'No homework assignments match your current filters'}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {(selectedClassId !== 'all' || selectedSubjectFilter !== 'all' || searchQuery || hwStatusFilter !== 'all') && (
+                {((!isStudent && selectedClassId !== 'all') || selectedSubjectFilter !== 'all' || searchQuery || hwStatusFilter !== 'all') && (
                   <button
                     type="button"
                     onClick={() => {
-                      setSelectedClassId('all');
+                      if (!isStudent) setSelectedClassId('all');
                       setSelectedSubjectFilter('all');
                       setSearchQuery('');
                       setHwStatusFilter('all');
@@ -2320,6 +2347,28 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               </div>
             </div>
           ) : (
+          <div className="space-y-4">
+            {isStudent && studentOwnRecord && (
+              <div className="grid grid-cols-3 gap-3">
+                {(() => {
+                  const classHw = bundle.homework.filter((h) => effectiveClassId === 'all' || h.classId === effectiveClassId);
+                  const submitted = classHw.filter((h) => (h.submissions[studentOwnRecord.id]?.status || 'pending') !== 'pending').length;
+                  const pending = classHw.length - submitted;
+                  return [
+                    { label: 'Assigned', value: classHw.length, tone: 'text-[#1E293B]' },
+                    { label: 'Pending', value: pending, tone: 'text-amber-700' },
+                    { label: 'Submitted', value: submitted, tone: 'text-[#16A34A]' },
+                  ].map((item) => (
+                    <div key={item.label} className="bg-white rounded-2xl border border-[#E5DFD3] p-4">
+                      <div className="text-[11px] font-medium text-[#526071]">{item.label}</div>
+                      <div className={`mt-1 font-mono text-xl font-semibold tabular-nums ${item.tone}`}>
+                        {item.value}
+                      </div>
+                    </div>
+                  ));
+                })()}
+              </div>
+            )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredHomework.map((hw) => {
                 const cls = bundle.classes.find((c) => c.id === hw.classId);
@@ -2501,6 +2550,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   </div>
                 );
               })}
+          </div>
           </div>
           )}
         </div>

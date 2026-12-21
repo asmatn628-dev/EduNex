@@ -1154,3 +1154,369 @@ export function exportStudentIdCardPdf(params: {
   applyFootersToAllPages(doc, theme, institute, 40);
   doc.save(`${student.admissionNo}_Student_ID_Card.pdf`);
 }
+
+export type RollNumberPrefixMode = 'none' | 'class-code' | 'custom';
+export type RollNumberSortMode = 'roll-asc' | 'roll-desc' | 'name-asc';
+
+export interface RollNumberFormatOptions {
+  prefixMode: RollNumberPrefixMode;
+  customPrefix?: string;
+  digits: 2 | 3;
+}
+
+export interface RollNumberListPdfOptions {
+  title: string;
+  subtitle?: string;
+  orientation: 'portrait' | 'landscape';
+  format: RollNumberFormatOptions;
+  showAdmissionNo: boolean;
+  showClassSection: boolean;
+  showGuardianName: boolean;
+  showPhone: boolean;
+  showBloodGroup: boolean;
+  showSignatureColumn: boolean;
+  showRemarksColumn: boolean;
+  showSignatures: boolean;
+}
+
+export interface RollNumberSlipsPdfOptions {
+  title: string;
+  examDate?: string;
+  roomLabel?: string;
+  instructions?: string;
+  slipsPerPage: 2 | 3 | 4;
+  format: RollNumberFormatOptions;
+  showPhoto: boolean;
+  showAdmissionNo: boolean;
+  showGuardianName: boolean;
+  showPhone: boolean;
+  showSignatures: boolean;
+}
+
+function deriveClassCode(classSection?: ClassSection): string {
+  if (!classSection) return 'RN';
+  const gradeRaw = (classSection.gradeLevel || classSection.name || '').trim();
+  const numMatch = gradeRaw.match(/\d+/);
+  const secClean = (classSection.section || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 2);
+  if (numMatch) {
+    return `C${numMatch[0]}${secClean}`;
+  }
+  const letters = gradeRaw.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 3) || 'CL';
+  return `${letters}${secClean}`;
+}
+
+export function formatDisplayRollNumber(
+  rawRoll: string | number | null | undefined,
+  options: RollNumberFormatOptions,
+  classSection?: ClassSection
+): string {
+  const trimmed = String(rawRoll ?? '').trim();
+  const digits = options.digits === 3 ? 3 : 2;
+  const numeric = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : null;
+  const base =
+    numeric !== null && Number.isFinite(numeric) && numeric >= 1
+      ? String(numeric).padStart(digits, '0')
+      : trimmed || '—';
+
+  if (options.prefixMode === 'class-code') {
+    return `${deriveClassCode(classSection)}-${base}`;
+  }
+  if (options.prefixMode === 'custom') {
+    const clean = (options.customPrefix || '').trim();
+    return clean ? `${clean}${base}` : base;
+  }
+  return base;
+}
+
+export function exportRollNumberListPdf(params: {
+  institute: Institute;
+  filterLabel: string;
+  students: StudentRecord[];
+  classes: ClassSection[];
+  options: RollNumberListPdfOptions;
+  designOverride?: Partial<PdfDesignSettings> | null;
+}): void {
+  const { institute, filterLabel, students, classes, options, designOverride } = params;
+  const theme = getTheme(designOverride);
+  const doc = new jsPDF({
+    unit: 'pt',
+    format: 'a4',
+    orientation: options.orientation,
+  });
+  const marginX = 36;
+  const classMap = new Map(classes.map((c) => [c.id, c]));
+
+  let y = drawHeader({
+    doc,
+    theme,
+    title: options.title.trim() || `${institute.name} — Roll Number List`,
+    subtitle: options.subtitle?.trim() || `${institute.name}  ·  ${filterLabel}  ·  ${students.length} Students`,
+    metaLine: `${filterLabel}  ·  ${theme.isPro ? 'Pro Roll Number Register' : 'Official Roll Number List'}`,
+    marginX,
+  });
+
+  if (theme.isPro) {
+    const classCount = new Set(students.map((s) => s.classId)).size;
+    const firstFormatted = students[0]
+      ? formatDisplayRollNumber(students[0].rollNo, options.format, classMap.get(students[0].classId))
+      : '—';
+    const lastStu = students[students.length - 1];
+    const lastFormatted = lastStu
+      ? formatDisplayRollNumber(lastStu.rollNo, options.format, classMap.get(lastStu.classId))
+      : '—';
+    y = drawSummaryCards(doc, theme, y, marginX, [
+      { label: 'Total Students', value: String(students.length), tone: 'primary' },
+      { label: 'Sections Covered', value: String(classCount), tone: 'secondary' },
+      { label: 'Roll Range', value: `${firstFormatted} – ${lastFormatted}`, tone: 'accent' },
+    ]);
+  }
+
+  const head: string[] = ['Roll No'];
+  if (options.showAdmissionNo) head.push('Admission No');
+  head.push('Student Name');
+  if (options.showClassSection) head.push('Class / Section');
+  if (options.showGuardianName) head.push('Guardian Name');
+  if (options.showPhone) head.push('Phone');
+  if (options.showBloodGroup) head.push('Blood');
+  if (options.showSignatureColumn) head.push('Signature');
+  if (options.showRemarksColumn) head.push('Remarks');
+
+  const body = students.map((s) => {
+    const cls = classMap.get(s.classId);
+    const row: string[] = [formatDisplayRollNumber(s.rollNo, options.format, cls)];
+    if (options.showAdmissionNo) row.push(s.admissionNo || '—');
+    row.push(s.fullName);
+    if (options.showClassSection) row.push(cls?.name || s.section || '—');
+    if (options.showGuardianName) row.push(s.guardianName || '—');
+    if (options.showPhone) row.push(s.guardianPhone || s.phone || '—');
+    if (options.showBloodGroup) row.push(s.bloodGroup || 'Not Set');
+    if (options.showSignatureColumn) row.push('________________');
+    if (options.showRemarksColumn) row.push('');
+    return row;
+  });
+
+  autoTable(doc, {
+    startY: y,
+    head: [head],
+    body,
+    ...getAutoTableTheme(theme, options.orientation === 'landscape' ? 8.5 : 8, 6),
+    columnStyles: {
+      0: { fontStyle: 'bold', textColor: theme.isPro ? theme.primary : INK_RGB },
+    },
+    margin: { left: marginX, right: marginX, bottom: 50 },
+  });
+
+  if (options.showSignatures) {
+    const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 40;
+    const pageH = doc.internal.pageSize.getHeight();
+    if (finalY + 75 > pageH - 42) {
+      doc.addPage();
+      drawSignatures(doc, theme, 90, marginX, 'Class Incharge', 'Principal / Controller');
+    } else {
+      drawSignatures(doc, theme, finalY + 52, marginX, 'Class Incharge', 'Principal / Controller');
+    }
+  }
+
+  applyFootersToAllPages(doc, theme, institute, marginX);
+  const safeSlug = (options.title || 'Roll_Number_List').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  doc.save(`${institute.code.toLowerCase()}_${safeSlug || 'Roll_Number_List'}.pdf`);
+}
+
+export function exportRollNumberSlipsPdf(params: {
+  institute: Institute;
+  filterLabel: string;
+  students: StudentRecord[];
+  classes: ClassSection[];
+  options: RollNumberSlipsPdfOptions;
+  photoMap?: Record<string, string>;
+  designOverride?: Partial<PdfDesignSettings> | null;
+}): void {
+  const { institute, filterLabel, students, classes, options, photoMap = {}, designOverride } = params;
+  const theme = getTheme(designOverride);
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const marginX = 32;
+  const marginTop = 28;
+  const marginBottom = 42;
+  const perPage = options.slipsPerPage;
+  const gap = 14;
+  const availH = pageH - marginTop - marginBottom - gap * (perPage - 1);
+  const slipH = availH / perPage;
+  const slipW = pageW - marginX * 2;
+  const classMap = new Map(classes.map((c) => [c.id, c]));
+
+  drawWatermark(doc, theme);
+
+  students.forEach((student, idx) => {
+    const posOnPage = idx % perPage;
+    if (idx > 0 && posOnPage === 0) {
+      doc.addPage();
+    }
+
+    const cls = classMap.get(student.classId);
+    const displayRoll = formatDisplayRollNumber(student.rollNo, options.format, cls);
+    const y = marginTop + posOnPage * (slipH + gap);
+
+    // Outer card frame
+    doc.setFillColor(...WHITE_RGB);
+    doc.setDrawColor(...(theme.isPro ? theme.primary : theme.border));
+    doc.setLineWidth(theme.isPro ? 1.2 : 0.9);
+    doc.roundedRect(marginX, y, slipW, slipH, 7, 7, 'FD');
+
+    // Header band inside slip
+    const headerH = perPage === 4 ? 34 : 40;
+    doc.setFillColor(...theme.primary);
+    doc.roundedRect(marginX, y, slipW, headerH, 7, 7, 'F');
+    doc.rect(marginX, y + headerH / 2, slipW, headerH / 2, 'F');
+    if (theme.isPro && theme.settings.multiColorRibbon) {
+      drawMultiColorRibbon(doc, marginX, y + headerH, slipW, 3, theme);
+    }
+
+    doc.setTextColor(...theme.headerText);
+    doc.setFont(theme.font, 'bold');
+    doc.setFontSize(perPage === 4 ? 10 : 11.5);
+    doc.text(institute.name, marginX + 12, y + (perPage === 4 ? 15 : 18), { maxWidth: slipW - 150 });
+    doc.setFont(theme.font, 'normal');
+    doc.setFontSize(perPage === 4 ? 7.2 : 8);
+    doc.text(
+      options.title.trim() || 'ROLL NUMBER SLIP',
+      marginX + 12,
+      y + (perPage === 4 ? 26 : 31),
+      { maxWidth: slipW - 150 }
+    );
+
+    // Prominent Roll Number badge on top-right of slip header
+    const badgeW = Math.max(96, doc.getTextWidth(`ROLL: ${displayRoll}`) + 28);
+    const badgeH = perPage === 4 ? 22 : 26;
+    const badgeX = marginX + slipW - badgeW - 10;
+    const badgeY = y + (headerH - badgeH) / 2;
+    doc.setFillColor(...(theme.isPro ? theme.accent : WHITE_RGB));
+    doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 5, 5, 'F');
+    doc.setTextColor(...(theme.isPro ? WHITE_RGB : theme.primary));
+    doc.setFont(theme.font, 'bold');
+    doc.setFontSize(perPage === 4 ? 8.5 : 9.5);
+    doc.text(`ROLL: ${displayRoll}`, badgeX + badgeW / 2, badgeY + badgeH / 2 + 3, { align: 'center' });
+
+    // Content area
+    const bodyTop = y + headerH + (theme.isPro && theme.settings.multiColorRibbon ? 13 : 11);
+    let textX = marginX + 14;
+    const photoUrl = options.showPhoto ? photoMap[student.id] : undefined;
+    const photoSize = perPage === 4 ? 52 : perPage === 3 ? 66 : 82;
+
+    if (options.showPhoto) {
+      if (photoUrl) {
+        try {
+          doc.addImage(photoUrl, getImageFormat(photoUrl), marginX + 12, bodyTop, photoSize * 0.85, photoSize);
+        } catch {
+          doc.setFillColor(...theme.tint);
+          doc.roundedRect(marginX + 12, bodyTop, photoSize * 0.85, photoSize, 4, 4, 'F');
+        }
+      } else {
+        doc.setFillColor(...theme.tint);
+        doc.setDrawColor(...theme.border);
+        doc.roundedRect(marginX + 12, bodyTop, photoSize * 0.85, photoSize, 4, 4, 'FD');
+        doc.setTextColor(...MUTED_RGB);
+        doc.setFont(theme.font, 'normal');
+        doc.setFontSize(7);
+        doc.text('PHOTO', marginX + 12 + (photoSize * 0.85) / 2, bodyTop + photoSize / 2 + 2, { align: 'center' });
+      }
+      textX = marginX + 12 + photoSize * 0.85 + 14;
+    }
+
+    const colW = (marginX + slipW - 14 - textX) / 2;
+    const rowStep = perPage === 4 ? 14 : perPage === 3 ? 17 : 21;
+
+    doc.setTextColor(...INK_RGB);
+    doc.setFont(theme.font, 'bold');
+    doc.setFontSize(perPage === 4 ? 10.5 : 12.5);
+    doc.text(student.fullName, textX, bodyTop + 10, { maxWidth: colW * 2 });
+
+    let lineY = bodyTop + (perPage === 4 ? 26 : 30);
+    doc.setFontSize(perPage === 4 ? 8 : 8.8);
+
+    const drawPair = (label: string, val: string, xPos: number, yPos: number, maxW: number) => {
+      doc.setFont(theme.font, 'bold');
+      doc.setTextColor(...MUTED_RGB);
+      doc.text(`${label}:`, xPos, yPos);
+      const lw = doc.getTextWidth(`${label}: `);
+      doc.setFont(theme.font, 'normal');
+      doc.setTextColor(...INK_RGB);
+      doc.text(val || '—', xPos + lw, yPos, { maxWidth: Math.max(40, maxW - lw) });
+    };
+
+    drawPair('Class', cls?.name || student.section || '—', textX, lineY, colW);
+    if (options.showAdmissionNo) {
+      drawPair('Adm No', student.admissionNo || '—', textX + colW, lineY, colW);
+    } else if (cls?.academicYear) {
+      drawPair('Session', cls.academicYear, textX + colW, lineY, colW);
+    }
+    lineY += rowStep;
+
+    if (options.showGuardianName) {
+      drawPair('Guardian', student.guardianName || '—', textX, lineY, colW);
+    }
+    if (options.showPhone) {
+      drawPair('Contact', student.guardianPhone || student.phone || '—', textX + (options.showGuardianName ? colW : 0), lineY, colW);
+    }
+    if (options.showGuardianName || options.showPhone) {
+      lineY += rowStep;
+    }
+
+    if (options.examDate?.trim() || options.roomLabel?.trim()) {
+      if (options.examDate?.trim()) {
+        drawPair('Date / Time', options.examDate.trim(), textX, lineY, colW);
+      }
+      if (options.roomLabel?.trim()) {
+        drawPair('Room / Hall', options.roomLabel.trim(), textX + (options.examDate?.trim() ? colW : 0), lineY, colW);
+      }
+      lineY += rowStep;
+    }
+
+    // Optional instructions box
+    if (options.instructions?.trim()) {
+      const boxY = Math.min(lineY, y + slipH - (options.showSignatures ? 54 : 28));
+      doc.setFillColor(...theme.softRow);
+      doc.roundedRect(marginX + 12, boxY - 6, slipW - 24, perPage === 4 ? 18 : 22, 3, 3, 'F');
+      doc.setTextColor(...MUTED_RGB);
+      doc.setFont(theme.font, 'normal');
+      doc.setFontSize(perPage === 4 ? 6.8 : 7.5);
+      doc.text(`Note: ${options.instructions.trim()}`, marginX + 18, boxY + 6, { maxWidth: slipW - 36 });
+    }
+
+    // Signatures at bottom of slip
+    if (options.showSignatures) {
+      const sigY = y + slipH - 18;
+      doc.setDrawColor(...(theme.isPro ? theme.secondary : MUTED_RGB));
+      doc.setLineWidth(0.6);
+      doc.line(marginX + 14, sigY, marginX + 134, sigY);
+      doc.line(marginX + slipW - 154, sigY, marginX + slipW - 14, sigY);
+      doc.setFont(theme.font, 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(...MUTED_RGB);
+      doc.text('Student Signature', marginX + 14, sigY + 10);
+      doc.text('Controller of Exams / Principal', marginX + slipW - 154, sigY + 10);
+    }
+
+    // Dashed cut line between slips
+    if (posOnPage < perPage - 1 && idx < students.length - 1) {
+      const cutY = y + slipH + gap / 2;
+      doc.setDrawColor(180, 180, 180);
+      doc.setLineWidth(0.5);
+      doc.setLineDashPattern([4, 4], 0);
+      doc.line(marginX, cutY, marginX + slipW, cutY);
+      doc.setLineDashPattern([], 0);
+    }
+  });
+
+  if (theme.isPro && students.length === 0) {
+    doc.setFont(theme.font, 'normal');
+    doc.setFontSize(11);
+    doc.text(`No students found for ${filterLabel}.`, marginX, 100);
+  }
+
+  applyFootersToAllPages(doc, theme, institute, marginX);
+  const safeSlug = (options.title || 'Roll_Number_Slips').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  doc.save(`${institute.code.toLowerCase()}_${safeSlug || 'Roll_Number_Slips'}.pdf`);
+}
+

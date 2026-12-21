@@ -282,6 +282,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <div>
           <p className="text-xs font-medium text-[#526071] tabular-nums">
             {bundle.institute.name} · {todayFormatted}
+            {effectiveRole === 'student' && focusStudent
+              ? ` · ${focusClass?.name || focusStudent.section}${focusStudent.rollNo ? ` · Roll ${focusStudent.rollNo}` : ''}`
+              : ''}
           </p>
           <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold text-[#1E293B]">
             {effectiveRole === 'admin' && `${greeting}, ${user.displayName}`}
@@ -308,6 +311,18 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               className="inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] transition-colors whitespace-nowrap min-h-[42px]"
             >
               <span>Mark Attendance</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {effectiveRole === 'student' && (
+            <button
+              type="button"
+              onClick={() => onNavigate('grades')}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1B4332] transition-colors whitespace-nowrap min-h-[42px]"
+            >
+              <span>
+                {pendingHwCount > 0 ? `Check Homework (${pendingHwCount})` : 'Check Homework'}
+              </span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}

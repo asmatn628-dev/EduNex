@@ -5738,7 +5738,7 @@ fun CampusApp() {
                                             }
                                         }
                                     }
-                                    if (feeGrades.isNotEmpty() || isAdmin) {
+                                    if (role != "student" && (feeGrades.isNotEmpty() || isAdmin)) {
                                         item {
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 item {
@@ -5781,7 +5781,7 @@ fun CampusApp() {
                                             }
                                         }
                                     }
-                                    if (feeSections.isNotEmpty() || isAdmin) {
+                                    if (role != "student" && (feeSections.isNotEmpty() || isAdmin)) {
                                         item {
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 item {

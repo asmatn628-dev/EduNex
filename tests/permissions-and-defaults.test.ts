@@ -6,6 +6,7 @@ import { applyOptimisticMutation } from '../src/services/offlineSync.ts';
 import type { PendingSyncMutation } from '../src/types/school.ts';
 import { getSavedDefaultFeeForClass, resolveStudentFeePrefill } from '../src/utils/studentFee.ts';
 import { getTeacherInchargeClassIds, isTeacherClassIncharge } from '../src/utils/teacherScope.ts';
+import { formatDisplayRollNumber } from '../src/services/pdfGenerator.ts';
 
 function makeMutation(
   type: PendingSyncMutation['type'],
@@ -457,5 +458,33 @@ describe('Teacher attendance rules', () => {
     const oldRec = bucket.teacherAttendance.find((r) => r.teacherId === 'tch-subj' && r.date === yesterdayDate);
     assert.equal(oldRec?.status, 'leave');
     assert.equal(inchargeTeacher.role, 'teacher');
+  });
+});
+
+describe('Roll Number PDF formatting options', () => {
+  test('formats roll numbers with plain, class code, custom prefix, and 2/3-digit padding', () => {
+    const { bucket } = makeFixtures();
+    const cls5a = bucket.classes[0];
+
+    assert.equal(
+      formatDisplayRollNumber('1', { prefixMode: 'none', digits: 2 }, cls5a),
+      '01'
+    );
+    assert.equal(
+      formatDisplayRollNumber('7', { prefixMode: 'none', digits: 3 }, cls5a),
+      '007'
+    );
+    assert.equal(
+      formatDisplayRollNumber('12', { prefixMode: 'class-code', digits: 2 }, cls5a),
+      'C5A-12'
+    );
+    assert.equal(
+      formatDisplayRollNumber('5', { prefixMode: 'custom', customPrefix: 'EXAM-', digits: 3 }, cls5a),
+      'EXAM-005'
+    );
+    assert.equal(
+      formatDisplayRollNumber('', { prefixMode: 'none', digits: 2 }, cls5a),
+      '—'
+    );
   });
 });
