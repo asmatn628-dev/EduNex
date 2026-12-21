@@ -58,7 +58,6 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
   const [filterDept, setFilterDept] = useState('all');
   const [filterClassId, setFilterClassId] = useState('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'archived'>('active');
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // Create / Edit Subject Form State
   const [showForm, setShowForm] = useState(false);
@@ -325,7 +324,6 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
       status,
     });
     setShowForm(false);
-    setStatusNotice(`Prepared subject "${cleanName}" (${suggestedCode}).`);
   };
 
   return (
@@ -371,19 +369,6 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
               <span>{lockedGradeLevel ? `Add ${lockedGradeLevel} Subject` : 'Add Subject'}</span>
             </button>
           )}
-        </div>
-      )}
-
-      {statusNotice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3">
-          <span>{statusNotice}</span>
-          <button
-            type="button"
-            onClick={() => setStatusNotice(null)}
-            className="text-emerald-700 font-semibold hover:underline shrink-0"
-          >
-            Dismiss
-          </button>
         </div>
       )}
 
@@ -583,8 +568,8 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="rounded-xl border border-[#E5DFD3] bg-white p-4 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#E5DFD3]">
+            <div className="rounded-xl bg-[#FAF8F4] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-[#1E293B]">
                   Share Across Class Sections ({selectedClassIds.length} selected)
@@ -604,10 +589,8 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                     return (
                       <div
                         key={grpGrade}
-                        className={`rounded-xl border p-2.5 space-y-2 ${
-                          isPrimaryClass
-                            ? 'border-[#1B4332]/40 bg-[#FAF8F4]'
-                            : 'border-[#E5DFD3] bg-[#FAF8F4]/50'
+                        className={`rounded-xl p-2.5 space-y-2 ${
+                          isPrimaryClass ? 'bg-[#F3EFE6]' : 'bg-white/80'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -661,7 +644,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
               )}
             </div>
 
-            <div className="rounded-xl border border-[#E5DFD3] bg-white p-4 space-y-2">
+            <div className="rounded-xl bg-[#FAF8F4] p-4 space-y-2">
               <div className="text-xs font-semibold text-[#1E293B]">
                 Assign Faculty Teachers ({selectedTeacherIds.length} selected)
               </div>
@@ -683,7 +666,7 @@ export const SubjectsModule: React.FC<SubjectsModuleProps> = ({
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
                           checked
                             ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                            : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:text-[#1E293B]'
+                            : 'border-[#E5DFD3] bg-white text-[#526071] hover:text-[#1E293B]'
                         }`}
                       >
                         {tch.fullName}

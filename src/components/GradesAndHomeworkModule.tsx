@@ -974,7 +974,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               )}
             </div>
             {visibleReportCardStudents.length === 0 ? (
-              <div className="mt-4 py-6 text-center text-xs text-[#526071] border border-dashed border-[#E5DFD3] rounded-xl">
+              <div className="mt-4 py-6 text-center text-xs text-[#526071] bg-[#FAF8F4] rounded-xl">
                 No students match your current class or search filter.
               </div>
             ) : (
@@ -992,7 +992,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   return (
                     <div
                       key={stu.id}
-                      className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 flex flex-col justify-between gap-3"
+                      className="rounded-xl bg-[#FAF8F4] p-4 flex flex-col justify-between gap-3"
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2">

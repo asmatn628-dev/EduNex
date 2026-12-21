@@ -266,6 +266,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           identifier: identifier.trim(),
@@ -297,6 +298,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     try {
       const res = await fetch('/api/auth/select-institute', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           selectionToken: pendingSelection.selectionToken,
@@ -322,6 +324,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       const idToken = await cred.user.getIdToken();
       const res = await fetch('/api/auth/firebase-google', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
       });
@@ -412,6 +415,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     try {
       const res = await fetch('/api/auth/register-institute', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           instituteName: newInstName.trim(),

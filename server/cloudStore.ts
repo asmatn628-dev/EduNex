@@ -129,7 +129,18 @@ export interface CloudPersistenceStatus {
   r2Configured: boolean;
   r2Reachable: boolean;
   r2Error?: string;
-  persistenceMode: 'firestore-r2' | 'firestore-shards' | 'local-fallback';
+  persistenceMode: 'firestore-r2' | 'firestore-shards' | 'r2-worker' | 'local-fallback';
+}
+
+interface R2RegistryDoc {
+  institutes: Record<string, InstituteMetaDoc>;
+  codeIndex: Record<string, { instituteId: string; name: string; instituteType: string }>;
+  updatedAt: string;
+}
+
+interface R2AuthRegistryDoc {
+  authIndex: Record<string, StoredUser[]>;
+  updatedAt: string;
 }
 
 const DEFAULT_VERSIONS: ShardVersions = {
@@ -141,6 +152,7 @@ const DEFAULT_VERSIONS: ShardVersions = {
   accounts: 1,
 };
 
+const R2_REGISTRY_TENANT = '__edunex_registry__';
 const CACHE_TTL_MS = 15_000;
 const SNAPSHOT_FRESH_TTL_MS = 5_000;
 const HEALTH_CACHE_TTL_MS = 60_000;
@@ -150,6 +162,8 @@ let adminDbInstance: Firestore | null | undefined;
 let iamGrantPending = false;
 let lastIamFailureAt = 0;
 let cachedHealth: { status: CloudPersistenceStatus; checkedAt: number } | null = null;
+let r2RegistryCache: { doc: R2RegistryDoc; loadedAt: number } | null = null;
+let r2AuthCache: { doc: R2AuthRegistryDoc; loadedAt: number } | null = null;
 
 const instituteCache = new Map<string, CachedInstituteState>();
 
@@ -592,6 +606,159 @@ async function syncAuthIndexForInstitute(
   }
 }
 
+async function loadR2Registry(forceRefresh = false): Promise<R2RegistryDoc> {
+  if (
+    !forceRefresh &&
+    r2RegistryCache &&
+    Date.now() - r2RegistryCache.loadedAt < SNAPSHOT_FRESH_TTL_MS
+  ) {
+    return r2RegistryCache.doc;
+  }
+  const existing = await fetchInstituteShard<Partial<R2RegistryDoc>>({
+    instituteId: R2_REGISTRY_TENANT,
+    shardName: 'roster',
+  });
+  const doc: R2RegistryDoc = {
+    institutes: existing?.institutes || {},
+    codeIndex: existing?.codeIndex || {},
+    updatedAt: existing?.updatedAt || new Date().toISOString(),
+  };
+  r2RegistryCache = { doc, loadedAt: Date.now() };
+  return doc;
+}
+
+async function saveR2Registry(doc: R2RegistryDoc): Promise<void> {
+  doc.updatedAt = new Date().toISOString();
+  await putInstituteShard({
+    instituteId: R2_REGISTRY_TENANT,
+    shardName: 'roster',
+    data: doc,
+  });
+  r2RegistryCache = { doc, loadedAt: Date.now() };
+}
+
+async function loadR2AuthRegistry(forceRefresh = false): Promise<R2AuthRegistryDoc> {
+  if (
+    !forceRefresh &&
+    r2AuthCache &&
+    Date.now() - r2AuthCache.loadedAt < SNAPSHOT_FRESH_TTL_MS
+  ) {
+    return r2AuthCache.doc;
+  }
+  const existing = await fetchInstituteShard<Partial<R2AuthRegistryDoc>>({
+    instituteId: R2_REGISTRY_TENANT,
+    shardName: 'accounts',
+  });
+  const doc: R2AuthRegistryDoc = {
+    authIndex: existing?.authIndex || {},
+    updatedAt: existing?.updatedAt || new Date().toISOString(),
+  };
+  r2AuthCache = { doc, loadedAt: Date.now() };
+  return doc;
+}
+
+async function saveR2AuthRegistry(doc: R2AuthRegistryDoc): Promise<void> {
+  doc.updatedAt = new Date().toISOString();
+  await putInstituteShard({
+    instituteId: R2_REGISTRY_TENANT,
+    shardName: 'accounts',
+    data: doc,
+  });
+  r2AuthCache = { doc, loadedAt: Date.now() };
+}
+
+async function syncR2AuthIndexForInstitute(
+  instituteId: string,
+  prevUsers: StoredUser[],
+  nextUsers: StoredUser[]
+): Promise<void> {
+  const prevMap = new Map<string, StoredUser>();
+  for (const u of prevUsers) {
+    if (u.instituteId === instituteId) prevMap.set(u.id, u);
+  }
+  const nextMap = new Map<string, StoredUser>();
+  for (const u of nextUsers) {
+    if (u.instituteId === instituteId) nextMap.set(u.id, u);
+  }
+
+  let dirty = false;
+  const authReg = await loadR2AuthRegistry(true);
+  const allUserIds = new Set([...prevMap.keys(), ...nextMap.keys()]);
+
+  for (const uid of allUserIds) {
+    const prev = prevMap.get(uid);
+    const next = nextMap.get(uid);
+    if (prev && next && authIdentitySignature(prev) === authIdentitySignature(next)) {
+      continue;
+    }
+
+    const prevKeys = prev ? getAuthKeysForUser(prev) : [];
+    const nextKeys = next ? getAuthKeysForUser(next) : [];
+    const nextKeySet = new Set(nextKeys);
+
+    for (const oldKey of prevKeys) {
+      if (!next || !nextKeySet.has(oldKey)) {
+        const list = authReg.authIndex[oldKey] || [];
+        const filtered = list.filter((item) => !(item.id === uid && item.instituteId === instituteId));
+        if (filtered.length !== list.length) {
+          if (filtered.length === 0) {
+            delete authReg.authIndex[oldKey];
+          } else {
+            authReg.authIndex[oldKey] = filtered;
+          }
+          dirty = true;
+        }
+      }
+    }
+
+    if (next) {
+      for (const k of nextKeys) {
+        const list = authReg.authIndex[k] || [];
+        const filtered = list.filter((item) => !(item.id === next.id && item.instituteId === next.instituteId));
+        filtered.push(compactAuthUser(next) as unknown as StoredUser);
+        authReg.authIndex[k] = filtered;
+        dirty = true;
+      }
+    }
+  }
+
+  if (dirty) {
+    await saveR2AuthRegistry(authReg);
+  }
+}
+
+function mirrorLocalStoreSnapshot(
+  instituteId: string,
+  bucket: InstituteDataBucket,
+  users: StoredUser[]
+): void {
+  try {
+    const local = loadLocalStore();
+    local.institutes[instituteId] = {
+      ...bucket,
+      processedMutationIds: bucket.processedMutationIds.slice(-64),
+    };
+    local.users = [
+      ...local.users.filter((u) => u.instituteId !== instituteId),
+      ...users.filter((u) => u.instituteId === instituteId),
+    ];
+    saveLocalStore(local);
+  } catch {
+    // Ignore mirror failures on read-only environments
+  }
+}
+
+async function writeShardR2Only(
+  instituteId: string,
+  shardName: R2ShardName,
+  data: unknown
+): Promise<void> {
+  const res = await putInstituteShard({ instituteId, shardName, data });
+  if (!res.storedInR2) {
+    throw new Error(`R2 not configured for ${instituteId}/${shardName}`);
+  }
+}
+
 export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
   if (cachedHealth && Date.now() - cachedHealth.checkedAt < HEALTH_CACHE_TTL_MS) {
     return cachedHealth.status;
@@ -612,7 +779,7 @@ export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
       r2Configured,
       r2Reachable: r2Probe.reachable,
       ...(r2Probe.error ? { r2Error: r2Probe.error } : {}),
-      persistenceMode: 'local-fallback',
+      persistenceMode: r2Probe.reachable ? 'r2-worker' : 'local-fallback',
     };
     cachedHealth = { status, checkedAt: Date.now() };
     return status;
@@ -641,7 +808,7 @@ export async function getCloudStorageStatus(): Promise<CloudPersistenceStatus> {
       r2Configured,
       r2Reachable: r2Probe.reachable,
       ...(r2Probe.error ? { r2Error: r2Probe.error } : {}),
-      persistenceMode: 'local-fallback',
+      persistenceMode: r2Probe.reachable ? 'r2-worker' : 'local-fallback',
     };
     cachedHealth = { status, checkedAt: Date.now() };
     return status;
@@ -657,6 +824,16 @@ export async function listPublicInstitutes(limitCount = 25): Promise<InstituteMe
       return snap.docs.map((d) => d.data() as InstituteMetaDoc);
     } catch (err) {
       markCloudError(err);
+    }
+  }
+
+  if (getR2Config().isConfigured) {
+    try {
+      const reg = await loadR2Registry();
+      const list = Object.values(reg.institutes).slice(0, limitCount);
+      if (list.length > 0) return list;
+    } catch (err) {
+      console.warn('[cloudStore] R2 listPublicInstitutes failed:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -690,6 +867,21 @@ export async function isInstituteCodeTaken(code: string): Promise<boolean> {
       markCloudError(err);
     }
   }
+
+  if (getR2Config().isConfigured) {
+    try {
+      const reg = await loadR2Registry();
+      if (
+        Boolean(reg.codeIndex[upper]) ||
+        Object.values(reg.institutes).some((m) => m.institute?.code === upper)
+      ) {
+        return true;
+      }
+    } catch (err) {
+      console.warn('[cloudStore] R2 isInstituteCodeTaken failed:', err instanceof Error ? err.message : err);
+    }
+  }
+
   const local = loadLocalStore();
   return Object.values(local.institutes).some((b) => b.institute.code === upper);
 }
@@ -715,6 +907,26 @@ export async function lookupAuthAccountsByIdentifier(rawIdentifier: string): Pro
       }
     } catch (err) {
       markCloudError(err);
+    }
+  }
+
+  if (getR2Config().isConfigured) {
+    const key = buildLookupKey(rawIdentifier);
+    if (key) {
+      try {
+        const authReg = await loadR2AuthRegistry();
+        const accounts = authReg.authIndex[key] || [];
+        const normEmail = rawIdentifier.trim().toLowerCase();
+        const matches = accounts.filter((u) => {
+          if (rawIdentifier.includes('@')) {
+            return Boolean(u.email && u.email.toLowerCase() === normEmail);
+          }
+          return Boolean(u.phone && phonesMatch(rawIdentifier, u.phone));
+        });
+        if (matches.length > 0) return matches;
+      } catch (err) {
+        console.warn('[cloudStore] R2 authIndex lookup failed:', err instanceof Error ? err.message : err);
+      }
     }
   }
 
@@ -761,6 +973,29 @@ export async function lookupAdminAccountsByGoogle(
     }
   }
 
+  if (getR2Config().isConfigured) {
+    try {
+      const authReg = await loadR2AuthRegistry();
+      const uidKey = `g_${firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
+      const emailKey = `e_${Buffer.from(email.trim().toLowerCase(), 'utf8').toString('base64url')}`;
+      const combined = [
+        ...(authReg.authIndex[uidKey] || []),
+        ...(authReg.authIndex[emailKey] || []),
+      ];
+      const byKey = new Map<string, StoredUser>();
+      for (const u of combined) {
+        if (u.role === 'admin') {
+          byKey.set(`${u.instituteId}:${u.id}`, u);
+        }
+      }
+      if (byKey.size > 0) {
+        return Array.from(byKey.values());
+      }
+    } catch (err) {
+      console.warn('[cloudStore] R2 Google admin lookup failed:', err instanceof Error ? err.message : err);
+    }
+  }
+
   const local = loadLocalStore();
   const normEmail = email.trim().toLowerCase();
   return local.users.filter(
@@ -788,6 +1023,21 @@ export async function getInstituteMetaOnly(instituteId: string): Promise<Institu
       markCloudError(err);
     }
   }
+
+  if (getR2Config().isConfigured) {
+    try {
+      const reg = await loadR2Registry();
+      if (reg.institutes[instituteId]?.institute) {
+        return reg.institutes[instituteId].institute;
+      }
+      const rosterRaw = await fetchInstituteShard<RosterShard>({ instituteId, shardName: 'roster' });
+      const inst = rosterRaw?.i || rosterRaw?.institute;
+      if (inst) return inst;
+    } catch (err) {
+      console.warn('[cloudStore] R2 getInstituteMetaOnly failed:', err instanceof Error ? err.message : err);
+    }
+  }
+
   const local = loadLocalStore();
   return local.institutes[instituteId]?.institute || null;
 }
@@ -881,6 +1131,131 @@ export async function loadInstituteSnapshot(
     }
   }
 
+  if (getR2Config().isConfigured) {
+    try {
+      const reg = await loadR2Registry();
+      const meta = reg.institutes[instituteId];
+      if (meta) {
+        const cached = instituteCache.get(instituteId);
+        const v = meta.versions || DEFAULT_VERSIONS;
+        if (
+          cached &&
+          cached.versions.roster === v.roster &&
+          cached.versions.attendance === v.attendance &&
+          cached.versions.grades === v.grades &&
+          cached.versions.finance === v.finance &&
+          cached.versions.notices === v.notices &&
+          cached.versions.accounts === v.accounts
+        ) {
+          cached.lastCheckedAt = Date.now();
+          return {
+            bucket: cached.bucket,
+            users: cached.users,
+            versionKey: formatVersionsKey(cached.versions),
+          };
+        }
+
+        const [rosterRaw, attendanceRaw, gradesRaw, financeRaw, noticesRaw, accountsRaw] =
+          await Promise.all([
+            v.roster !== 0 ? fetchInstituteShard<RosterShard>({ instituteId, shardName: 'roster' }) : Promise.resolve(null),
+            v.attendance !== 0 ? fetchInstituteShard<AttendanceShard>({ instituteId, shardName: 'attendance' }) : Promise.resolve(null),
+            v.grades !== 0 ? fetchInstituteShard<GradesShard>({ instituteId, shardName: 'grades' }) : Promise.resolve(null),
+            v.finance !== 0 ? fetchInstituteShard<FinanceShard>({ instituteId, shardName: 'finance' }) : Promise.resolve(null),
+            v.notices !== 0 ? fetchInstituteShard<NoticesShard>({ instituteId, shardName: 'notices' }) : Promise.resolve(null),
+            v.accounts !== 0 ? fetchInstituteShard<AccountsShard>({ instituteId, shardName: 'accounts' }) : Promise.resolve(null),
+          ]);
+
+        const roster = unpackRoster(instituteId, meta.institute, rosterRaw);
+        const attendance = unpackAttendance(instituteId, attendanceRaw);
+        const grades = unpackGrades(instituteId, gradesRaw);
+        const finance = unpackFinance(instituteId, financeRaw);
+        const notices = unpackNotices(instituteId, noticesRaw);
+        const users = unpackAccounts(instituteId, accountsRaw);
+
+        const bucket: InstituteDataBucket = {
+          institute: roster.institute,
+          classes: roster.classes,
+          subjects: roster.subjects,
+          timetable: roster.timetable,
+          teachers: roster.teachers,
+          students: roster.students,
+          attendance: attendance.attendance,
+          teacherAttendance: attendance.teacherAttendance,
+          leaveRequests: attendance.leaveRequests,
+          grades: grades.grades,
+          homework: grades.homework,
+          fees: finance.fees,
+          payroll: finance.payroll,
+          calendarEvents: notices.calendarEvents,
+          announcements: notices.announcements,
+          processedMutationIds: (meta.processedMutationIds || []).slice(-64),
+        };
+
+        instituteCache.set(instituteId, {
+          versions: { ...v },
+          bucket,
+          users,
+          lastCheckedAt: Date.now(),
+        });
+        return { bucket, users, versionKey: formatVersionsKey(v) };
+      }
+
+      // Direct shard fallback if institute shards exist in R2 without registry metadata
+      const rosterRaw = await fetchInstituteShard<RosterShard>({ instituteId, shardName: 'roster' });
+      const fallbackInst = rosterRaw?.i || rosterRaw?.institute;
+      if (fallbackInst) {
+        const [attendanceRaw, gradesRaw, financeRaw, noticesRaw, accountsRaw] = await Promise.all([
+          fetchInstituteShard<AttendanceShard>({ instituteId, shardName: 'attendance' }),
+          fetchInstituteShard<GradesShard>({ instituteId, shardName: 'grades' }),
+          fetchInstituteShard<FinanceShard>({ instituteId, shardName: 'finance' }),
+          fetchInstituteShard<NoticesShard>({ instituteId, shardName: 'notices' }),
+          fetchInstituteShard<AccountsShard>({ instituteId, shardName: 'accounts' }),
+        ]);
+        const roster = unpackRoster(instituteId, fallbackInst, rosterRaw);
+        const attendance = unpackAttendance(instituteId, attendanceRaw);
+        const grades = unpackGrades(instituteId, gradesRaw);
+        const finance = unpackFinance(instituteId, financeRaw);
+        const notices = unpackNotices(instituteId, noticesRaw);
+        const users = unpackAccounts(instituteId, accountsRaw);
+        const v: ShardVersions = {
+          roster: 1,
+          attendance: attendanceRaw ? 1 : 0,
+          grades: gradesRaw ? 1 : 0,
+          finance: financeRaw ? 1 : 0,
+          notices: noticesRaw ? 1 : 0,
+          accounts: 1,
+        };
+        const bucket: InstituteDataBucket = {
+          institute: roster.institute,
+          classes: roster.classes,
+          subjects: roster.subjects,
+          timetable: roster.timetable,
+          teachers: roster.teachers,
+          students: roster.students,
+          attendance: attendance.attendance,
+          teacherAttendance: attendance.teacherAttendance,
+          leaveRequests: attendance.leaveRequests,
+          grades: grades.grades,
+          homework: grades.homework,
+          fees: finance.fees,
+          payroll: finance.payroll,
+          calendarEvents: notices.calendarEvents,
+          announcements: notices.announcements,
+          processedMutationIds: [],
+        };
+        instituteCache.set(instituteId, {
+          versions: v,
+          bucket,
+          users,
+          lastCheckedAt: Date.now(),
+        });
+        return { bucket, users, versionKey: formatVersionsKey(v) };
+      }
+    } catch (err) {
+      console.warn('[cloudStore] R2 loadInstituteSnapshot failed:', err instanceof Error ? err.message : err);
+    }
+  }
+
   const local = loadLocalStore();
   const bucket = local.institutes[instituteId];
   if (!bucket) return null;
@@ -921,6 +1296,24 @@ export async function createInstituteSnapshot(params: {
     processedMutationIds: [],
   };
   const users = [params.adminUser];
+  const hasNotices = bucket.announcements.length > 0 || bucket.calendarEvents.length > 0;
+  const versions: ShardVersions = {
+    roster: 1,
+    attendance: 0,
+    grades: 0,
+    finance: 0,
+    notices: hasNotices ? 1 : 0,
+    accounts: 1,
+  };
+  const compactMetaInstitute = compactRecord({
+    id: params.institute.id,
+    name: params.institute.name,
+    instituteType: params.institute.instituteType,
+    code: params.institute.code,
+    tagline: params.institute.tagline,
+    academicYear: params.institute.academicYear,
+    createdAt: params.institute.createdAt,
+  }) as unknown as Institute;
 
   if (canUseCloud()) {
     const db = getAdminFirestore()!;
@@ -930,7 +1323,6 @@ export async function createInstituteSnapshot(params: {
         writeShard(db, params.institute.id, 'roster', packRoster(params.institute, bucket)),
         writeShard(db, params.institute.id, 'accounts', packAccounts(users)),
       ];
-      const hasNotices = bucket.announcements.length > 0 || bucket.calendarEvents.length > 0;
       if (hasNotices) {
         writes.push(writeShard(db, params.institute.id, 'notices', packNotices(bucket)));
       }
@@ -940,25 +1332,8 @@ export async function createInstituteSnapshot(params: {
         ? 'r2-worker'
         : 'firestore-shards';
 
-      const versions: ShardVersions = {
-        roster: 1,
-        attendance: 0,
-        grades: 0,
-        finance: 0,
-        notices: hasNotices ? 1 : 0,
-        accounts: 1,
-      };
-
       const meta: InstituteMetaDoc = {
-        institute: compactRecord({
-          id: params.institute.id,
-          name: params.institute.name,
-          instituteType: params.institute.instituteType,
-          code: params.institute.code,
-          tagline: params.institute.tagline,
-          academicYear: params.institute.academicYear,
-          createdAt: params.institute.createdAt,
-        }) as unknown as Institute,
+        institute: compactMetaInstitute,
         counts: { students: 0, teachers: 0, classes: bucket.classes.length },
         versions,
         processedMutationIds: [],
@@ -984,20 +1359,64 @@ export async function createInstituteSnapshot(params: {
         lastCheckedAt: Date.now(),
       });
       markCloudOk();
+      mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
       return;
     } catch (err) {
       console.error(
-        '[cloudStore] createInstituteSnapshot failed, falling back to local store:',
+        '[cloudStore] createInstituteSnapshot Firestore failed, trying R2/local fallback:',
         err instanceof Error ? err.message : err
       );
       markCloudError(err);
     }
   }
 
-  const local = loadLocalStore();
-  local.institutes[params.institute.id] = bucket;
-  local.users.push(params.adminUser);
-  saveLocalStore(local);
+  if (getR2Config().isConfigured) {
+    try {
+      const shardWrites: Promise<void>[] = [
+        writeShardR2Only(params.institute.id, 'roster', packRoster(params.institute, bucket)),
+        writeShardR2Only(params.institute.id, 'accounts', packAccounts(users)),
+      ];
+      if (hasNotices) {
+        shardWrites.push(writeShardR2Only(params.institute.id, 'notices', packNotices(bucket)));
+      }
+      await Promise.all(shardWrites);
+
+      const reg = await loadR2Registry(true);
+      reg.institutes[params.institute.id] = {
+        institute: compactMetaInstitute,
+        counts: { students: 0, teachers: 0, classes: bucket.classes.length },
+        versions,
+        processedMutationIds: [],
+        storageBackend: 'r2-worker',
+        updatedAt: new Date().toISOString(),
+      };
+      reg.codeIndex[params.institute.code] = {
+        instituteId: params.institute.id,
+        name: params.institute.name,
+        instituteType: params.institute.instituteType || 'School',
+      };
+      await Promise.all([
+        saveR2Registry(reg),
+        syncR2AuthIndexForInstitute(params.institute.id, [], users),
+      ]);
+
+      instituteCache.set(params.institute.id, {
+        versions,
+        bucket,
+        users,
+        lastCheckedAt: Date.now(),
+      });
+      mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
+      return;
+    } catch (err) {
+      console.warn(
+        '[cloudStore] R2 createInstituteSnapshot failed, falling back to local store:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
 }
 
 export async function saveInstituteSnapshot(params: {
@@ -1010,6 +1429,15 @@ export async function saveInstituteSnapshot(params: {
   auditEvent?: AuditEventInput;
 }): Promise<string | undefined> {
   const { instituteId, nextBucket, prevUsers, nextUsers, auditEvent } = params;
+  const compactMetaInstitute = compactRecord({
+    id: nextBucket.institute.id,
+    name: nextBucket.institute.name,
+    instituteType: nextBucket.institute.instituteType,
+    code: nextBucket.institute.code,
+    tagline: nextBucket.institute.tagline,
+    academicYear: nextBucket.institute.academicYear,
+    createdAt: nextBucket.institute.createdAt,
+  }) as unknown as Institute;
 
   if (canUseCloud()) {
     const db = getAdminFirestore()!;
@@ -1083,15 +1511,7 @@ export async function saveInstituteSnapshot(params: {
           : 'firestore-shards';
 
       await metaRef.set({
-        institute: compactRecord({
-          id: nextBucket.institute.id,
-          name: nextBucket.institute.name,
-          instituteType: nextBucket.institute.instituteType,
-          code: nextBucket.institute.code,
-          tagline: nextBucket.institute.tagline,
-          academicYear: nextBucket.institute.academicYear,
-          createdAt: nextBucket.institute.createdAt,
-        }) as unknown as Institute,
+        institute: compactMetaInstitute,
         counts: {
           students: nextBucket.students.length,
           teachers: nextBucket.teachers.length,
@@ -1124,22 +1544,111 @@ export async function saveInstituteSnapshot(params: {
         lastCheckedAt: Date.now(),
       });
       markCloudOk();
+      mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
       return formatVersionsKey(nextVersions);
     } catch (err) {
       markCloudError(err);
     }
   }
 
-  const local = loadLocalStore();
-  local.institutes[instituteId] = {
-    ...nextBucket,
-    processedMutationIds: nextBucket.processedMutationIds.slice(-64),
-  };
-  local.users = [
-    ...local.users.filter((u) => u.instituteId !== instituteId),
-    ...nextUsers.filter((u) => u.instituteId === instituteId),
-  ];
-  saveLocalStore(local);
+  if (getR2Config().isConfigured) {
+    try {
+      const cached = instituteCache.get(instituteId);
+      const reg = await loadR2Registry(true);
+      const existingMetaVersions = cached?.versions || reg.institutes[instituteId]?.versions;
+      const nextVersions: ShardVersions = {
+        ...(existingMetaVersions || DEFAULT_VERSIONS),
+      };
+
+      const shardsToWrite = new Set<R2ShardName>(
+        !existingMetaVersions || !params.changedShards
+          ? ['roster', 'attendance', 'grades', 'finance', 'notices', 'accounts']
+          : params.changedShards
+      );
+      if (JSON.stringify(prevUsers) !== JSON.stringify(nextUsers)) {
+        shardsToWrite.add('accounts');
+      }
+
+      if (shardsToWrite.size === 0 && !auditEvent) {
+        if (cached) {
+          cached.lastCheckedAt = Date.now();
+          cached.bucket = nextBucket;
+        }
+        return formatVersionsKey(nextVersions);
+      }
+
+      const writeTasks: Promise<void>[] = [];
+      for (const shard of shardsToWrite) {
+        nextVersions[shard] = Math.max(1, (nextVersions[shard] || 0) + 1);
+        switch (shard) {
+          case 'roster':
+            writeTasks.push(
+              writeShardR2Only(instituteId, 'roster', packRoster(nextBucket.institute, nextBucket))
+            );
+            break;
+          case 'attendance':
+            writeTasks.push(writeShardR2Only(instituteId, 'attendance', packAttendance(nextBucket)));
+            break;
+          case 'grades':
+            writeTasks.push(writeShardR2Only(instituteId, 'grades', packGrades(nextBucket)));
+            break;
+          case 'finance':
+            writeTasks.push(writeShardR2Only(instituteId, 'finance', packFinance(nextBucket)));
+            break;
+          case 'notices':
+            writeTasks.push(writeShardR2Only(instituteId, 'notices', packNotices(nextBucket)));
+            break;
+          case 'accounts':
+            writeTasks.push(writeShardR2Only(instituteId, 'accounts', packAccounts(nextUsers)));
+            break;
+        }
+      }
+
+      await Promise.all(writeTasks);
+
+      reg.institutes[instituteId] = {
+        institute: compactMetaInstitute,
+        counts: {
+          students: nextBucket.students.length,
+          teachers: nextBucket.teachers.length,
+          classes: nextBucket.classes.length,
+        },
+        versions: nextVersions,
+        processedMutationIds: nextBucket.processedMutationIds.slice(-64),
+        storageBackend: 'r2-worker',
+        updatedAt: new Date().toISOString(),
+      };
+      if (nextBucket.institute.code) {
+        reg.codeIndex[nextBucket.institute.code] = {
+          instituteId,
+          name: nextBucket.institute.name,
+          instituteType: nextBucket.institute.instituteType || 'School',
+        };
+      }
+
+      const postTasks: Promise<void>[] = [saveR2Registry(reg)];
+      if (shardsToWrite.has('accounts')) {
+        postTasks.push(syncR2AuthIndexForInstitute(instituteId, prevUsers, nextUsers));
+      }
+      await Promise.all(postTasks);
+
+      instituteCache.set(instituteId, {
+        versions: nextVersions,
+        bucket: nextBucket,
+        users: nextUsers,
+        lastCheckedAt: Date.now(),
+      });
+      mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
+      return formatVersionsKey(nextVersions);
+    } catch (err) {
+      console.warn(
+        '[cloudStore] R2 saveInstituteSnapshot failed, falling back to local store:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  mirrorLocalStoreSnapshot(instituteId, nextBucket, nextUsers);
   return undefined;
 }
 
@@ -1167,6 +1676,22 @@ export async function findInstituteUserById(
       }
     } catch (err) {
       markCloudError(err);
+    }
+  }
+
+  if (getR2Config().isConfigured) {
+    try {
+      const accountsRaw = await fetchInstituteShard<AccountsShard>({
+        instituteId,
+        shardName: 'accounts',
+      });
+      if (accountsRaw) {
+        const users = unpackAccounts(instituteId, accountsRaw);
+        const match = users.find((u) => u.id === userId);
+        if (match) return match;
+      }
+    } catch (err) {
+      console.warn('[cloudStore] R2 findInstituteUserById failed:', err instanceof Error ? err.message : err);
     }
   }
 

@@ -241,13 +241,15 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     setShowAddNotice(false);
   };
 
-  const openCreateSlot = () => {
+  const openCreateSlot = (prefillDay: DayOfWeek = 'Mon') => {
     const targetCls =
       bundle.classes.find((c) => c.id === ttClassId) || bundle.classes[0];
     setEditingSlotId(null);
     setSlotClassId(targetCls?.id || '');
-    setSlotDay('Mon');
-    setSlotPeriod(String((filteredSlots.filter((s) => s.dayOfWeek === 'Mon').length || 0) + 1));
+    setSlotDay(prefillDay);
+    setSlotPeriod(
+      String((filteredSlots.filter((s) => s.dayOfWeek === prefillDay).length || 0) + 1)
+    );
     setSlotStart('08:30');
     setSlotEnd('09:15');
     setSlotSubject(availableSubjectNames[0] || '');
@@ -360,7 +362,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
           {subTab === 'timetable' && canEdit && onSaveTimetableSlot && (
             <button
               type="button"
-              onClick={openCreateSlot}
+              onClick={() => openCreateSlot()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
@@ -665,7 +667,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                   </div>
                 </div>
                 {visibleAgendaEvents.length === 0 ? (
-                  <div className="py-5 text-center text-xs text-[#526071] border border-dashed border-[#E5DFD3] rounded-xl">
+                  <div className="py-5 text-center text-xs text-[#526071] bg-[#FAF8F4] rounded-xl">
                     {selectedDate
                       ? `No events scheduled for ${selectedDate}.`
                       : `No events scheduled in ${monthLabel}.`}
@@ -719,7 +721,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               </h2>
 
               {bundle.announcements.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[#526071] border border-dashed border-[#E5DFD3] rounded-xl space-y-2">
+                <div className="py-8 text-center text-xs text-[#526071] bg-[#FAF8F4] rounded-xl space-y-2">
                   <div>No campus announcements broadcast yet.</div>
                   {canEdit && (
                     <button
@@ -985,10 +987,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                       {canEdit && onSaveTimetableSlot && (
                         <button
                           type="button"
-                          onClick={() => {
-                            openCreateSlot();
-                            setSlotDay(dayObj.key);
-                          }}
+                          onClick={() => openCreateSlot(dayObj.key)}
                           className="inline-flex items-center gap-1 font-semibold text-[#1B4332] hover:underline"
                         >
                           <Plus className="w-3.5 h-3.5" />

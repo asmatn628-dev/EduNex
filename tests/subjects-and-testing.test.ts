@@ -830,13 +830,14 @@ describe('Role-scoped bundles & optimistic client updates', () => {
 });
 
 describe('Express API surface', () => {
-  it('serves /api/health, enforces auth, and renews saved session via /api/auth/me', async () => {
+  it('serves /api/health, enforces auth, persists login via HttpOnly cookie & Bearer across re-instantiated servers, and clears cookie on logout', async () => {
     const fs = await import('fs');
     const os = await import('os');
     const path = await import('path');
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-test-'));
     process.env.STORE_DIR = tmpDir;
     process.env.DISABLE_SERVER_LISTEN = 'true';
+    process.env.DISABLE_R2 = 'true';
     const { createApiApp } = await import('../server.ts');
     const app = createApiApp();
     const srv = http.createServer(app);
@@ -853,7 +854,7 @@ describe('Express API surface', () => {
       const unauthedBundle = await fetch(`http://127.0.0.1:${port}/api/institute/bundle`);
       assert.equal(unauthedBundle.status, 401);
 
-      // Register a temporary test campus and verify /api/auth/me issues a refreshed sliding token
+      // Register a temporary test campus and verify /api/auth/me + Set-Cookie persistence
       const uniqueSuffix = Date.now().toString(36);
       const regRes = await fetch(`http://127.0.0.1:${port}/api/auth/register-institute`, {
         method: 'POST',
@@ -870,6 +871,10 @@ describe('Express API surface', () => {
         }),
       });
       assert.equal(regRes.status, 200);
+      const setCookieHeader = regRes.headers.get('set-cookie') || '';
+      assert.ok(setCookieHeader.includes('edunex_sid='));
+      const cookiePair = setCookieHeader.split(';')[0];
+
       const regJson = (await regRes.json()) as {
         token: string;
         user: { id: string; instituteId: string; role: string };
@@ -878,6 +883,7 @@ describe('Express API surface', () => {
       assert.ok(regJson.token);
       assert.equal(regJson.user.role, 'admin');
 
+      // Validate sliding renewal with Bearer token
       const meRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
         headers: { Authorization: `Bearer ${regJson.token}` },
       });
@@ -890,7 +896,37 @@ describe('Express API surface', () => {
       assert.ok(meJson.token);
       assert.equal(meJson.user.id, regJson.user.id);
       assert.equal(meJson.institute?.id, regJson.institute.id);
+
+      // Validate session restoration via HttpOnly cookie alone on a freshly created Express app instance
+      const app2 = createApiApp();
+      const srv2 = http.createServer(app2);
+      await new Promise<void>((resolve) => srv2.listen(0, '127.0.0.1', () => resolve()));
+      const addr2 = srv2.address();
+      const port2 = typeof addr2 === 'object' && addr2 ? addr2.port : 0;
+      try {
+        const cookieMeRes = await fetch(`http://127.0.0.1:${port2}/api/auth/me`, {
+          headers: { Cookie: cookiePair },
+        });
+        assert.equal(cookieMeRes.status, 200);
+        const cookieMeJson = (await cookieMeRes.json()) as {
+          token: string;
+          user: { id: string; instituteId: string };
+        };
+        assert.equal(cookieMeJson.user.id, regJson.user.id);
+        assert.ok(cookieMeJson.token);
+
+        const logoutRes = await fetch(`http://127.0.0.1:${port2}/api/auth/logout`, {
+          method: 'POST',
+          headers: { Cookie: cookiePair },
+        });
+        assert.equal(logoutRes.status, 200);
+        const logoutCookie = logoutRes.headers.get('set-cookie') || '';
+        assert.ok(logoutCookie.includes('Max-Age=0'));
+      } finally {
+        await new Promise<void>((resolve) => srv2.close(() => resolve()));
+      }
     } finally {
+      delete process.env.DISABLE_R2;
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });

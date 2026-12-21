@@ -270,8 +270,10 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
                     <g
                       key={pt.term}
                       className="cursor-pointer"
+                      onClick={() => setHoveredTerm(pt.term)}
                       onMouseEnter={() => setHoveredTerm(pt.term)}
                       onFocus={() => setHoveredTerm(pt.term)}
+                      aria-label={`${pt.term}: ${pt.avg}% average, GPA ${pt.gpa.toFixed(2)}`}
                       tabIndex={0}
                     >
                       <circle
@@ -307,7 +309,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
 
               <div className="border-t border-[#E5DFD3] pt-4 grid grid-cols-3 gap-3 text-xs">
                 {termSeries.map((t) => (
-                  <div key={t.term} className="rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] px-3 py-2.5">
+                  <div key={t.term} className="rounded-xl bg-[#FAF8F4] px-3 py-2.5">
                     <div className="font-semibold text-[#1E293B]">{t.term}</div>
                     {t.count === 0 ? (
                       <div className="text-[#526071] mt-1">No scores</div>

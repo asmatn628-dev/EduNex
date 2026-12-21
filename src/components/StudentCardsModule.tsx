@@ -568,8 +568,8 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                       <div className="font-display text-base font-semibold">
                         {bundle.institute.name}
                       </div>
-                      <div className="text-[11px] text-[#D4A373]">
-                        STUDENT IDENTITY CARD · {bundle.institute.academicYear}
+                      <div className="text-[11px] font-medium text-[#D4A373]">
+                        Student Identity Card · {bundle.institute.academicYear}
                       </div>
                     </div>
                     <img

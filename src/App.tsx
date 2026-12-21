@@ -37,7 +37,7 @@ import { PayrollModule } from './components/PayrollModule';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StudentCardsModule } from './components/StudentCardsModule';
 import { SubjectsModule } from './components/SubjectsModule';
-import { signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth } from './firebase';
 import {
   loadBundleFromFirestore,
@@ -138,6 +138,45 @@ export default function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeTabRef = useRef<NavTab>(activeTab);
   activeTabRef.current = activeTab;
+  const explicitLogoutRef = useRef(false);
+
+  const attemptSilentGoogleRecovery = useCallback(async (preferredInstituteId?: string) => {
+    try {
+      const fbUser = auth.currentUser;
+      if (!fbUser || explicitLogoutRef.current) return null;
+      const idToken = await fbUser.getIdToken();
+      if (!idToken) return null;
+      const res = await fetch('/api/auth/firebase-google', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idToken,
+          ...(preferredInstituteId ? { instituteId: preferredInstituteId } : {}),
+        }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json().catch(() => null)) as {
+        matched?: boolean;
+        requiresInstituteSelection?: boolean;
+        token?: string;
+        user?: SessionUser;
+        institute?: Institute;
+      } | null;
+      if (
+        data?.matched &&
+        !data.requiresInstituteSelection &&
+        data.token &&
+        data.user &&
+        data.institute
+      ) {
+        return { token: data.token, user: data.user, institute: data.institute };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -217,6 +256,7 @@ export default function App() {
         if (queue.length > 0) {
           const res = await fetch('/api/institute/sync', {
             method: 'POST',
+            credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${authToken}`,
@@ -246,13 +286,42 @@ export default function App() {
               ? `?version=${encodeURIComponent(bundleRef.current.syncVersion)}`
               : '';
           const res = await fetch(`/api/institute/bundle${currentVersion}`, {
+            credentials: 'include',
             headers: { Authorization: `Bearer ${authToken}` },
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             if (res.status === 401 && queue.length === 0) {
+              const recovered = await attemptSilentGoogleRecovery(currentUser.instituteId);
+              if (recovered) {
+                setToken(recovered.token);
+                tokenRef.current = recovered.token;
+                setUser(recovered.user);
+                saveSavedSession({
+                  token: recovered.token,
+                  user: recovered.user,
+                  institute: recovered.institute,
+                  authMode: 'server',
+                  activeTab: activeTabRef.current,
+                  savedAt: new Date().toISOString(),
+                });
+                const retryRes = await fetch(`/api/institute/bundle${currentVersion}`, {
+                  credentials: 'include',
+                  headers: { Authorization: `Bearer ${recovered.token}` },
+                });
+                if (retryRes.ok) {
+                  const retryData = await retryRes.json().catch(() => null);
+                  if (retryData && !(retryData as { unchanged?: boolean }).unchanged) {
+                    const fresh = retryData as InstituteBundle;
+                    saveCachedBundle(recovered.user.instituteId, recovered.user.id, fresh);
+                    setBundle(fresh);
+                  }
+                  return;
+                }
+              }
               clearSavedSession();
               setToken(null);
+              tokenRef.current = null;
               setUser(null);
               bundleRef.current = null;
               setBundle(null);
@@ -288,56 +357,131 @@ export default function App() {
         setSyncing(false);
       }
     },
-    []
+    [attemptSilentGoogleRecovery]
   );
 
-  // Silently validate & sliding-refresh restored server session on startup
+  // Silently validate & sliding-refresh saved session (or restore via HttpOnly cookie / Firebase Auth)
   useEffect(() => {
     const restored = initialSessionRef.current;
-    if (!restored || restored.authMode !== 'server' || !navigator.onLine) return;
+    if (!navigator.onLine) return;
     let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch('/api/auth/me', {
-          headers: { Authorization: `Bearer ${restored.token}` },
-        });
-        if (cancelled) return;
-        if (res.status === 401) {
-          clearSavedSession();
-          setToken(null);
-          setUser(null);
-          bundleRef.current = null;
-          setBundle(null);
-          setPendingQueue([]);
-          return;
+
+    const restoreSessionPayload = (data: {
+      token?: string;
+      user?: SessionUser;
+      institute?: Institute;
+    }) => {
+      if (!data.user || !data.token) return;
+      const inst = data.institute ?? restored?.institute;
+      setToken(data.token);
+      tokenRef.current = data.token;
+      setUser(data.user);
+      setAuthMode('server');
+      authModeRef.current = 'server';
+      saveSavedSession({
+        token: data.token,
+        user: data.user,
+        institute: inst,
+        authMode: 'server',
+        activeTab: activeTabRef.current,
+        savedAt: new Date().toISOString(),
+      });
+      if (!bundleRef.current) {
+        const cached = loadCachedBundle(data.user.instituteId, data.user.id);
+        if (cached) {
+          bundleRef.current = cached;
+          setBundle(cached);
         }
-        if (!res.ok) return;
-        const data = (await res.json().catch(() => null)) as {
-          token?: string;
-          user?: SessionUser;
-          institute?: Institute;
-        } | null;
-        if (!data?.user) return;
-        const nextToken = data.token || restored.token;
-        setToken(nextToken);
-        tokenRef.current = nextToken;
-        setUser(data.user);
-        saveSavedSession({
-          token: nextToken,
-          user: data.user,
-          institute: data.institute ?? restored.institute,
-          authMode: 'server',
-          activeTab: activeTabRef.current,
-          savedAt: new Date().toISOString(),
-        });
-      } catch {
-        // Offline or transient network error — keep restored session active
       }
-    })();
+    };
+
+    if (restored && restored.authMode === 'server') {
+      (async () => {
+        try {
+          const res = await fetch('/api/auth/me', {
+            credentials: 'include',
+            headers: { Authorization: `Bearer ${restored.token}` },
+          });
+          if (cancelled) return;
+          if (res.status === 401) {
+            const recovered = await attemptSilentGoogleRecovery(restored.user.instituteId);
+            if (cancelled) return;
+            if (recovered) {
+              restoreSessionPayload(recovered);
+              return;
+            }
+            clearSavedSession();
+            setToken(null);
+            tokenRef.current = null;
+            setUser(null);
+            bundleRef.current = null;
+            setBundle(null);
+            setPendingQueue([]);
+            return;
+          }
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as {
+            token?: string;
+            user?: SessionUser;
+            institute?: Institute;
+          } | null;
+          if (!data?.user) return;
+          restoreSessionPayload({
+            token: data.token || restored.token,
+            user: data.user,
+            institute: data.institute,
+          });
+        } catch {
+          // Offline or transient network error — keep restored session active
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (!restored) {
+      let unsubscribeAuth: (() => void) | undefined;
+      (async () => {
+        try {
+          const cookieRes = await fetch('/api/auth/me', {
+            credentials: 'include',
+          });
+          if (!cancelled && cookieRes.ok) {
+            const cookieData = (await cookieRes.json().catch(() => null)) as {
+              token?: string;
+              user?: SessionUser;
+              institute?: Institute;
+            } | null;
+            if (cookieData?.user && cookieData?.token && !explicitLogoutRef.current) {
+              restoreSessionPayload(cookieData);
+              return;
+            }
+          }
+        } catch {
+          // Ignore cookie probe failure and check Firebase auth persistence
+        }
+
+        if (cancelled || tokenRef.current || explicitLogoutRef.current) return;
+        unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
+          if (cancelled || tokenRef.current || explicitLogoutRef.current || !fbUser) return;
+          const recovered = await attemptSilentGoogleRecovery();
+          if (!cancelled && !tokenRef.current && !explicitLogoutRef.current && recovered) {
+            restoreSessionPayload(recovered);
+          }
+        });
+      })();
+
+      return () => {
+        cancelled = true;
+        if (unsubscribeAuth) unsubscribeAuth();
+      };
+    }
+
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attemptSilentGoogleRecovery]);
 
   // Persist active tab in saved session
   useEffect(() => {
@@ -378,6 +522,7 @@ export default function App() {
     institute: Institute;
     authMode?: 'firebase' | 'server';
   }) => {
+    explicitLogoutRef.current = false;
     const nextMode = payload.authMode || 'server';
     setAuthMode(nextMode);
     authModeRef.current = nextMode;
@@ -407,6 +552,8 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    explicitLogoutRef.current = true;
+    void fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     if (authMode === 'firebase' || auth.currentUser) {
       void signOut(auth).catch(() => {});
     }

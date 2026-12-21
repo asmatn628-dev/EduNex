@@ -43,7 +43,9 @@ import { phonesMatch } from './src/utils/credentials.ts';
 dotenv.config();
 
 const PORT = 3000;
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days persistent login session
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 90; // 90 days persistent login session
+const SESSION_COOKIE_NAME = 'edunex_sid';
+const SESSION_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 90;
 const RUNTIME_DEPLOY_ID =
   process.env.EDUNEX_RUNTIME_DEPLOY_ID ||
   process.env.VERCEL_DEPLOYMENT_ID ||
@@ -153,38 +155,58 @@ async function resolveVersionPayload() {
   };
 }
 
-function resolvePersistentSessionSecret(): string {
-  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
-    return process.env.SESSION_SECRET;
+function deriveDeterministicSessionSecret(): string {
+  const parts: string[] = [];
+  if (process.env.R2_SYNC_TOKEN) {
+    parts.push(process.env.R2_SYNC_TOKEN.trim());
   }
-  const candidates = [
+  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  try {
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, string>;
+      parts.push(
+        cfg.projectId || '',
+        cfg.appId || '',
+        cfg.apiKey || '',
+        cfg.firestoreDatabaseId || ''
+      );
+    }
+  } catch {
+    // Ignore config read issues
+  }
+  return crypto
+    .createHmac('sha256', 'edunex-persistent-session-key-v1')
+    .update(parts.filter(Boolean).join('|') || 'edunex-default-session-seed')
+    .digest('hex');
+}
+
+function resolveSessionSecrets(): { primary: string; verifyKeys: string[] } {
+  const primary =
+    process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+      ? process.env.SESSION_SECRET
+      : deriveDeterministicSessionSecret();
+
+  const keys = new Set<string>([primary]);
+  const legacyPaths = [
     path.resolve(process.cwd(), 'data', '.session_secret'),
     '/tmp/campus-data/.session_secret',
   ];
-  for (const filePath of candidates) {
+  for (const filePath of legacyPaths) {
     try {
       if (fs.existsSync(filePath)) {
         const existing = fs.readFileSync(filePath, 'utf8').trim();
-        if (existing.length >= 32) return existing;
+        if (existing.length >= 32) {
+          keys.add(existing);
+        }
       }
     } catch {
-      // Try next path
+      // Ignore unreadable legacy file
     }
   }
-  const generated = crypto.randomBytes(32).toString('hex');
-  for (const filePath of candidates) {
-    try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, generated, { mode: 0o600 });
-      return generated;
-    } catch {
-      // Try fallback path
-    }
-  }
-  return generated;
+  return { primary, verifyKeys: Array.from(keys) };
 }
 
-const SESSION_SECRET = resolvePersistentSessionSecret();
+const { primary: SESSION_SECRET, verifyKeys: VERIFY_SESSION_SECRETS } = resolveSessionSecrets();
 
 interface TokenPayload {
   uid: string;
@@ -213,14 +235,23 @@ function signToken(payload: TokenPayload): string {
   return `${encoded}.${sig}`;
 }
 
+function matchesAnySecret(encoded: string, sig: string): boolean {
+  const a = Buffer.from(sig);
+  for (const secret of VERIFY_SESSION_SECRETS) {
+    const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+    const b = Buffer.from(expectedSig);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function verifyToken(token: string): TokenPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  if (!matchesAnySecret(encoded, sig)) return null;
   try {
     const decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload;
     if (!decoded || typeof decoded.uid !== 'string' || typeof decoded.exp !== 'number') return null;
@@ -246,10 +277,7 @@ function verifySelectionToken(token: string): SelectionTokenPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  if (!matchesAnySecret(encoded, sig)) return null;
   try {
     const decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SelectionTokenPayload;
     if (
@@ -265,6 +293,55 @@ function verifySelectionToken(token: string): SelectionTokenPayload | null {
   } catch {
     return null;
   }
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!name) continue;
+    try {
+      out[name] = decodeURIComponent(val);
+    } catch {
+      out[name] = val;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const protoHeader = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || protoHeader.includes('https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}`,
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+    ...(secure ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+    ...(secure ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
 function mapMutationToShard(type: PendingSyncMutation['type']): R2ShardName {
@@ -296,7 +373,9 @@ function mapMutationToShard(type: PendingSyncMutation['type']): R2ShardName {
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+  const token = bearerToken || cookieToken;
   if (!token) {
     res.status(401).json({ error: 'Authentication required' });
     return;
@@ -538,6 +617,7 @@ export function createApiApp() {
       role: newUser.role,
       exp: Date.now() + SESSION_TTL_MS,
     });
+    setSessionCookie(req, res, token);
     res.json({ token, user: toSessionUser(newUser), institute: newInstitute });
   });
 
@@ -624,6 +704,7 @@ export function createApiApp() {
       role: chosen.user.role,
       exp: Date.now() + SESSION_TTL_MS,
     });
+    setSessionCookie(req, res, token);
     res.json({
       token,
       user: toSessionUser(chosen.user),
@@ -669,6 +750,7 @@ export function createApiApp() {
       role: matchedUser.role,
       exp: Date.now() + SESSION_TTL_MS,
     });
+    setSessionCookie(req, res, token);
     res.json({
       token,
       user: toSessionUser(matchedUser),
@@ -832,7 +914,7 @@ export function createApiApp() {
           role: chosen.user.role,
           exp: Date.now() + SESSION_TTL_MS,
         });
-
+        setSessionCookie(req, res, token);
         res.json({
           matched: true,
           token,
@@ -880,6 +962,7 @@ export function createApiApp() {
       email: fbUser.email || '',
       displayName: fbUser.displayName || fbUser.email || 'Campus User',
     });
+    setSessionCookie(req, res, token);
     res.json({ token });
   });
 
@@ -899,7 +982,13 @@ export function createApiApp() {
           }
         : {}),
     });
+    setSessionCookie(req, res, refreshedToken);
     res.json({ token: refreshedToken, user: toSessionUser(user), institute: institute || undefined });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   // Role-scoped multi-institute workspace data bundle (supports ?version= conditional check)

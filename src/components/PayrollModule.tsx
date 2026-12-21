@@ -117,7 +117,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            Faculty Check-In Attention · Monthly Compensation Ledger · Staff Leave Workflow
+            Daily Faculty Check-In · Monthly Compensation Ledger · Staff Leave Workflow
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
             Teachers Payroll & Attendance
@@ -127,9 +127,10 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
         <div className="flex flex-wrap items-center gap-3">
           <input
             type="month"
+            aria-label="Payroll month"
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
-            className="rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332]"
+            className="rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[40px]"
           />
           {effectiveRole === 'teacher' && activeTeacherId && (
             <>
@@ -269,17 +270,19 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
         </div>
 
         <div className="mt-4 divide-y divide-[#E5DFD3]">
-          {bundle.teachers.length === 0 ? (
+          {visibleTeachers.length === 0 ? (
             <div className="py-6 text-center text-xs text-[#526071]">
               No faculty members added yet. Add teachers in Manage Campus to track daily check-ins.
             </div>
           ) : (
-            bundle.teachers.map((tch) => {
+            visibleTeachers.map((tch) => {
             const log = bundle.teacherAttendance.find(
               (a) => a.teacherId === tch.id && a.date === today
             );
             const fallbackLog =
-              log || bundle.teacherAttendance.find((a) => a.teacherId === tch.id);
+              !log
+                ? bundle.teacherAttendance.find((a) => a.teacherId === tch.id)
+                : undefined;
 
             return (
               <div
@@ -292,7 +295,11 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                     <div className="text-sm font-semibold text-[#1E293B]">{tch.fullName}</div>
                     <div className="text-xs text-[#526071]">
                       {tch.employeeNo} · {tch.department}
-                      {fallbackLog?.checkInTime ? ` · Checked in ${fallbackLog.checkInTime}` : ''}
+                      {log?.checkInTime
+                        ? ` · Checked in ${log.checkInTime}`
+                        : fallbackLog
+                        ? ` · Last log ${fallbackLog.date} (${fallbackLog.status})`
+                        : ''}
                     </div>
                   </div>
                 </div>
@@ -311,7 +318,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                           })
                         }
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
-                          fallbackLog?.status === st
+                          log?.status === st
                             ? 'bg-[#1B4332] text-[#FAF8F4]'
                             : 'text-[#526071] hover:text-[#1E293B]'
                         }`}
@@ -322,7 +329,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
                   </div>
                 ) : (
                   <span className="text-xs font-semibold text-[#1B4332] capitalize">
-                    {fallbackLog?.status || 'Scheduled'}
+                    {log?.status || 'Scheduled'}
                   </span>
                 )}
               </div>
