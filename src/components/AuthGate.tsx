@@ -91,7 +91,7 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     label: 'Admin',
     portalTitle: 'Principal & Administrator Portal',
     identifierLabel: 'Registered Admin Phone Number',
-    identifierPlaceholder: '+15550101234',
+    identifierPlaceholder: '03001234567',
     heroSummary:
       'Full institutional oversight: configure classes and sections, onboard teachers and students, manage fee ledgers, and run faculty payroll.',
     steps: [
@@ -108,7 +108,7 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     label: 'Teacher',
     portalTitle: 'Faculty & Teacher Portal',
     identifierLabel: 'Registered Faculty Phone Number',
-    identifierPlaceholder: '+15550131000',
+    identifierPlaceholder: '03001234567',
     heroSummary:
       'Mark daily classroom attendance, assign homework, record term grades, export student report cards, and view monthly payslips.',
     steps: [
@@ -134,7 +134,7 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     label: 'Parent',
     portalTitle: 'Parent & Guardian Portal',
     identifierLabel: 'Registered Guardian Phone Number',
-    identifierPlaceholder: '+15550181000',
+    identifierPlaceholder: '03001234567',
     heroSummary:
       'Follow your child’s daily attendance alerts, exam marks, homework deadlines, tuition fee invoices, and printable report cards.',
     steps: [
@@ -161,7 +161,7 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     label: 'Student',
     portalTitle: 'Student Portal',
     identifierLabel: 'Registered Student Phone Number',
-    identifierPlaceholder: '+15550191000',
+    identifierPlaceholder: '03001234567',
     heroSummary:
       'Check daily attendance records, homework assignments, upcoming school notices, exam report cards, and your digital Student ID card.',
     steps: [
@@ -1128,7 +1128,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                           required
                           value={newAdminPhone}
                           onChange={(e) => setNewAdminPhone(e.target.value)}
-                          placeholder="+15550101234"
+                          placeholder="03001234567"
                           className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[42px]"
                         />
                       </div>

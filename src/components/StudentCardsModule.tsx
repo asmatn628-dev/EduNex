@@ -429,7 +429,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                 required
                 value={studentPhone}
                 onChange={(e) => setStudentPhone(e.target.value)}
-                placeholder="+16175550199"
+                placeholder="03001234567"
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
               />
             </div>
@@ -455,7 +455,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
                 required
                 value={guardianPhone}
                 onChange={(e) => setGuardianPhone(e.target.value)}
-                placeholder="+16175550188"
+                placeholder="03001234567"
                 className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
               />
             </div>

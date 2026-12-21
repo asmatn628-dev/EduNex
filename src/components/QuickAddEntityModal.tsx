@@ -699,7 +699,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                     required
                     value={tchPhone}
                     onChange={(e) => setTchPhone(e.target.value)}
-                    placeholder="+923001234567"
+                    placeholder="03001234567"
                     className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                   />
                 </div>
@@ -930,7 +930,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       type="text"
                       value={stuPhone}
                       onChange={(e) => setStuPhone(e.target.value)}
-                      placeholder="+923001112233"
+                      placeholder="03001234567"
                       className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                     />
                   </div>
@@ -972,7 +972,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       required
                       value={stuGuardianPhone}
                       onChange={(e) => setStuGuardianPhone(e.target.value)}
-                      placeholder="+923009998877"
+                      placeholder="03001234567"
                       className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                     />
                   </div>
