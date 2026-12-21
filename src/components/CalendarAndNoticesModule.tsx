@@ -637,7 +637,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 
           {/* Calendar + Announcements Split */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-6">
+            <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E5DFD3] p-4 sm:p-6">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-display text-lg font-semibold text-[#1E293B]">{monthLabel}</h2>
                 <div className="flex items-center gap-1.5">
@@ -688,7 +688,12 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
               <div key={`cal-grid-${monthPrefix}`} className="grid grid-cols-7 gap-1 animate-fade-in">
                 {calendarCells.map((cell, idx) => {
                   if (!cell.day || !cell.iso) {
-                    return <div key={`empty-${idx}`} className="h-20 rounded-xl bg-[#FAF8F4]/50" />;
+                    return (
+                      <div
+                        key={`empty-${idx}`}
+                        className="h-12 sm:h-auto sm:min-h-[72px] rounded-xl bg-[#FAF8F4]/50"
+                      />
+                    );
                   }
                   const dayEvents = bundle.calendarEvents.filter((e) => e.date === cell.iso);
                   const isSunday = isSundayIso(cell.iso);
@@ -700,7 +705,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                       type="button"
                       key={cell.iso}
                       onClick={() => setSelectedDate((prev) => (prev === cell.iso ? null : cell.iso!))}
-                      className={`min-h-[76px] rounded-xl border p-1.5 flex flex-col text-left transition-colors ${
+                      className={`h-12 sm:h-auto sm:min-h-[72px] rounded-xl border px-1 py-1.5 sm:p-1.5 flex flex-col items-center sm:items-stretch justify-start text-center sm:text-left transition-colors ${
                         isSelected
                           ? 'border-[#1B4332] bg-[#F3EFE6]/70 ring-1 ring-[#1B4332]/30'
                           : isToday
@@ -711,7 +716,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                       }`}
                     >
                       <span
-                        className={`font-mono text-[11px] font-semibold tabular-nums ${
+                        className={`font-mono text-xs sm:text-[11px] leading-none sm:leading-normal font-semibold tabular-nums ${
                           isToday
                             ? 'text-[#1B4332] underline decoration-[#1B4332]/60'
                             : isSunday
@@ -721,7 +726,34 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
                       >
                         {cell.day}
                       </span>
-                      <div className="mt-1 space-y-1 w-full">
+
+                      {/* Compact mobile indicators (prevents pill truncation on narrow columns) */}
+                      <div className="mt-1.5 flex items-center justify-center gap-0.5 sm:hidden min-h-[10px]">
+                        {isSunday && !hasHolidayEvent && (
+                          <span
+                            title="Sunday — Default Weekly Holiday"
+                            className="text-[9px] leading-none font-semibold text-[#1B4332]"
+                          >
+                            Off
+                          </span>
+                        )}
+                        {dayEvents.slice(0, 3).map((ev) => (
+                          <span
+                            key={ev.id}
+                            title={ev.title}
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              ev.category === 'exam'
+                                ? 'bg-red-600'
+                                : ev.category === 'holiday'
+                                ? 'bg-emerald-600'
+                                : 'bg-[#1B4332]'
+                            }`}
+                          />
+                        ))}
+                      </div>
+
+                      {/* Full desktop event & holiday pills */}
+                      <div className="hidden sm:block mt-1 space-y-1 w-full">
                         {isSunday && !hasHolidayEvent && (
                           <div
                             title="Sunday — Default Weekly Holiday"
