@@ -120,9 +120,7 @@ export function buildWhatsAppLink(phone: string, message: string): string {
 }
 
 export function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(amount);
+  const rounded = Math.round(Number(amount) || 0);
+  const formatted = Math.abs(rounded).toLocaleString('en-US');
+  return rounded < 0 ? `-Rs ${formatted}` : `Rs ${formatted}`;
 }

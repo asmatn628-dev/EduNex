@@ -295,7 +295,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#526071] mb-1">Amount ($)</label>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Amount (Rs)</label>
               <input
                 type="number"
                 min={1}
@@ -375,7 +375,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           <div>
             <div className="flex items-center justify-between gap-2 mb-1">
               <label className="block text-xs font-medium text-[#526071]">
-                Payment Amount ($)
+                Payment Amount (Rs)
               </label>
               {payingRemaining > 0 && (
                 <div className="flex items-center gap-2 text-[11px] font-semibold">

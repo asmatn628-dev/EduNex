@@ -159,12 +159,13 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   // Student form state
   const [showStudentForm, setShowStudentForm] = useState(false);
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [stuPresetSectionId, setStuPresetSectionId] = useState<string | null>(null);
   const [stuSearch, setStuSearch] = useState('');
   const [stuFilterClassId, setStuFilterClassId] = useState('all');
   const [stuFullName, setStuFullName] = useState('');
   const [stuAdmissionNo, setStuAdmissionNo] = useState('');
-  const [stuGradeLevel, setStuGradeLevel] = useState(bundle.classes[0]?.gradeLevel || '');
-  const [stuClassId, setStuClassId] = useState(bundle.classes[0]?.id || '');
+  const [stuGradeLevel, setStuGradeLevel] = useState('');
+  const [stuClassId, setStuClassId] = useState('');
   const [stuRollNo, setStuRollNo] = useState('01');
   const [stuPhone, setStuPhone] = useState('');
   const [stuGuardianName, setStuGuardianName] = useState('');
@@ -528,17 +529,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
   const studentSectionOptions = useMemo(() => {
     const g = stuGradeLevel.trim().toLowerCase();
-    if (!g) return bundle.classes;
+    if (!g) return [];
     return bundle.classes.filter(
       (c) => (c.gradeLevel || '').trim().toLowerCase() === g
     );
   }, [bundle.classes, stuGradeLevel]);
 
   const openCreateStudent = (preselectedClassId?: string) => {
-    const targetCls =
-      (preselectedClassId && bundle.classes.find((c) => c.id === preselectedClassId)) ||
-      bundle.classes[0];
+    const targetCls = preselectedClassId
+      ? bundle.classes.find((c) => c.id === preselectedClassId)
+      : undefined;
     setEditingStudentId(null);
+    setStuPresetSectionId(targetCls ? targetCls.id : null);
     setStuFullName('');
     setStuAdmissionNo('');
     setStuGradeLevel(targetCls?.gradeLevel || '');
@@ -560,9 +562,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const openEditStudent = (stu: StudentRecord) => {
     const stuCls = bundle.classes.find((c) => c.id === stu.classId);
     setEditingStudentId(stu.id);
+    setStuPresetSectionId(null);
     setStuFullName(stu.fullName);
     setStuAdmissionNo(stu.admissionNo);
-    setStuGradeLevel(stuCls?.gradeLevel || bundle.classes[0]?.gradeLevel || '');
+    setStuGradeLevel(stuCls?.gradeLevel || '');
     setStuClassId(stu.classId);
     setStuRollNo(stu.rollNo);
     setStuPhone(stu.phone || '');
@@ -575,14 +578,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setShowStudentForm(true);
   };
 
-  const selectedStuClass = bundle.classes.find((c) => c.id === stuClassId) || bundle.classes[0];
-  const previewStuTempPw = stuFullName.trim()
-    ? buildStudentTempPassword(
-        selectedStuClass?.gradeLevel || 'Grade 10',
-        stuRollNo || '01',
-        stuFullName
-      )
-    : '';
+  const selectedStuClass = bundle.classes.find((c) => c.id === stuClassId) || null;
+  const presetStuClass = stuPresetSectionId
+    ? bundle.classes.find((c) => c.id === stuPresetSectionId) || null
+    : null;
+  const previewStuTempPw =
+    stuFullName.trim() && (selectedStuClass || stuGradeLevel.trim())
+      ? buildStudentTempPassword(
+          selectedStuClass?.gradeLevel || stuGradeLevel || 'Grade 10',
+          stuRollNo || '01',
+          stuFullName
+        )
+      : '';
   const previewParentTempPw = stuGuardianName.trim()
     ? buildParentTempPassword(
         selectedStuClass?.gradeLevel || 'Grade 10',
@@ -1168,7 +1175,16 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-2 text-xs font-semibold text-[#FAF8F4]"
                           >
                             <Users className="w-3.5 h-3.5" />
-                            <span>Manage Students ({studentCount})</span>
+                            <span>Students ({studentCount})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openCreateStudent(cls.id)}
+                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#1B4332]/30 bg-white hover:bg-[#FAF8F4] px-3 py-2 text-xs font-semibold text-[#1B4332]"
+                            title={`Add student directly to ${cls.name}`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Student</span>
                           </button>
                           <button
                             type="button"
@@ -1781,7 +1797,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             <button
               type="button"
               disabled={bundle.classes.length === 0}
-              onClick={() => openCreateStudent()}
+              onClick={() =>
+                openCreateStudent(stuFilterClassId !== 'all' ? stuFilterClassId : undefined)
+              }
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
@@ -2105,7 +2123,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Base Salary ($)
+                    Base Salary (Rs)
                   </label>
                   <input
                     type="number"
@@ -2118,7 +2136,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Allowances ($)
+                    Allowances (Rs)
                   </label>
                   <input
                     type="number"
@@ -2130,7 +2148,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Deductions ($)
+                    Deductions (Rs)
                   </label>
                   <input
                     type="number"
@@ -2470,11 +2488,15 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             : 'Enroll Student & Provision Login'
         }
         subtitle={
-          previewStuTempPw
+          presetStuClass
+            ? `Auto-selected for ${presetStuClass.name}${
+                previewStuTempPw ? ` · Student Temp: ${previewStuTempPw}` : ''
+              }`
+            : previewStuTempPw
             ? `Temp Passwords → Student: ${previewStuTempPw}${
                 previewParentTempPw ? ` · Parent: ${previewParentTempPw}` : ''
               }`
-            : 'Student and Guardian login portals provision automatically with temporary passwords.'
+            : 'Select Class and Section separately, or add directly inside any section to auto-select.'
         }
         size="xl"
       >
@@ -2501,13 +2523,18 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 onChange={(e) => {
                   const nextGrade = e.target.value;
                   setStuGradeLevel(nextGrade);
-                  const firstSec = bundle.classes.find(
-                    (c) => (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
-                  );
-                  setStuClassId(firstSec ? firstSec.id : '');
+                  setStuPresetSectionId(null);
+                  const matchingSecs = nextGrade
+                    ? bundle.classes.filter(
+                        (c) =>
+                          (c.gradeLevel || '').trim().toLowerCase() === nextGrade.toLowerCase()
+                      )
+                    : [];
+                  setStuClassId(matchingSecs.length === 1 ? matchingSecs[0].id : '');
                 }}
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
               >
+                <option value="">Select Class</option>
                 {studentClassGrades.map((g) => (
                   <option key={g} value={g}>
                     {g}
@@ -2519,18 +2546,28 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
               <select
                 required
+                disabled={!stuGradeLevel}
                 value={stuClassId}
-                onChange={(e) => setStuClassId(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                onChange={(e) => {
+                  setStuClassId(e.target.value);
+                  setStuPresetSectionId(null);
+                }}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white disabled:bg-[#F3EFE6]/60 px-3 py-2 text-sm"
               >
-                {studentSectionOptions.length === 0 ? (
-                  <option value="">No sections in {stuGradeLevel || 'class'}</option>
+                {!stuGradeLevel ? (
+                  <option value="">Select Class First</option>
+                ) : studentSectionOptions.length === 0 ? (
+                  <option value="">No sections in {stuGradeLevel}</option>
                 ) : (
-                  studentSectionOptions.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      Sec {c.section} ({c.name})
-                    </option>
-                  ))
+                  <>
+                    <option value="">Select Section</option>
+                    {studentSectionOptions.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.section}
+                        {c.room ? ` (${c.room})` : ''}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </div>

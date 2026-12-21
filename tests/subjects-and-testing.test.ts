@@ -6,7 +6,7 @@ import type { InstituteDataBucket, PersistedStore, StoredUser } from '../server/
 import { applyOptimisticMutation } from '../src/services/offlineSync.ts';
 import type { InstituteBundle, PendingSyncMutation } from '../src/types/school.ts';
 import { coalesceMutationQueue, compactRecord, packTable, unpackTable } from '../src/utils/compact.ts';
-import { computeLetterAndGpa, computeStudentGpaSummary } from '../src/utils/grading.ts';
+import { computeLetterAndGpa, computeStudentGpaSummary, formatCurrency } from '../src/utils/grading.ts';
 import {
   DEFAULT_SECTION_SUBJECTS,
   getAllSectionSubjects,
@@ -400,6 +400,12 @@ describe('Grading & GPA computation', () => {
     assert.equal(summary.averagePercentage, 90);
     assert.equal(summary.gpa, 3.5);
     assert.equal(summary.letterGrade, 'A-');
+  });
+
+  it('formats currency amounts in Rs instead of dollars', () => {
+    assert.equal(formatCurrency(1450), 'Rs 1,450');
+    assert.equal(formatCurrency(0), 'Rs 0');
+    assert.equal(formatCurrency(-250), '-Rs 250');
   });
 });
 

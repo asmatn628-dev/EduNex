@@ -789,7 +789,7 @@ export default function App() {
           return {
             variant: 'save',
             title: 'Record Fee Payment?',
-            description: `Record a payment of $${Number(p.paymentAmount || 0)} via ${String(
+            description: `Record a payment of Rs ${Number(p.paymentAmount || 0)} via ${String(
               p.paymentMethod || 'payment'
             )}?`,
             confirmLabel: 'Save Payment',

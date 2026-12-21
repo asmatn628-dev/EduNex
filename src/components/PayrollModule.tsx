@@ -612,7 +612,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-medium text-[#526071] mb-1">
-                  Base Salary ($)
+                  Base Salary (Rs)
                 </label>
                 <input
                   type="number"
@@ -629,7 +629,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#526071] mb-1">
-                  Allowances ($)
+                  Allowances (Rs)
                 </label>
                 <input
                   type="number"
@@ -646,7 +646,7 @@ export const PayrollModule: React.FC<PayrollModuleProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#526071] mb-1">
-                  Deductions ($)
+                  Deductions (Rs)
                 </label>
                 <input
                   type="number"
