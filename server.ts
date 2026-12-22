@@ -18,6 +18,7 @@ import {
   DEFAULT_ESHEET_COLORS,
   ESHEET_META,
   normalizeHexColor,
+  validatePublicEsheetInstituteName,
   type EsheetSubject,
 } from './src/utils/esheet.ts';
 import {
@@ -789,10 +790,16 @@ export function createApiApp() {
     message: 'Too many test notifications sent. Please wait a few minutes.',
     keyFn: (req) => `push-test:${req.authUser?.id || getClientIp(req)}`,
   });
+  const publicEsheetLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 25,
+    message: 'Download limit reached for now. Please wait a few minutes and try again.',
+    keyFn: (req) => `public-esheet:${getClientIp(req)}`,
+  });
 
   const defaultJsonParser = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/marks/detect-sheet') {
+    if (req.path === '/api/marks/detect-sheet' || req.path.startsWith('/api/esheet/')) {
       next();
       return;
     }
@@ -2785,6 +2792,141 @@ export function createApiApp() {
       res.status(500).json({ error: 'Unable to retrieve file.' });
     }
   });
+
+  function parseValidatedLogoDataUrl(raw: unknown): {
+    logo: { buffer: Buffer; mimeType: string } | null;
+    error?: string;
+  } {
+    if (typeof raw !== 'string' || !raw.trim()) {
+      return { logo: null };
+    }
+    if (!raw.startsWith('data:image/')) {
+      return { logo: null, error: 'Logo must be a valid PNG or JPEG image.' };
+    }
+    const match = raw.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=\s]+)$/);
+    if (!match) {
+      return { logo: null, error: 'Only PNG and JPEG logos are supported.' };
+    }
+    const rawBuf = Buffer.from(match[2], 'base64');
+    if (rawBuf.length === 0 || rawBuf.length > 2 * 1024 * 1024) {
+      return { logo: null, error: 'Logo image must be under 2 MB.' };
+    }
+    const isPng =
+      rawBuf.length >= 8 &&
+      rawBuf[0] === 0x89 &&
+      rawBuf[1] === 0x50 &&
+      rawBuf[2] === 0x4e &&
+      rawBuf[3] === 0x47 &&
+      rawBuf[4] === 0x0d &&
+      rawBuf[5] === 0x0a &&
+      rawBuf[6] === 0x1a &&
+      rawBuf[7] === 0x0a;
+    const isJpeg = rawBuf.length >= 3 && rawBuf[0] === 0xff && rawBuf[1] === 0xd8 && rawBuf[2] === 0xff;
+    if (!isPng && !isJpeg) {
+      return { logo: null, error: 'Logo file content does not match a valid PNG or JPEG image.' };
+    }
+    return {
+      logo: { buffer: rawBuf, mimeType: isPng ? 'image/png' : 'image/jpeg' },
+    };
+  }
+
+  // Public E-Sheet catalog & PDF generator (accessible to everyone without sign-in)
+  app.get('/api/esheet/public/status', (_req, res) => {
+    res.json({
+      sheets: (['science', 'maths'] as const).map((id) => ({
+        id,
+        title: ESHEET_META[id].title,
+        subtitle: ESHEET_META[id].subtitle,
+        pages: ESHEET_META[id].pages,
+        paperSize: ESHEET_META[id].paperSize,
+      })),
+    });
+  });
+
+  app.post(
+    '/api/esheet/public/:subject/download',
+    publicEsheetLimiter,
+    express.json({ limit: '4mb' }),
+    async (req, res) => {
+      try {
+        const rawSubject = String(req.params.subject || '').trim().toLowerCase();
+        if (rawSubject !== 'science' && rawSubject !== 'maths') {
+          res.status(400).json({ error: 'Invalid E-Sheet subject. Choose science or maths.' });
+          return;
+        }
+        const subject = rawSubject as EsheetSubject;
+
+        const body = (req.body || {}) as {
+          instituteName?: unknown;
+          phone1?: unknown;
+          phone2?: unknown;
+          showPhone?: unknown;
+          showLogo?: unknown;
+          primaryColor?: unknown;
+          secondaryColor?: unknown;
+          accentColor?: unknown;
+          logoDataUrl?: unknown;
+        };
+
+        const nameCheck = validatePublicEsheetInstituteName(
+          typeof body.instituteName === 'string' ? body.instituteName : undefined
+        );
+        if (!nameCheck.ok) {
+          res.status(400).json({ error: nameCheck.error });
+          return;
+        }
+
+        const showPhone = body.showPhone !== false;
+        const showLogo = body.showLogo !== false;
+        const phone1 = typeof body.phone1 === 'string' ? body.phone1 : '';
+        const phone2 = typeof body.phone2 === 'string' ? body.phone2 : '';
+
+        let logo: { buffer: Buffer; mimeType: string } | null = null;
+        if (showLogo && body.logoDataUrl !== undefined && body.logoDataUrl !== null && body.logoDataUrl !== '') {
+          const parsedLogo = parseValidatedLogoDataUrl(body.logoDataUrl);
+          if (parsedLogo.error) {
+            res.status(400).json({ error: parsedLogo.error });
+            return;
+          }
+          logo = parsedLogo.logo;
+        }
+
+        const { buffer: masterPdf, source } = await loadMasterEsheetPdf(subject);
+        const customized = customizeEsheetPdf(masterPdf, {
+          instituteName: nameCheck.value,
+          phone1,
+          phone2,
+          showPhone,
+          showLogo: showLogo && Boolean(logo),
+          primaryColor: normalizeHexColor(
+            typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
+            DEFAULT_ESHEET_COLORS.primary
+          ),
+          secondaryColor: normalizeHexColor(
+            typeof body.secondaryColor === 'string' ? body.secondaryColor : undefined,
+            DEFAULT_ESHEET_COLORS.secondary
+          ),
+          accentColor: normalizeHexColor(
+            typeof body.accentColor === 'string' ? body.accentColor : undefined,
+            DEFAULT_ESHEET_COLORS.accent
+          ),
+          logo,
+        });
+
+        const fileName = buildEsheetDownloadFilename(nameCheck.value, subject);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-ESheet-Source', source);
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(customized);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to generate E-Sheet PDF.',
+        });
+      }
+    }
+  );
 
   // Admin E-Sheet PDF download endpoints (customizes clean B&W master stored in R2 /ESheet)
   app.get('/api/esheet/status', requireAuth, (req: AuthedRequest, res) => {

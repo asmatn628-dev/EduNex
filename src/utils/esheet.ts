@@ -101,20 +101,72 @@ export function buildEsheetDownloadFilename(instituteName: string, subject: Eshe
   return `${safeInst}-${subjectLabel}-E-Sheet.pdf`;
 }
 
+export const ESHEET_ROUTE_PATH = '/esheet';
+
+export function isEsheetPathname(pathname: string): boolean {
+  const clean = String(pathname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\/+$/, '');
+  return clean === '/esheet' || clean === '/esheets' || clean === '/e-sheet' || clean === '/e-sheets';
+}
+
+export function validatePublicEsheetInstituteName(raw: string | undefined): {
+  ok: boolean;
+  value: string;
+  error?: string;
+} {
+  const cleaned = sanitizeEsheetText(raw, '', 64);
+  if (cleaned.length < 2) {
+    return {
+      ok: false,
+      value: cleaned,
+      error: 'Enter your school, college, or academy name (at least 2 characters).',
+    };
+  }
+  return { ok: true, value: cleaned };
+}
+
 export const ESHEET_META: Record<
   EsheetSubject,
-  { title: string; subtitle: string; pages: number; filename: string }
+  {
+    title: string;
+    shortTitle: string;
+    subtitle: string;
+    coverHeading: string;
+    pages: number;
+    filename: string;
+    highlights: string[];
+    paperSize: string;
+  }
 > = {
   science: {
     title: 'Science E-Sheet',
+    shortTitle: 'Science',
     subtitle: 'Physics / Chemistry / Biology / Computer Science',
+    coverHeading: 'PHYSICS / CHEMISTRY / BIOLOGY / CS',
     pages: 26,
     filename: 'EduNex-Science-E-Sheet.pdf',
+    highlights: [
+      'Board-pattern cover with roll number, name, and marks grid',
+      'Ruled short-question and long-question answer sections',
+      'Margin divider lines and soft center watermark on every page',
+    ],
+    paperSize: 'A4 · 210 × 297 mm',
   },
   maths: {
     title: 'Mathematics E-Sheet',
+    shortTitle: 'Mathematics',
     subtitle: 'Mathematics (Matric Board Pattern)',
+    coverHeading: 'MATHEMATICS',
     pages: 34,
     filename: 'EduNex-Maths-E-Sheet.pdf',
+    highlights: [
+      'Board-pattern cover with section tally and examiner signature block',
+      'Spacious step-by-step calculation and rough-work pages',
+      'Aligned equation margins with custom campus header on every page',
+    ],
+    paperSize: 'A4 · 210 × 297 mm',
   },
 };
+

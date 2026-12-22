@@ -58,6 +58,7 @@ interface PendingInstituteSelection {
 interface AuthGateProps {
   initialGoogleProfile?: GoogleVerifiedProfile | null;
   onClearPendingGoogleSetup?: () => void;
+  onOpenEsheets?: () => void;
   onAuthenticated: (payload: {
     token: string;
     user: SessionUser;
@@ -228,6 +229,7 @@ const GoogleMark: React.FC = () => (
 export const AuthGate: React.FC<AuthGateProps> = ({
   initialGoogleProfile = null,
   onClearPendingGoogleSetup,
+  onOpenEsheets,
   onAuthenticated,
 }) => {
   const isOnline = useOnlineStatus();
@@ -617,6 +619,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           >
             Create Admin Account
           </button>
+          {onOpenEsheets && (
+            <button
+              type="button"
+              onClick={onOpenEsheets}
+              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+            >
+              E-Sheets
+            </button>
+          )}
         </nav>
 
         <div className="flex items-center gap-3 shrink-0">
@@ -625,6 +636,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <WifiOff className="w-3.5 h-3.5" />
               Offline
             </span>
+          )}
+          {onOpenEsheets && (
+            <button
+              type="button"
+              onClick={onOpenEsheets}
+              className="md:hidden text-xs font-semibold text-[#1B4332] whitespace-nowrap shrink-0 px-2 py-1 cursor-pointer"
+            >
+              E-Sheets
+            </button>
           )}
           <PWAInstallButton compact />
         </div>

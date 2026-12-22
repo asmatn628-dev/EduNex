@@ -9,10 +9,12 @@ import {
   buildEsheetDownloadFilename,
   formatEsheetPhones,
   hexToPdfRgb,
+  isEsheetPathname,
   isValidHexColor,
   normalizeHexColor,
   sanitizeEsheetPhone,
   sanitizeEsheetText,
+  validatePublicEsheetInstituteName,
 } from '../src/utils/esheet.ts';
 
 function crc32(buf: Buffer): number {
@@ -332,3 +334,112 @@ test('R2 worker /esheet endpoint enforces auth, role, subject, and PDF magic byt
   const roundtrip = Buffer.from(await getRes.arrayBuffer());
   assert.deepEqual(roundtrip, samplePdf);
 });
+
+test('public E-Sheet helpers validate route paths and institute names', () => {
+  assert.equal(isEsheetPathname('/esheet'), true);
+  assert.equal(isEsheetPathname('/e-sheets/'), true);
+  assert.equal(isEsheetPathname('/esheets'), true);
+  assert.equal(isEsheetPathname('/E-Sheet'), true);
+  assert.equal(isEsheetPathname('/'), false);
+  assert.equal(isEsheetPathname('/settings'), false);
+  assert.equal(isEsheetPathname('/ESheet/EduNex-Science-E-Sheet.pdf'), false);
+
+  assert.equal(validatePublicEsheetInstituteName('').ok, false);
+  assert.equal(validatePublicEsheetInstituteName('A').ok, false);
+  const ok = validatePublicEsheetInstituteName('  Al-Noor   Science Academy  ');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value, 'Al-Noor Science Academy');
+});
+
+test('public E-Sheet HTTP endpoints work without sign-in and enforce validation & logo magic bytes', async () => {
+  const prevDisableFs = process.env.DISABLE_FIRESTORE;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevListen = process.env.DISABLE_SERVER_LISTEN;
+
+  process.env.DISABLE_FIRESTORE = 'true';
+  process.env.DISABLE_R2 = 'true';
+  process.env.DISABLE_SERVER_LISTEN = 'true';
+
+  const { createApiApp } = await import('../server.ts');
+  const app = createApiApp();
+  const server = await new Promise<import('node:http').Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const addr = server.address() as import('node:net').AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // Catalog endpoint is open to everyone
+    const statusRes = await fetch(`${base}/api/esheet/public/status`);
+    assert.equal(statusRes.status, 200);
+    const statusData = (await statusRes.json()) as { sheets: Array<{ id: string; pages: number }> };
+    assert.equal(statusData.sheets.length, 2);
+    assert.equal(statusData.sheets[0].id, 'science');
+    assert.equal(statusData.sheets[1].id, 'maths');
+
+    // Rejects invalid subject
+    const badSubj = await fetch(`${base}/api/esheet/public/history/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instituteName: 'Test School' }),
+    });
+    assert.equal(badSubj.status, 400);
+
+    // Rejects blank institute name
+    const blankName = await fetch(`${base}/api/esheet/public/science/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instituteName: ' ' }),
+    });
+    assert.equal(blankName.status, 400);
+
+    // Rejects spoofed PNG magic bytes
+    const spoofDataUrl = `data:image/png;base64,${Buffer.from('<script>alert(1)</script>').toString('base64')}`;
+    const badLogo = await fetch(`${base}/api/esheet/public/science/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Public Test Academy',
+        showLogo: true,
+        logoDataUrl: spoofDataUrl,
+      }),
+    });
+    assert.equal(badLogo.status, 400);
+
+    // Generates valid customized Science PDF without login
+    const okPdf = await fetch(`${base}/api/esheet/public/science/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Bright Future Academy',
+        showPhone: true,
+        phone1: '0300-5551234',
+        showLogo: false,
+        primaryColor: '#1E3A8A',
+        secondaryColor: '#B91C1C',
+        accentColor: '#C59B27',
+      }),
+    });
+    assert.equal(okPdf.status, 200);
+    assert.equal(okPdf.headers.get('Content-Type'), 'application/pdf');
+    assert.equal(okPdf.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.ok(
+      (okPdf.headers.get('Content-Disposition') || '').includes(
+        'Bright-Future-Academy-Science-E-Sheet.pdf'
+      )
+    );
+    const pdfBytes = Buffer.from(await okPdf.arrayBuffer());
+    assert.equal(pdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
+    assert.ok(pdfBytes.length > 100000);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;
+    else process.env.DISABLE_FIRESTORE = prevDisableFs;
+    if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
+    else process.env.DISABLE_R2 = prevDisableR2;
+    if (prevListen === undefined) delete process.env.DISABLE_SERVER_LISTEN;
+    else process.env.DISABLE_SERVER_LISTEN = prevListen;
+  }
+});
+

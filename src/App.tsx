@@ -61,6 +61,7 @@ import {
   saveSavedSession,
 } from './services/offlineSync';
 import { isProDesignActive, normalizeSubscription } from './utils/billing';
+import { ESHEET_ROUTE_PATH, isEsheetPathname } from './utils/esheet';
 import type {
   Institute,
   InstituteBundle,
@@ -154,6 +155,11 @@ const SuperAdminBillingPanel = React.lazy(() =>
     default: m.SuperAdminBillingPanel,
   }))
 );
+const PublicEsheetPage = React.lazy(() =>
+  import('./components/PublicEsheetPage').then((m) => ({
+    default: m.PublicEsheetPage,
+  }))
+);
 
 function ModuleLoadingFallback() {
   return (
@@ -206,6 +212,9 @@ export default function App() {
   const initialSessionRef = useRef(loadSavedSession());
   const initialSession = initialSessionRef.current;
 
+  const [showPublicEsheet, setShowPublicEsheet] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isEsheetPathname(window.location.pathname) : false
+  );
   const [token, setToken] = useState<string | null>(() => initialSession?.token ?? null);
   const [user, setUser] = useState<SessionUser | null>(() => initialSession?.user ?? null);
   const [bundle, setBundle] = useState<InstituteBundle | null>(() =>
@@ -2211,12 +2220,51 @@ export default function App() {
     []
   );
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      setShowPublicEsheet(isEsheetPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const openPublicEsheet = useCallback(() => {
+    if (typeof window !== 'undefined' && !isEsheetPathname(window.location.pathname)) {
+      window.history.pushState({ view: 'esheet' }, '', ESHEET_ROUTE_PATH);
+    }
+    setShowPublicEsheet(true);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  const closePublicEsheet = useCallback(() => {
+    if (typeof window !== 'undefined' && isEsheetPathname(window.location.pathname)) {
+      window.history.pushState({ view: 'portal' }, '', '/');
+    }
+    setShowPublicEsheet(false);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  if (showPublicEsheet) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+        <PublicEsheetPage
+          isAuthenticated={Boolean(token && user)}
+          activeInstitute={bundle?.institute ?? null}
+          authToken={token}
+          onGoToPortal={() => closePublicEsheet()}
+        />
+      </Suspense>
+    );
+  }
+
   if (!token || !user) {
     return (
       <div key="auth-gate" className="animate-fade-in">
         <AuthGate
           initialGoogleProfile={pendingGoogleSetup}
           onClearPendingGoogleSetup={() => setPendingGoogleSetup(null)}
+          onOpenEsheets={openPublicEsheet}
           onAuthenticated={handleAuthenticated}
         />
       </div>
