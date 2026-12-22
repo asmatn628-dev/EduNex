@@ -22,12 +22,17 @@ import {
   getInstituteMetaOnly,
   isInstituteCodeTaken,
   listAuditLogs,
+  listInstitutePushSubscriptions,
+  listParentFamilyInstitutes,
   listPublicInstitutes,
   loadAttendanceOnDemand,
   loadInstituteSnapshot,
   lookupAdminAccountsByGoogle,
   lookupAuthAccountsByIdentifier,
+  lookupParentProfileByPhone,
+  removeInstitutePushSubscriptions,
   saveInstituteSnapshot,
+  upsertUserPushSubscription,
 } from './server/cloudStore.ts';
 import {
   applyInstituteMutation,
@@ -40,6 +45,12 @@ import {
   MarksheetVisionError,
   detectHandwrittenMarksheet,
 } from './server/marksheetVision.ts';
+import {
+  buildPushJobsFromSyncMutations,
+  getWebPushConfig,
+  sendWebPushToSubscriptions,
+  validatePushSubscriptionInput,
+} from './server/webPush.ts';
 import type {
   Institute,
   PendingSyncMutation,
@@ -385,6 +396,9 @@ function mapMutationToShard(type: PendingSyncMutation['type']): CoreShardName {
       return 'grades';
     case 'UPSERT_FEE':
     case 'RECORD_FEE_PAYMENT':
+    case 'GENERATE_MONTHLY_FEES':
+    case 'ISSUE_FAMILY_FEES':
+    case 'RECORD_FAMILY_FEE_PAYMENT':
     case 'UPSERT_PAYROLL':
       return 'finance';
     case 'UPSERT_CALENDAR_EVENT':
@@ -526,6 +540,12 @@ export function createApiApp() {
     max: 15,
     message: 'Scan rate limit reached. Please wait a few minutes before scanning more sheets.',
     keyFn: (req) => `scan:${req.authUser?.id || getClientIp(req)}`,
+  });
+  const testPushLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    max: 12,
+    message: 'Too many test notifications sent. Please wait a few minutes.',
+    keyFn: (req) => `push-test:${req.authUser?.id || getClientIp(req)}`,
   });
 
   const defaultJsonParser = express.json({ limit: '2mb' });
@@ -837,10 +857,13 @@ export function createApiApp() {
       exp: Date.now() + SESSION_TTL_MS,
     });
     setSessionCookie(req, res, token);
+    const parentFamilyInstitutes =
+      chosen.user.role === 'parent' ? await listParentFamilyInstitutes(chosen.user) : undefined;
     res.json({
       token,
       user: toSessionUser(chosen.user),
       institute: chosen.institute,
+      ...(parentFamilyInstitutes ? { parentFamilyInstitutes } : {}),
     });
   });
 
@@ -1171,11 +1194,14 @@ export function createApiApp() {
           : {}),
       });
       setSessionCookie(req, res, refreshedToken);
+      const parentFamilyInstitutes =
+        user.role === 'parent' ? await listParentFamilyInstitutes(user) : undefined;
       res.json({
         authenticated: true,
         token: refreshedToken,
         user: toSessionUser(user),
         institute: institute || undefined,
+        ...(parentFamilyInstitutes ? { parentFamilyInstitutes } : {}),
       });
     } catch {
       res.json({ authenticated: false });
@@ -1218,6 +1244,89 @@ export function createApiApp() {
         snap.versionKey
       )
     );
+  });
+
+  // Lookup existing parent/guardian profile by phone for fast auto-fill during enrollment (staff/admin only)
+  app.get('/api/parents/lookup', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'admin' && user.role !== 'teacher') {
+      res.status(403).json({ error: 'Staff privileges required' });
+      return;
+    }
+    const rawPhone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 7) {
+      res.json({ found: false });
+      return;
+    }
+    try {
+      const match = await lookupParentProfileByPhone(rawPhone, user.instituteId);
+      if (!match) {
+        res.json({ found: false });
+        return;
+      }
+      res.json(match);
+    } catch (err) {
+      console.warn('[parents/lookup] error:', err instanceof Error ? err.message : err);
+      res.json({ found: false });
+    }
+  });
+
+  // Return all institutes and children linked to the signed-in parent account
+  app.get('/api/parent/family-institutes', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'parent') {
+      res.json({ institutes: [] });
+      return;
+    }
+    try {
+      const institutes = await listParentFamilyInstitutes(user);
+      res.json({ institutes });
+    } catch (err) {
+      console.warn('[parent/family-institutes] error:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Failed to load linked family institutes' });
+    }
+  });
+
+  // Switch active institute session for a parent whose children span multiple institutes
+  app.post('/api/auth/switch-institute', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'parent') {
+      res.status(403).json({ error: 'Institute switching is available for linked parent accounts.' });
+      return;
+    }
+    const targetInstituteId = String(req.body?.instituteId || '').trim();
+    if (!targetInstituteId) {
+      res.status(400).json({ error: 'Target instituteId is required.' });
+      return;
+    }
+    const institutes = await listParentFamilyInstitutes(user);
+    const target = institutes.find((i) => i.instituteId === targetInstituteId);
+    if (!target) {
+      res.status(403).json({ error: 'No linked student found in the selected institute.' });
+      return;
+    }
+    const [targetUser, institute] = await Promise.all([
+      findInstituteUserById(target.instituteId, target.userId),
+      getInstituteMetaOnly(target.instituteId),
+    ]);
+    if (!targetUser || !institute) {
+      res.status(404).json({ error: 'Target institute account not found.' });
+      return;
+    }
+    const token = signToken({
+      uid: targetUser.id,
+      instituteId: targetUser.instituteId,
+      role: targetUser.role,
+      exp: Date.now() + SESSION_TTL_MS,
+    });
+    setSessionCookie(req, res, token);
+    res.json({
+      token,
+      user: toSessionUser(targetUser),
+      institute,
+      parentFamilyInstitutes: institutes,
+    });
   });
 
   // On-demand attendance reader backed by partitioned section+month R2/local shards
@@ -1363,6 +1472,7 @@ export function createApiApp() {
     };
 
     const ackedIds: string[] = [];
+    const appliedMutations: PendingSyncMutation[] = [];
     const touchedShards = new Set<CoreShardName>();
     let mutated = false;
 
@@ -1373,13 +1483,18 @@ export function createApiApp() {
           ackedIds.push(m.mutationId);
           continue;
         }
+        const feeCountBefore = nextBucket.fees.length;
         applyInstituteMutation(nextBucket, user, m);
         touchedShards.add(mapMutationToShard(m.type));
+        if (nextBucket.fees.length !== feeCountBefore) {
+          touchedShards.add('finance');
+        }
         nextBucket.processedMutationIds.push(m.mutationId);
         if (nextBucket.processedMutationIds.length > 128) {
           nextBucket.processedMutationIds = nextBucket.processedMutationIds.slice(-64);
         }
         ackedIds.push(m.mutationId);
+        appliedMutations.push(m);
         mutated = true;
       }
 
@@ -1447,6 +1562,41 @@ export function createApiApp() {
           summary: auditSummary.slice(0, 220),
         },
       });
+
+      // Best-effort Web Push delivery for announcements, attendance alerts, fees, homework & leaves
+      try {
+        const pushCfg = getWebPushConfig();
+        const subscriptions = nextBucket.pushSubscriptions || [];
+        if (pushCfg.configured && subscriptions.length > 0 && appliedMutations.length > 0) {
+          const jobs = buildPushJobsFromSyncMutations({
+            mutations: appliedMutations,
+            prevBucket: snap.bucket,
+            nextBucket,
+            users: scopedStore.users,
+            actorUser: user,
+          });
+          if (jobs.length > 0) {
+            const expiredSet = new Set<string>();
+            await Promise.all(
+              jobs.map(async (job) => {
+                const targetSet = new Set(job.targetUserIds);
+                const matchingSubs = subscriptions.filter((sub) => targetSet.has(sub.userId));
+                if (matchingSubs.length === 0) return;
+                const delivery = await sendWebPushToSubscriptions(matchingSubs, job.payload);
+                delivery.expiredEndpoints.forEach((ep) => expiredSet.add(ep));
+              })
+            );
+            if (expiredSet.size > 0) {
+              await removeInstitutePushSubscriptions({
+                instituteId: user.instituteId,
+                endpoints: Array.from(expiredSet),
+              });
+            }
+          }
+        }
+      } catch {
+        // Non-blocking: Web Push failures never reject sync
+      }
 
       res.json({
         ackedIds,
@@ -1715,6 +1865,110 @@ export function createApiApp() {
     );
     res.json({ logs });
   });
+
+  // Web Push Notifications Status & Device Subscription Endpoints
+  app.get('/api/notifications/status', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const cfg = getWebPushConfig();
+    const endpointParam = typeof req.query.endpoint === 'string' ? req.query.endpoint.trim() : '';
+    const subs = await listInstitutePushSubscriptions(user.instituteId);
+    const userSubs = subs.filter((s) => s.userId === user.id);
+    res.json({
+      vapidConfigured: cfg.configured,
+      vapidPublicKey: cfg.configured ? cfg.publicKey : '',
+      subscribedCount: userSubs.length,
+      currentDeviceSubscribed: Boolean(
+        endpointParam && userSubs.some((s) => s.endpoint === endpointParam)
+      ),
+    });
+  });
+
+  app.post('/api/notifications/subscribe', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const validated = validatePushSubscriptionInput(req.body);
+    if (!validated) {
+      res.status(400).json({ error: 'Valid HTTPS Web Push subscription and keys are required.' });
+      return;
+    }
+    const userAgent =
+      typeof req.body?.userAgent === 'string' ? req.body.userAgent.slice(0, 140) : '';
+    const allSubs = await upsertUserPushSubscription({
+      instituteId: user.instituteId,
+      userId: user.id,
+      role: user.role,
+      endpoint: validated.endpoint,
+      keys: validated.keys,
+      userAgent,
+    });
+    res.json({
+      ok: true,
+      subscribedCount: allSubs.filter((s) => s.userId === user.id).length,
+    });
+  });
+
+  app.post('/api/notifications/unsubscribe', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    if (!endpoint) {
+      res.status(400).json({ error: 'Subscription endpoint is required.' });
+      return;
+    }
+    const removed = await removeInstitutePushSubscriptions({
+      instituteId: user.instituteId,
+      userId: user.id,
+      endpoints: [endpoint],
+    });
+    res.json({ ok: true, removed });
+  });
+
+  app.post(
+    '/api/notifications/test',
+    requireAuth,
+    testPushLimiter,
+    async (req: AuthedRequest, res) => {
+      const user = req.authUser!;
+      const cfg = getWebPushConfig();
+      if (!cfg.configured) {
+        res.status(400).json({
+          error:
+            'Web Push server keys (VAPID_PUBLIC_KEY & VAPID_PRIVATE_KEY) are not set on the server yet.',
+        });
+        return;
+      }
+      const subs = (await listInstitutePushSubscriptions(user.instituteId)).filter(
+        (s) => s.userId === user.id
+      );
+      if (subs.length === 0) {
+        res.status(404).json({
+          error:
+            'No registered push device found for this account yet. Click Enable Alerts first.',
+        });
+        return;
+      }
+      const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const rawBody = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+      const result = await sendWebPushToSubscriptions(subs, {
+        title: rawTitle.slice(0, 80) || 'EduNex Push Alerts Active',
+        body:
+          rawBody.slice(0, 180) ||
+          `Notifications are working for ${user.displayName}. You will receive notices, fee updates, and attendance alerts.`,
+        tab: 'calendar',
+        tag: `edunex-test-${user.id}`,
+      });
+      if (result.expiredEndpoints.length > 0) {
+        await removeInstitutePushSubscriptions({
+          instituteId: user.instituteId,
+          userId: user.id,
+          endpoints: result.expiredEndpoints,
+        });
+      }
+      res.json({
+        ok: result.sent > 0,
+        sent: result.sent,
+        failed: result.failed,
+      });
+    }
+  );
 
   // Cloudflare R2 Storage Proxy Endpoints (configured in /R2)
   app.get('/api/storage/status', requireAuth, async (_req, res) => {

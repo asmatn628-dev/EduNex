@@ -8,6 +8,12 @@ import type {
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
+import {
+  EMPTY_OPTIONAL_STUDENT_FIELDS,
+  OptionalStudentFieldsSection,
+  ParentPhoneFirstFields,
+  type OptionalStudentProfileFields,
+} from './StudentOptionalAndParentFields';
 import { BLOOD_GROUP_OPTIONS, DEFAULT_BLOOD_GROUP } from '../utils/bloodGroups';
 import {
   computeRollNoShifts,
@@ -136,6 +142,10 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [stuGuardianRelation, setStuGuardianRelation] = useState<GuardianRelation>('parent');
   const [stuGuardianName, setStuGuardianName] = useState('');
   const [stuGuardianPhone, setStuGuardianPhone] = useState('');
+  const [stuGuardianEmail, setStuGuardianEmail] = useState('');
+  const [stuOptionalFields, setStuOptionalFields] = useState<OptionalStudentProfileFields>(
+    EMPTY_OPTIONAL_STUDENT_FIELDS
+  );
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
   const [stuMonthlyFee, setStuMonthlyFee] = useState('');
   const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
@@ -233,6 +243,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       }
       setStuPhotoUrl('');
       setStuPhotoKey('');
+      setStuGuardianEmail('');
+      setStuOptionalFields(EMPTY_OPTIONAL_STUDENT_FIELDS);
       setStuAddingSection(false);
       setInlineStuSectionName('');
     }
@@ -409,7 +421,23 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           guardianRelation: stuGuardianRelation,
           guardianName: stuGuardianName.trim() || relLabel,
           guardianPhone: stuGuardianPhone.trim(),
+          guardianEmail: stuGuardianEmail.trim(),
           bloodGroup: stuBloodGroup || DEFAULT_BLOOD_GROUP,
+          dob: stuOptionalFields.dob.trim() || undefined,
+          address: stuOptionalFields.address.trim(),
+          cnic: stuOptionalFields.cnic.trim() || undefined,
+          caste: stuOptionalFields.caste.trim() || undefined,
+          motherTongue: stuOptionalFields.motherTongue.trim() || undefined,
+          religion: stuOptionalFields.religion.trim() || undefined,
+          gender: stuOptionalFields.gender || undefined,
+          nationality: stuOptionalFields.nationality.trim() || undefined,
+          birthPlace: stuOptionalFields.birthPlace.trim() || undefined,
+          guardianCnic: stuOptionalFields.guardianCnic.trim() || undefined,
+          guardianOccupation: stuOptionalFields.guardianOccupation.trim() || undefined,
+          guardianEducation: stuOptionalFields.guardianEducation.trim() || undefined,
+          guardianCaste: stuOptionalFields.guardianCaste.trim() || undefined,
+          guardianMotherTongue: stuOptionalFields.guardianMotherTongue.trim() || undefined,
+          guardianAddress: stuOptionalFields.guardianAddress.trim() || undefined,
           monthlyFee: stuMonthlyFee.trim()
             ? Math.max(0, Number(stuMonthlyFee))
             : getSavedDefaultFeeForClass({
@@ -590,6 +618,23 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
           {activeMode === 'section' && (
             <div className="space-y-3">
+              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3">
+                <ParentPhoneFirstFields
+                  compact
+                  students={bundle.students}
+                  token={token}
+                  guardianRelation={stuGuardianRelation}
+                  onRelationChange={setStuGuardianRelation}
+                  guardianPhone={stuGuardianPhone}
+                  onPhoneChange={setStuGuardianPhone}
+                  guardianName={stuGuardianName}
+                  onNameChange={setStuGuardianName}
+                  guardianEmail={stuGuardianEmail}
+                  onEmailChange={setStuGuardianEmail}
+                  optionalFields={stuOptionalFields}
+                  onOptionalFieldsChange={setStuOptionalFields}
+                />
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#526071] mb-1">Class</label>
@@ -1326,61 +1371,6 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                       ))}
                     </select>
                   </div>
-                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2">
-                    <span className="text-xs font-semibold text-[#1E293B]">
-                      Family Contact Relation
-                    </span>
-                    <div
-                      role="group"
-                      aria-label="Select Parent or Guardian"
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] p-0.5"
-                    >
-                      {(['parent', 'guardian'] as const).map((rel) => {
-                        const active = stuGuardianRelation === rel;
-                        return (
-                          <button
-                            key={rel}
-                            type="button"
-                            onClick={() => setStuGuardianRelation(rel)}
-                            aria-pressed={active}
-                            className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                              active
-                                ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
-                                : 'text-[#526071] hover:text-[#1E293B]'
-                            }`}
-                          >
-                            {rel === 'parent' ? 'Parent' : 'Guardian'}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#526071] mb-1">
-                      {getGuardianRelationLabel(stuGuardianRelation)} Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={stuGuardianName}
-                      onChange={(e) => setStuGuardianName(e.target.value)}
-                      placeholder={stuGuardianRelation === 'guardian' ? 'Guardian Name' : 'Parent Name'}
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#526071] mb-1">
-                      {getGuardianRelationLabel(stuGuardianRelation)} Phone Number (Use for login)
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={stuGuardianPhone}
-                      onChange={(e) => setStuGuardianPhone(e.target.value)}
-                      placeholder="03001234567"
-                      className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                    />
-                  </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
                       Monthly Fee (Rs)
@@ -1414,6 +1404,11 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                     )}
                   </div>
               </div>
+              <OptionalStudentFieldsSection
+                values={stuOptionalFields}
+                onChange={setStuOptionalFields}
+                guardianRelation={stuGuardianRelation}
+              />
               <StudentPhotoPicker
                 compact
                 name={stuFullName}

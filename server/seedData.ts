@@ -36,6 +36,21 @@ export interface StoredUser {
   createdAt?: string;
 }
 
+export interface StoredPushSubscription {
+  id: string;
+  instituteId: string;
+  userId: string;
+  role: UserRole;
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  userAgent?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface InstituteDataBucket {
   institute: Institute;
   classes: ClassSection[];
@@ -53,6 +68,7 @@ export interface InstituteDataBucket {
   teacherAttendance: TeacherAttendanceRecord[];
   calendarEvents: CalendarEvent[];
   announcements: Announcement[];
+  pushSubscriptions?: StoredPushSubscription[];
   processedMutationIds: string[];
 }
 

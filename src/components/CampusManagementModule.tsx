@@ -33,6 +33,13 @@ import { AvatarBox } from './AvatarBox';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { FormModal } from './FormModal';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
+import {
+  EMPTY_OPTIONAL_STUDENT_FIELDS,
+  OptionalStudentFieldsSection,
+  ParentPhoneFirstFields,
+  extractOptionalStudentFields,
+  type OptionalStudentProfileFields,
+} from './StudentOptionalAndParentFields';
 import { useSystemBack } from '../hooks/useSystemBack';
 import {
   buildParentTempPassword,
@@ -277,8 +284,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuGuardianPhone, setStuGuardianPhone] = useState('');
   const [stuGuardianEmail, setStuGuardianEmail] = useState('');
   const [stuBloodGroup, setStuBloodGroup] = useState<string>(DEFAULT_BLOOD_GROUP);
-  const [stuDob, setStuDob] = useState('2010-01-15');
-  const [stuAddress, setStuAddress] = useState('');
+  const [stuOptionalFields, setStuOptionalFields] = useState<OptionalStudentProfileFields>(
+    EMPTY_OPTIONAL_STUDENT_FIELDS
+  );
   const [stuMonthlyFee, setStuMonthlyFee] = useState('');
   const [stuFeeAutoFilled, setStuFeeAutoFilled] = useState(false);
   const [stuFeeSource, setStuFeeSource] = useState<'configured' | 'previous' | 'default' | null>(null);
@@ -739,8 +747,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuGuardianPhone('');
     setStuGuardianEmail('');
     setStuBloodGroup(DEFAULT_BLOOD_GROUP);
-    setStuDob('2010-01-15');
-    setStuAddress('');
+    setStuOptionalFields(EMPTY_OPTIONAL_STUDENT_FIELDS);
     if (targetCls) {
       const prefilled = resolveStudentFeePrefill({
         students: bundle.students,
@@ -782,8 +789,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuGuardianPhone(stu.guardianPhone);
     setStuGuardianEmail(stu.guardianEmail);
     setStuBloodGroup(normalizeBloodGroup(stu.bloodGroup));
-    setStuDob(stu.dob);
-    setStuAddress(stu.address);
+    setStuOptionalFields(extractOptionalStudentFields(stu));
     const existingFee = Number(stu.monthlyFee);
     if (Number.isFinite(existingFee) && existingFee > 0) {
       setStuMonthlyFee(String(existingFee));
@@ -892,8 +898,21 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       guardianPhone: stuGuardianPhone.trim(),
       guardianEmail: stuGuardianEmail.trim(),
       bloodGroup: normalizeBloodGroup(stuBloodGroup),
-      dob: stuDob,
-      address: stuAddress.trim(),
+      dob: stuOptionalFields.dob.trim() || undefined,
+      address: stuOptionalFields.address.trim(),
+      cnic: stuOptionalFields.cnic.trim() || undefined,
+      caste: stuOptionalFields.caste.trim() || undefined,
+      motherTongue: stuOptionalFields.motherTongue.trim() || undefined,
+      religion: stuOptionalFields.religion.trim() || undefined,
+      gender: stuOptionalFields.gender || undefined,
+      nationality: stuOptionalFields.nationality.trim() || undefined,
+      birthPlace: stuOptionalFields.birthPlace.trim() || undefined,
+      guardianCnic: stuOptionalFields.guardianCnic.trim() || undefined,
+      guardianOccupation: stuOptionalFields.guardianOccupation.trim() || undefined,
+      guardianEducation: stuOptionalFields.guardianEducation.trim() || undefined,
+      guardianCaste: stuOptionalFields.guardianCaste.trim() || undefined,
+      guardianMotherTongue: stuOptionalFields.guardianMotherTongue.trim() || undefined,
+      guardianAddress: stuOptionalFields.guardianAddress.trim() || undefined,
       monthlyFee: stuMonthlyFee.trim()
         ? Math.max(0, Number(stuMonthlyFee))
         : getSavedDefaultFeeForClass({
@@ -3481,6 +3500,24 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
         size="xl"
       >
         <form onSubmit={handleStudentSubmit} className="space-y-4">
+          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3.5">
+            <ParentPhoneFirstFields
+              students={bundle.students}
+              excludeStudentId={editingStudentId}
+              token={token}
+              guardianRelation={stuGuardianRelation}
+              onRelationChange={setStuGuardianRelation}
+              guardianPhone={stuGuardianPhone}
+              onPhoneChange={setStuGuardianPhone}
+              guardianName={stuGuardianName}
+              onNameChange={setStuGuardianName}
+              guardianEmail={stuGuardianEmail}
+              onEmailChange={setStuGuardianEmail}
+              optionalFields={stuOptionalFields}
+              onOptionalFieldsChange={setStuOptionalFields}
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div className="lg:col-span-2">
               <label className="block text-xs font-medium text-[#526071] mb-1">
@@ -3731,93 +3768,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3.5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#1E293B]">
-                Family Contact Relation
-              </span>
-              <div
-                role="group"
-                aria-label="Select Parent or Guardian"
-                className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-white p-1"
-              >
-                {(['parent', 'guardian'] as const).map((rel) => {
-                  const active = stuGuardianRelation === rel;
-                  return (
-                    <button
-                      key={rel}
-                      type="button"
-                      onClick={() => setStuGuardianRelation(rel)}
-                      aria-pressed={active}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
-                          : 'text-[#526071] hover:text-[#1E293B]'
-                      }`}
-                    >
-                      {rel === 'parent' ? 'Parent' : 'Guardian'}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-medium text-[#526071] mb-1">
-                  Student Phone Number (Optional for login)
-                </label>
-                <input
-                  type="text"
-                  value={stuPhone}
-                  onChange={(e) => setStuPhone(e.target.value)}
-                  placeholder="03001234567"
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#526071] mb-1">
-                  {getGuardianRelationLabel(stuGuardianRelation)} Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={stuGuardianName}
-                  onChange={(e) => setStuGuardianName(e.target.value)}
-                  placeholder={stuGuardianRelation === 'guardian' ? 'Guardian Name' : 'Parent Name'}
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#526071] mb-1">
-                  {getGuardianRelationLabel(stuGuardianRelation)} Phone Number (Use for login)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={stuGuardianPhone}
-                  onChange={(e) => setStuGuardianPhone(e.target.value)}
-                  placeholder="03001234567"
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#526071] mb-1">
-                  {getGuardianRelationLabel(stuGuardianRelation)} Email (Optional)
-                </label>
-                <input
-                  type="email"
-                  value={stuGuardianEmail}
-                  onChange={(e) => setStuGuardianEmail(e.target.value)}
-                  placeholder="contact@example.com"
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-start">
-            <div className="sm:col-span-2 lg:col-span-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start">
+            <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
                 Admission No
               </label>
@@ -3829,7 +3781,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   value={stuAdmissionNo}
                   onChange={(e) => setStuAdmissionNo(e.target.value.replace(/\D+/g, ''))}
                   placeholder="Auto (e.g. 301)"
-                  className="w-full min-w-[120px] rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+                  className="w-full min-w-[100px] rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
                 />
                 <button
                   type="button"
@@ -3850,7 +3802,19 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </button>
               </div>
             </div>
-            <div className="lg:col-span-2">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Student Phone (Optional)
+              </label>
+              <input
+                type="text"
+                value={stuPhone}
+                onChange={(e) => setStuPhone(e.target.value)}
+                placeholder="03001234567"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Blood Group</label>
               <select
                 value={stuBloodGroup}
@@ -3864,16 +3828,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 ))}
               </select>
             </div>
-            <div className="lg:col-span-2">
-              <label className="block text-xs font-medium text-[#526071] mb-1">Date of Birth</label>
-              <input
-                type="date"
-                value={stuDob}
-                onChange={(e) => setStuDob(e.target.value)}
-                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <div className="lg:col-span-2">
+            <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
                 Monthly Fee (Rs)
               </label>
@@ -3905,17 +3860,13 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 </p>
               )}
             </div>
-            <div className="sm:col-span-2 lg:col-span-3">
-              <label className="block text-xs font-medium text-[#526071] mb-1">Address</label>
-              <input
-                type="text"
-                value={stuAddress}
-                onChange={(e) => setStuAddress(e.target.value)}
-                placeholder="Home address"
-                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-              />
-            </div>
           </div>
+
+          <OptionalStudentFieldsSection
+            values={stuOptionalFields}
+            onChange={setStuOptionalFields}
+            guardianRelation={stuGuardianRelation}
+          />
 
           <StudentPhotoPicker
             name={stuFullName}

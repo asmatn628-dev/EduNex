@@ -40,6 +40,15 @@ import {
 import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 import { applyApprovedLeaveToAttendance } from '../src/utils/leaveAttendance.ts';
+import { getCanonicalPhoneKey, phonesMatch } from '../src/utils/credentials.ts';
+import {
+  allocateFamilyPayment,
+  buildMonthlyFeeForStudent,
+  computeFeeStatus,
+  getFeeDiscount,
+  getFeeNetDue,
+  planMonthlyFeeInvoices,
+} from '../src/utils/familyFees.ts';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -188,6 +197,13 @@ export function buildRoleScopedBundle(
   const allowedIds = new Set(
     user.role === 'student' && user.studentId ? [user.studentId] : user.linkedStudentIds
   );
+  if (user.role === 'parent' && user.phone) {
+    for (const s of bucket.students) {
+      if (s.guardianPhone && phonesMatch(user.phone, s.guardianPhone)) {
+        allowedIds.add(s.id);
+      }
+    }
+  }
   const myStudents = bucket.students.filter((s) => allowedIds.has(s.id));
   const myClassIds = new Set(myStudents.map((s) => s.classId));
   const allSubjects = bucket.subjects || [];
@@ -704,7 +720,10 @@ export function applyInstituteMutation(
     }
 
     case 'UPSERT_FEE':
-    case 'RECORD_FEE_PAYMENT': {
+    case 'RECORD_FEE_PAYMENT':
+    case 'GENERATE_MONTHLY_FEES':
+    case 'ISSUE_FAMILY_FEES':
+    case 'RECORD_FAMILY_FEE_PAYMENT': {
       if (user.role !== 'admin' && user.role !== 'teacher') {
         throw new Error('Staff privileges required');
       }
@@ -732,34 +751,81 @@ export function applyInstituteMutation(
             }
           }
         }
-        const amountDue = Math.max(0, Number(rec.amountDue ?? 0));
-        const amountPaid = Math.max(0, Math.min(amountDue, Number(rec.amountPaid ?? 0)));
-        const status: FeeInvoice['status'] =
-          amountPaid >= amountDue ? 'paid' : amountPaid > 0 ? 'partial' : rec.status || 'unpaid';
-        const id = rec.id || `fee-${Date.now()}`;
+        const existingInv = rec.id ? bucket.fees.find((f) => f.id === String(rec.id)) : undefined;
+        const amountDue = Math.max(0, Math.round(Number(rec.amountDue ?? existingInv?.amountDue ?? 0)));
+        const discount = getFeeDiscount({
+          amountDue,
+          discount: rec.discount !== undefined ? Number(rec.discount) : existingInv?.discount ?? 0,
+        });
+        const netDue = getFeeNetDue({ amountDue, discount });
+        const amountPaid = Math.max(
+          0,
+          Math.min(netDue, Math.round(Number(rec.amountPaid ?? existingInv?.amountPaid ?? 0)))
+        );
+        const dueDate = String(rec.dueDate || existingInv?.dueDate || new Date().toISOString().slice(0, 10));
+        const status = computeFeeStatus({
+          amountDue,
+          discount,
+          amountPaid,
+          dueDate,
+          status: rec.status || existingInv?.status || 'unpaid',
+        });
+        const id = rec.id || `fee-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const familyKey =
+          (rec.familyKey ? String(rec.familyKey) : '') ||
+          getCanonicalPhoneKey(targetStudent?.guardianPhone) ||
+          existingInv?.familyKey ||
+          undefined;
         const next = compactRecord({
           id,
           instituteId: bucket.institute.id,
           studentId: String(rec.studentId),
-          classId: targetStudent?.classId || (rec.classId ? String(rec.classId) : undefined),
+          classId: targetStudent?.classId || (rec.classId ? String(rec.classId) : existingInv?.classId),
           title: String(rec.title).slice(0, 120),
-          term: String(rec.term || 'Term 3'),
+          term: String(rec.term || existingInv?.term || 'Monthly Fee'),
           amountDue,
+          discount,
           amountPaid,
-          dueDate: String(rec.dueDate || new Date().toISOString().slice(0, 10)),
+          dueDate,
           status,
           receiptNo:
-            amountPaid > 0 ? rec.receiptNo || `RCP-${Date.now().toString().slice(-5)}` : undefined,
-          paymentMethod: rec.paymentMethod,
-          paidAt: amountPaid > 0 ? rec.paidAt || new Date().toISOString().slice(0, 10) : undefined,
+            amountPaid > 0
+              ? rec.receiptNo || existingInv?.receiptNo || `RCP-${Date.now().toString().slice(-5)}`
+              : undefined,
+          paymentMethod: rec.paymentMethod ?? existingInv?.paymentMethod,
+          paidBy:
+            rec.paidBy !== undefined
+              ? String(rec.paidBy).trim().slice(0, 80) || undefined
+              : existingInv?.paidBy,
+          recordedBy:
+            amountPaid > 0
+              ? String(rec.recordedBy || existingInv?.recordedBy || user.displayName || '').trim().slice(0, 80) || undefined
+              : existingInv?.recordedBy,
+          paymentNote:
+            rec.paymentNote !== undefined
+              ? String(rec.paymentNote).trim().slice(0, 180) || undefined
+              : existingInv?.paymentNote,
+          month:
+            rec.month && /^\d{4}-\d{2}$/.test(String(rec.month))
+              ? String(rec.month)
+              : existingInv?.month,
+          familyKey,
+          paidAt: amountPaid > 0 ? rec.paidAt || existingInv?.paidAt || new Date().toISOString().slice(0, 10) : undefined,
         }) as unknown as FeeInvoice;
         const idx = bucket.fees.findIndex((f) => f.id === id);
         if (idx >= 0) bucket.fees[idx] = next;
         else bucket.fees.unshift(next);
-      } else {
+      } else if (m.type === 'RECORD_FEE_PAYMENT') {
         const invoiceId = String(payload.invoiceId || '');
-        const paymentAmount = Math.max(0, Number(payload.paymentAmount || 0));
-        const paymentMethod = String(payload.paymentMethod || 'Bank Transfer');
+        const paymentAmount = Math.max(0, Math.round(Number(payload.paymentAmount || 0)));
+        const hasTotalDueOverride =
+          payload.totalAmount !== undefined && Number.isFinite(Number(payload.totalAmount)) && Number(payload.totalAmount) >= 0;
+        const hasDiscountOverride =
+          payload.discount !== undefined && Number.isFinite(Number(payload.discount)) && Number(payload.discount) >= 0;
+        const paymentMethod = String(payload.paymentMethod || 'Bank Transfer').slice(0, 40);
+        const paidBy = String(payload.paidBy || '').trim().slice(0, 80);
+        const paymentNote = String(payload.paymentNote || '').trim().slice(0, 180);
+        const paidAt = String(payload.paidAt || new Date().toISOString().slice(0, 10)).slice(0, 10);
         const inv = bucket.fees.find((f) => f.id === invoiceId);
         if (inv) {
           const invStudent = bucket.students.find((s) => s.id === inv.studentId);
@@ -767,14 +833,117 @@ export function applyInstituteMutation(
           if (assignedClassIds && (!invClassId || !assignedClassIds.has(invClassId))) {
             throw new Error('Teachers can only record payments for students in their assigned class.');
           }
-          if (paymentAmount > 0) {
-            if (!inv.classId && invStudent?.classId) inv.classId = invStudent.classId;
-            inv.amountPaid = Math.min(inv.amountDue, inv.amountPaid + paymentAmount);
-            inv.status = inv.amountPaid >= inv.amountDue ? 'paid' : 'partial';
-            inv.paymentMethod = paymentMethod;
-            inv.paidAt = new Date().toISOString().slice(0, 10);
-            inv.receiptNo = inv.receiptNo || `RCP-${Date.now().toString().slice(-5)}`;
+          if (!inv.classId && invStudent?.classId) inv.classId = invStudent.classId;
+          if (hasTotalDueOverride) {
+            inv.amountDue = Math.round(Number(payload.totalAmount));
           }
+          if (hasDiscountOverride) {
+            inv.discount = getFeeDiscount({
+              amountDue: inv.amountDue,
+              discount: Number(payload.discount),
+            });
+          }
+          const netDue = getFeeNetDue(inv);
+          if (paymentAmount > 0 || hasDiscountOverride || hasTotalDueOverride) {
+            inv.amountPaid = Math.min(netDue, Math.max(0, Math.round(inv.amountPaid) + paymentAmount));
+            inv.status = computeFeeStatus(inv);
+            if (paymentAmount > 0) {
+              inv.paymentMethod = paymentMethod;
+              inv.paidAt = paidAt;
+              inv.receiptNo = inv.receiptNo || `RCP-${Date.now().toString().slice(-5)}`;
+              inv.recordedBy = String(user.displayName || user.role).slice(0, 80);
+              if (paidBy) inv.paidBy = paidBy;
+            }
+            if (paymentNote) inv.paymentNote = paymentNote;
+          }
+        }
+      } else if (m.type === 'GENERATE_MONTHLY_FEES') {
+        const month = /^\d{4}-\d{2}$/.test(String(payload.month || ''))
+          ? String(payload.month)
+          : new Date().toISOString().slice(0, 7);
+        const dueDate =
+          typeof payload.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.dueDate)
+            ? payload.dueDate
+            : undefined;
+        const scopedStudents = assignedClassIds
+          ? bucket.students.filter((s) => assignedClassIds.has(s.classId))
+          : bucket.students;
+        const newInvoices = planMonthlyFeeInvoices({
+          instituteId: bucket.institute.id,
+          students: scopedStudents,
+          existingFees: bucket.fees,
+          month,
+          dueDate,
+        });
+        if (newInvoices.length > 0) {
+          bucket.fees.unshift(...newInvoices);
+        }
+      } else if (m.type === 'ISSUE_FAMILY_FEES') {
+        const familyKey = getCanonicalPhoneKey(String(payload.familyKey || payload.guardianPhone || ''));
+        if (!familyKey) return;
+        const month = /^\d{4}-\d{2}$/.test(String(payload.month || ''))
+          ? String(payload.month)
+          : new Date().toISOString().slice(0, 7);
+        const dueDate =
+          typeof payload.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.dueDate)
+            ? payload.dueDate
+            : undefined;
+        const siblings = bucket.students.filter((s) => {
+          if (s.status === 'inactive') return false;
+          if (assignedClassIds && !assignedClassIds.has(s.classId)) return false;
+          return getCanonicalPhoneKey(s.guardianPhone) === familyKey;
+        });
+        const newInvoices = planMonthlyFeeInvoices({
+          instituteId: bucket.institute.id,
+          students: siblings,
+          existingFees: bucket.fees,
+          month,
+          dueDate,
+        });
+        if (newInvoices.length > 0) {
+          bucket.fees.unshift(...newInvoices);
+        }
+      } else if (m.type === 'RECORD_FAMILY_FEE_PAYMENT') {
+        const familyKey = getCanonicalPhoneKey(String(payload.familyKey || payload.guardianPhone || ''));
+        if (!familyKey) return;
+        const paymentAmount = Math.max(0, Math.round(Number(payload.paymentAmount || 0)));
+        const discount = Math.max(0, Math.round(Number(payload.discount || 0)));
+        if (paymentAmount <= 0 && discount <= 0) return;
+        const paymentMethod = String(payload.paymentMethod || 'Bank Transfer').slice(0, 40);
+        const paidBy = String(payload.paidBy || '').trim().slice(0, 80);
+        const paymentNote = String(payload.paymentNote || '').trim().slice(0, 180);
+        const paidAt = String(payload.paidAt || new Date().toISOString().slice(0, 10)).slice(0, 10);
+        const siblingIds = new Set(
+          bucket.students
+            .filter((s) => {
+              if (assignedClassIds && !assignedClassIds.has(s.classId)) return false;
+              return getCanonicalPhoneKey(s.guardianPhone) === familyKey;
+            })
+            .map((s) => s.id)
+        );
+        const familyInvoices = bucket.fees.filter((f) => siblingIds.has(f.studentId));
+        const updates = allocateFamilyPayment({
+          invoices: familyInvoices,
+          totalPayment: paymentAmount,
+          totalDiscount: discount,
+          todayIso: paidAt,
+        });
+        const familyReceiptNo = `FAM-${Date.now().toString().slice(-6)}`;
+        for (const u of updates) {
+          const inv = bucket.fees.find((f) => f.id === u.invoiceId);
+          if (!inv) continue;
+          inv.discount = u.nextDiscount;
+          inv.amountPaid = u.nextAmountPaid;
+          inv.status = u.nextStatus;
+          inv.familyKey = familyKey;
+          if (u.addedPayment > 0) {
+            inv.paymentMethod = paymentMethod;
+            inv.paidAt = paidAt;
+            inv.receiptNo = inv.receiptNo || familyReceiptNo;
+            inv.recordedBy = String(user.displayName || user.role).slice(0, 80);
+            if (paidBy) inv.paidBy = paidBy;
+          }
+          if (paymentNote) inv.paymentNote = paymentNote;
         }
       }
       break;
@@ -866,6 +1035,56 @@ export function applyInstituteMutation(
             bloodGroup: String(rec.bloodGroup || existing?.bloodGroup || 'Not Set'),
             dob: String(rec.dob || existing?.dob || '2010-01-01'),
             address: String(rec.address ?? existing?.address ?? ''),
+            cnic:
+              rec.cnic !== undefined ? String(rec.cnic).trim().slice(0, 32) || undefined : existing?.cnic,
+            caste:
+              rec.caste !== undefined ? String(rec.caste).trim().slice(0, 40) || undefined : existing?.caste,
+            motherTongue:
+              rec.motherTongue !== undefined
+                ? String(rec.motherTongue).trim().slice(0, 40) || undefined
+                : existing?.motherTongue,
+            religion:
+              rec.religion !== undefined
+                ? String(rec.religion).trim().slice(0, 40) || undefined
+                : existing?.religion,
+            gender:
+              rec.gender !== undefined
+                ? rec.gender === 'male' || rec.gender === 'female' || rec.gender === 'other'
+                  ? rec.gender
+                  : undefined
+                : existing?.gender,
+            nationality:
+              rec.nationality !== undefined
+                ? String(rec.nationality).trim().slice(0, 48) || undefined
+                : existing?.nationality,
+            birthPlace:
+              rec.birthPlace !== undefined
+                ? String(rec.birthPlace).trim().slice(0, 64) || undefined
+                : existing?.birthPlace,
+            guardianCnic:
+              rec.guardianCnic !== undefined
+                ? String(rec.guardianCnic).trim().slice(0, 32) || undefined
+                : existing?.guardianCnic,
+            guardianOccupation:
+              rec.guardianOccupation !== undefined
+                ? String(rec.guardianOccupation).trim().slice(0, 64) || undefined
+                : existing?.guardianOccupation,
+            guardianEducation:
+              rec.guardianEducation !== undefined
+                ? String(rec.guardianEducation).trim().slice(0, 64) || undefined
+                : existing?.guardianEducation,
+            guardianCaste:
+              rec.guardianCaste !== undefined
+                ? String(rec.guardianCaste).trim().slice(0, 40) || undefined
+                : existing?.guardianCaste,
+            guardianMotherTongue:
+              rec.guardianMotherTongue !== undefined
+                ? String(rec.guardianMotherTongue).trim().slice(0, 40) || undefined
+                : existing?.guardianMotherTongue,
+            guardianAddress:
+              rec.guardianAddress !== undefined
+                ? String(rec.guardianAddress).trim().slice(0, 180) || undefined
+                : existing?.guardianAddress,
             photoUrl:
               rec.photoUrl !== undefined
                 ? String(rec.photoUrl).trim() || undefined
@@ -888,6 +1107,24 @@ export function applyInstituteMutation(
         const idx = bucket.students.findIndex((s) => s.id === id);
         if (idx >= 0) bucket.students[idx] = next;
         else bucket.students.push(next);
+
+        // Automatically create this student's monthly fee ledger entry for the current month if missing
+        if (next.status !== 'inactive' && next.monthlyFee && next.monthlyFee > 0) {
+          const currentMonth = new Date().toISOString().slice(0, 7);
+          const alreadyExists = bucket.fees.some(
+            (f) => f.studentId === next.id && (f.month === currentMonth || f.id === `fee-m-${next.id.replace(/[^a-zA-Z0-9_-]/g, '_')}-${currentMonth}`)
+          );
+          if (!alreadyExists) {
+            const autoInvoice = buildMonthlyFeeForStudent({
+              instituteId: bucket.institute.id,
+              student: next,
+              month: currentMonth,
+            });
+            if (autoInvoice) {
+              bucket.fees.unshift(autoInvoice);
+            }
+          }
+        }
       } else {
         const id = String(payload.id || '');
         const existing = bucket.students.find((s) => s.id === id);

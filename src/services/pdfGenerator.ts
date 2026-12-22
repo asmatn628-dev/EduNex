@@ -18,6 +18,7 @@ import {
   resolveEffectivePdfDesign,
 } from '../types/pdfTheme';
 import { computeStudentGpaSummary, formatCurrency } from '../utils/grading';
+import { getFeeDiscount, getFeeRemaining } from '../utils/familyFees';
 import { computeRollSlipLayoutGeometry } from '../utils/rollSlipLayout';
 import { getGuardianRelationLabel } from '../utils/studentIdentity';
 import { sortStudentsByRollNo } from '../utils/rollNo';
@@ -1243,8 +1244,12 @@ export function exportFeeReceiptPdf(params: {
     head: [['Item', 'Amount']],
     body: [
       ['Total Invoice Amount', formatCurrency(invoice.amountDue)],
+      ...(getFeeDiscount(invoice) > 0
+        ? [['Discount', formatCurrency(getFeeDiscount(invoice))]]
+        : []),
       ['Amount Paid', formatCurrency(invoice.amountPaid)],
-      ['Balance Remaining', formatCurrency(Math.max(0, invoice.amountDue - invoice.amountPaid))],
+      ['Balance Remaining', formatCurrency(getFeeRemaining(invoice))],
+      ...(invoice.paidBy ? [['Paid By', invoice.paidBy]] : []),
       ['Payment Method', invoice.paymentMethod || 'Recorded at Bursar'],
       ['Status', invoice.status.toUpperCase()],
     ],

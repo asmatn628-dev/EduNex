@@ -25,6 +25,8 @@ import {
   computeStudentGpaSummary,
   formatCurrency,
 } from '../utils/grading';
+import { phonesMatch } from '../utils/credentials';
+import { getFeeNetDue, getFeeRemaining } from '../utils/familyFees';
 import { getAllSectionSubjects } from '../utils/sectionSubjects';
 import { AvatarBox } from './AvatarBox';
 
@@ -65,7 +67,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   // Linked students for Parent sibling switcher (or single student)
   const linkedStudents = useMemo(() => {
     if (effectiveRole === 'parent') {
-      const matched = bundle.students.filter((s) => user.linkedStudentIds.includes(s.id));
+      const matched = bundle.students.filter(
+        (s) =>
+          user.linkedStudentIds.includes(s.id) ||
+          Boolean(user.phone && s.guardianPhone && phonesMatch(user.phone, s.guardianPhone))
+      );
       return matched.length > 0 ? matched : bundle.students;
     }
     if (effectiveRole === 'student') {
@@ -73,7 +79,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       return matched.length > 0 ? matched : bundle.students.slice(0, 1);
     }
     return bundle.students;
-  }, [bundle.students, effectiveRole, user.linkedStudentIds, user.studentId]);
+  }, [bundle.students, effectiveRole, user.linkedStudentIds, user.phone, user.studentId]);
 
   const [selectedPortalStudentId, setSelectedPortalStudentId] = useState<string>('');
   const [hwFilter, setHwFilter] = useState<'all' | 'pending' | 'submitted'>('all');
@@ -176,9 +182,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const pendingLeaves = (bundle.leaveRequests || []).filter((l) => l.status === 'pending');
 
   // Fee totals
-  const totalFeeDue = bundle.fees.reduce((a, f) => a + f.amountDue, 0);
+  const totalFeeDue = bundle.fees.reduce((a, f) => a + getFeeNetDue(f), 0);
   const totalFeePaid = bundle.fees.reduce((a, f) => a + f.amountPaid, 0);
-  const totalFeeOutstanding = Math.max(0, totalFeeDue - totalFeePaid);
+  const totalFeeOutstanding = bundle.fees.reduce((a, f) => a + getFeeRemaining(f), 0);
   const pendingPayrollCount = bundle.payroll.filter((p) => p.paymentStatus === 'pending').length;
 
   const focusStudentGrades = useMemo(
@@ -201,14 +207,14 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     () => (focusStudent ? bundle.fees.filter((f) => f.studentId === focusStudent.id) : []),
     [bundle.fees, focusStudent]
   );
-  const focusFeeDue = focusFees.reduce((a, f) => a + f.amountDue, 0);
+  const focusFeeDue = focusFees.reduce((a, f) => a + getFeeNetDue(f), 0);
   const focusFeePaid = focusFees.reduce((a, f) => a + f.amountPaid, 0);
-  const focusOutstanding = Math.max(0, focusFeeDue - focusFeePaid);
+  const focusOutstanding = focusFees.reduce((a, f) => a + getFeeRemaining(f), 0);
   const focusOverdueCount = focusFees.filter((f) => f.status === 'overdue').length;
   const nextDueInvoice = useMemo(
     () =>
       [...focusFees]
-        .filter((f) => f.amountDue - f.amountPaid > 0)
+        .filter((f) => getFeeRemaining(f) > 0)
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0] || null,
     [focusFees]
   );
@@ -1086,7 +1092,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                     </div>
                   </div>
                   <span className="font-mono font-semibold text-amber-900 tabular-nums shrink-0">
-                    {formatCurrency(nextDueInvoice.amountDue - nextDueInvoice.amountPaid)}
+                    {formatCurrency(getFeeRemaining(nextDueInvoice))}
                   </span>
                 </div>
               )}

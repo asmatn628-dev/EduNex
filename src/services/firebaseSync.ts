@@ -984,12 +984,24 @@ export async function syncMutationToFirestore(
       }
       case 'RECORD_FEE_PAYMENT': {
         const invoiceId = String(p.invoiceId || '');
-        const paymentAmount = Number(p.paymentAmount || 0);
+        const paymentAmount = Math.max(0, Math.round(Number(p.paymentAmount || 0)));
         const paymentMethod = String(p.paymentMethod || 'Bank Transfer');
+        const paidBy = String(p.paidBy || '').trim();
+        const paymentNote = String(p.paymentNote || '').trim();
+        const paidAt = String(p.paidAt || new Date().toISOString().slice(0, 10)).slice(0, 10);
         const snap = await getDoc(doc(db, `${base}/fees`, invoiceId));
         if (snap.exists()) {
           const cur = snap.data() as FeeInvoice;
-          const amountPaid = Math.min(cur.amountDue, cur.amountPaid + paymentAmount);
+          const amountDue =
+            p.totalAmount !== undefined && Number.isFinite(Number(p.totalAmount)) && Number(p.totalAmount) >= 0
+              ? Math.round(Number(p.totalAmount))
+              : cur.amountDue;
+          const discount =
+            p.discount !== undefined && Number.isFinite(Number(p.discount)) && Number(p.discount) >= 0
+              ? Math.min(amountDue, Math.round(Number(p.discount)))
+              : Math.min(amountDue, Math.round(Number(cur.discount || 0)));
+          const netDue = Math.max(0, amountDue - discount);
+          const amountPaid = Math.min(netDue, Math.max(0, Math.round(cur.amountPaid) + paymentAmount));
           let resolvedClassId = cur.classId || '';
           if (!resolvedClassId && cur.studentId) {
             const stuSnap = await getDoc(doc(db, `${base}/students`, cur.studentId));
@@ -999,11 +1011,20 @@ export async function syncMutationToFirestore(
             }
           }
           await updateDoc(doc(db, `${base}/fees`, invoiceId), {
+            amountDue,
+            discount,
             amountPaid,
-            status: amountPaid >= cur.amountDue ? 'paid' : 'partial',
-            paymentMethod,
-            paidAt: new Date().toISOString().slice(0, 10),
-            receiptNo: cur.receiptNo || `RCP-${Date.now().toString().slice(-5)}`,
+            status: amountPaid >= netDue ? 'paid' : amountPaid > 0 ? 'partial' : cur.status,
+            ...(paymentAmount > 0
+              ? {
+                  paymentMethod,
+                  paidAt,
+                  receiptNo: cur.receiptNo || `RCP-${Date.now().toString().slice(-5)}`,
+                  recordedBy: user.displayName || user.role,
+                  ...(paidBy ? { paidBy } : {}),
+                }
+              : {}),
+            ...(paymentNote ? { paymentNote } : {}),
             ...(resolvedClassId && !cur.classId ? { classId: resolvedClassId } : {}),
           });
         }

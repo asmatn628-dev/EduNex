@@ -70,6 +70,22 @@ export interface SessionUser {
   mustChangePassword?: boolean;
 }
 
+export interface ParentFamilyInstituteSummary {
+  instituteId: string;
+  instituteName: string;
+  instituteCode: string;
+  academicYear?: string;
+  role: UserRole;
+  studentCount: number;
+  children: Array<{
+    id: string;
+    fullName: string;
+    admissionNo: string;
+    classLabel: string;
+    rollNo: string;
+  }>;
+}
+
 export interface AdminAccountSummary {
   id: string;
   instituteId: string;
@@ -142,6 +158,19 @@ export interface StudentRecord {
   bloodGroup: string;
   dob: string;
   address: string;
+  cnic?: string;
+  caste?: string;
+  motherTongue?: string;
+  religion?: string;
+  gender?: 'male' | 'female' | 'other' | '';
+  nationality?: string;
+  birthPlace?: string;
+  guardianCnic?: string;
+  guardianOccupation?: string;
+  guardianEducation?: string;
+  guardianCaste?: string;
+  guardianMotherTongue?: string;
+  guardianAddress?: string;
   photoUrl?: string;
   photoKey?: string;
   monthlyFee?: number;
@@ -232,11 +261,17 @@ export interface FeeInvoice {
   title: string;
   term: string;
   amountDue: number;
+  discount?: number;
   amountPaid: number;
   dueDate: string;
   status: FeeStatus;
   receiptNo?: string;
   paymentMethod?: string;
+  paidBy?: string;
+  recordedBy?: string;
+  paymentNote?: string;
+  month?: string;
+  familyKey?: string;
   paidAt?: string;
 }
 
@@ -347,6 +382,9 @@ export interface PendingSyncMutation {
     | 'TOGGLE_HOMEWORK_SUBMISSION'
     | 'UPSERT_FEE'
     | 'RECORD_FEE_PAYMENT'
+    | 'GENERATE_MONTHLY_FEES'
+    | 'ISSUE_FAMILY_FEES'
+    | 'RECORD_FAMILY_FEE_PAYMENT'
     | 'UPSERT_PAYROLL'
     | 'UPSERT_TEACHER_ATTENDANCE'
     | 'UPSERT_CALENDAR_EVENT'

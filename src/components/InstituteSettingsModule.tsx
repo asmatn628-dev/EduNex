@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BellRing,
   Building2,
   Check,
   Copy,
@@ -31,6 +32,11 @@ import {
   downloadJsonFile,
 } from '../utils/backupExport';
 import { downloadCsv } from '../utils/csv';
+import { getFeeDiscount, getFeeRemaining } from '../utils/familyFees';
+import type {
+  NotificationDiagnostics,
+  ServerPushStatus,
+} from '../services/notifications';
 import { FormModal } from './FormModal';
 
 interface AuditLogEntry {
@@ -50,6 +56,10 @@ interface InstituteSettingsModuleProps {
   token: string | null;
   pendingMutations: PendingSyncMutation[];
   isOnline: boolean;
+  notificationDiagnostics?: NotificationDiagnostics | null;
+  serverPushStatus?: ServerPushStatus | null;
+  onEnablePush?: () => Promise<void>;
+  onSendTestPush?: () => Promise<void>;
   onUpdateInstitute: (patch: Partial<Institute>) => void;
   onUserUpdated?: (updatedUser: SessionUser) => void;
   onForceSync: () => void;
@@ -61,6 +71,10 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   token,
   pendingMutations,
   isOnline,
+  notificationDiagnostics,
+  serverPushStatus,
+  onEnablePush,
+  onSendTestPush,
   onUpdateInstitute,
   onUserUpdated,
   onForceSync,
@@ -178,15 +192,17 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     } else if (dataset === 'fees') {
       downloadCsv(
         filename,
-        ['Invoice ID', 'Student', 'Title', 'Term', 'Amount Due', 'Amount Paid', 'Balance', 'Due Date', 'Status'],
+        ['Invoice ID', 'Student', 'Title', 'Term', 'Amount Due', 'Discount', 'Amount Paid', 'Balance', 'Paid By', 'Due Date', 'Status'],
         bundle.fees.map((f) => [
           f.id,
           studentNameById.get(f.studentId) || f.studentId,
           f.title,
           f.term,
           f.amountDue,
+          getFeeDiscount(f),
           f.amountPaid,
-          Math.max(0, f.amountDue - f.amountPaid),
+          getFeeRemaining(f),
+          f.paidBy || '',
           f.dueDate,
           f.status,
         ])
@@ -736,6 +752,49 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
                 <div className="font-mono font-semibold text-[#1E293B] tabular-nums">{bundle.teachers.length}</div>
               </div>
             </div>
+
+            {/* Push Notifications Status */}
+            {(onEnablePush || onSendTestPush) && (
+              <div className="pt-2 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-[#1E293B] flex items-center gap-1.5">
+                    <BellRing className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>Campus Push Notifications</span>
+                  </div>
+                  <div className="text-[11px] text-[#526071]">
+                    {notificationDiagnostics?.permission === 'granted'
+                      ? serverPushStatus?.currentDeviceSubscribed
+                        ? 'Subscribed for background Web Push alerts.'
+                        : serverPushStatus?.vapidConfigured === false
+                        ? 'Browser alerts ready. Set VAPID keys on server for closed-tab push.'
+                        : 'Browser notifications enabled.'
+                      : notificationDiagnostics?.permission === 'denied'
+                      ? 'Blocked in browser settings — allow notifications for this site.'
+                      : 'Enable notifications to receive instant notice & fee alerts.'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {notificationDiagnostics?.permission !== 'granted' && onEnablePush && (
+                    <button
+                      type="button"
+                      onClick={() => void onEnablePush()}
+                      className="rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                    >
+                      Enable Alerts
+                    </button>
+                  )}
+                  {notificationDiagnostics?.permission === 'granted' && onSendTestPush && (
+                    <button
+                      type="button"
+                      onClick={() => void onSendTestPush()}
+                      className="rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-1.5 text-xs font-semibold text-[#1B4332]"
+                    >
+                      Test Alert
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Offline Sync Queue Inspector */}

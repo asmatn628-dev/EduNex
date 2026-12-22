@@ -2,14 +2,25 @@ export function normalizePhone(phone: string): string {
   return String(phone || '').replace(/\D/g, '');
 }
 
+export function getCanonicalPhoneKey(phone?: string): string {
+  const digits = normalizePhone(phone || '');
+  if (!digits) return '';
+  if (digits.length >= 10) return digits.slice(-10);
+  if (digits.length >= 7) return digits;
+  return '';
+}
+
 export function phonesMatch(a?: string, b?: string): boolean {
   const da = normalizePhone(a || '');
   const db = normalizePhone(b || '');
   if (!da || !db) return false;
   if (da === db) return true;
-  // Allow matching when one number omits the country code (e.g. 10-digit local vs +1 + 10-digit)
-  if (da.length >= 10 && db.length >= 10) {
-    return da.endsWith(db) || db.endsWith(da);
+  // Normalize local leading-0 numbers (e.g. 03001234567) against international format (+923001234567)
+  const na = da.length === 11 && da.startsWith('0') ? da.slice(1) : da;
+  const nb = db.length === 11 && db.startsWith('0') ? db.slice(1) : db;
+  if (na === nb) return true;
+  if (na.length >= 10 && nb.length >= 10) {
+    return na.slice(-10) === nb.slice(-10);
   }
   return false;
 }

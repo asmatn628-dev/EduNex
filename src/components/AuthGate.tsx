@@ -20,7 +20,12 @@ import { signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useSystemBack } from '../hooks/useSystemBack';
-import type { Institute, SessionUser, UserRole } from '../types/school';
+import type {
+  Institute,
+  ParentFamilyInstituteSummary,
+  SessionUser,
+  UserRole,
+} from '../types/school';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export interface GoogleVerifiedProfile {
@@ -58,6 +63,7 @@ interface AuthGateProps {
     user: SessionUser;
     institute: Institute;
     authMode?: 'firebase' | 'server';
+    parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
   }) => void;
 }
 

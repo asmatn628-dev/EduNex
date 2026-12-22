@@ -48,6 +48,8 @@ import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntity
 interface CalendarAndNoticesModuleProps {
   bundle: InstituteBundle;
   effectiveRole: UserRole;
+  onEnablePush?: () => Promise<void>;
+  onSendTestPush?: () => Promise<void>;
   onSaveEvent: (evt: Partial<CalendarEvent>) => void;
   onDeleteEvent: (id: string) => void;
   onPublishAnnouncement: (ann: Partial<Announcement>) => void;
@@ -73,6 +75,8 @@ const WEEKDAYS = TIMETABLE_WEEKDAYS;
 export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> = ({
   bundle,
   effectiveRole,
+  onEnablePush,
+  onSendTestPush,
   onSaveEvent,
   onDeleteEvent,
   onPublishAnnouncement,
@@ -208,12 +212,18 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   }, []);
 
   const handleEnablePush = async () => {
+    if (onEnablePush) {
+      await onEnablePush();
+      setPushPerm(getNotificationPermission());
+      return;
+    }
     const res = await requestPushPermission();
     setPushPerm(res);
     if (res === 'granted') {
       await dispatchCampusPushNotification(
         `${bundle.institute.name} Notifications Active`,
-        'You will receive live campus announcements, exam alerts, and schedule updates.'
+        'You will receive live campus announcements, exam alerts, and schedule updates.',
+        { tab: 'calendar' }
       );
     }
   };
@@ -273,10 +283,6 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
       priority: annPriority,
       targetRole: annTarget,
     });
-    await dispatchCampusPushNotification(
-      `${annPriority === 'urgent' ? 'URGENT: ' : ''}${annTitle.trim()}`,
-      annBody.trim()
-    );
     setAnnTitle('');
     setAnnBody('');
     setShowAddNotice(false);
@@ -466,16 +472,20 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
           {subTab === 'calendar' && pushPerm !== 'unsupported' && (
             <button
               type="button"
-              onClick={handleEnablePush}
+              onClick={() =>
+                pushPerm === 'granted' && onSendTestPush
+                  ? void onSendTestPush()
+                  : void handleEnablePush()
+              }
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap min-h-[40px] ${
                 pushPerm === 'granted'
-                  ? 'border-[#16A34A]/30 bg-emerald-50 text-[#16A34A]'
+                  ? 'border-[#16A34A]/30 bg-emerald-50 text-[#16A34A] hover:bg-emerald-100/70'
                   : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6]'
               }`}
             >
               <BellRing className="w-4 h-4" />
               <span>
-                {pushPerm === 'granted' ? 'Push Alerts Enabled' : 'Enable Push Alerts'}
+                {pushPerm === 'granted' ? 'Push Alerts Active · Test' : 'Enable Push Alerts'}
               </span>
             </button>
           )}

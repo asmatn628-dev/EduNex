@@ -711,6 +711,28 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     <dt className="text-slate-500">Address</dt>
                     <dd className="mt-0.5 font-semibold text-[#1E293B]">{stu.address || '—'}</dd>
                   </div>
+                  {[
+                    ['CNIC / B-Form', stu.cnic],
+                    ['Gender', stu.gender ? stu.gender[0].toUpperCase() + stu.gender.slice(1) : undefined],
+                    ['Caste', stu.caste],
+                    ['Mother Tongue', stu.motherTongue],
+                    ['Religion', stu.religion],
+                    ['Nationality', stu.nationality],
+                    ['Place of Birth', stu.birthPlace],
+                    [`${relLabel} CNIC`, stu.guardianCnic],
+                    [`${relLabel} Occupation`, stu.guardianOccupation],
+                    [`${relLabel} Education`, stu.guardianEducation],
+                    [`${relLabel} Caste`, stu.guardianCaste],
+                    [`${relLabel} Language`, stu.guardianMotherTongue],
+                    [`${relLabel} Address`, stu.guardianAddress],
+                  ]
+                    .filter(([, val]) => Boolean(val && String(val).trim()))
+                    .map(([label, val]) => (
+                      <div key={String(label)}>
+                        <dt className="text-slate-500">{label}</dt>
+                        <dd className="mt-0.5 font-semibold text-[#1E293B]">{val}</dd>
+                      </div>
+                    ))}
                 </dl>
               </div>
 

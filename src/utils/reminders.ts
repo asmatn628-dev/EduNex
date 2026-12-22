@@ -1,5 +1,6 @@
 import type { FeeInvoice, InstituteBundle } from '../types/school';
 import { buildWhatsAppLink, formatCurrency } from './grading';
+import { getFeeRemaining } from './familyFees';
 
 export type ReminderCategory = 'fees' | 'attendance';
 
@@ -37,7 +38,7 @@ export function buildFeeReminderQueue(
   const items: ReminderQueueItem[] = [];
   for (const inv of sourceInvoices) {
     if (inv.status === 'paid') continue;
-    const balance = Math.max(0, Number((inv.amountDue - inv.amountPaid).toFixed(2)));
+    const balance = getFeeRemaining(inv);
     if (balance <= 0) continue;
 
     const student = studentMap.get(inv.studentId);

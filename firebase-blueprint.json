@@ -159,7 +159,15 @@
         "amountDue": { "type": "number" },
         "amountPaid": { "type": "number" },
         "dueDate": { "type": "string", "maxLength": 16 },
-        "status": { "type": "string", "enum": ["paid", "partial", "unpaid", "overdue"] }
+        "status": { "type": "string", "enum": ["paid", "partial", "unpaid", "overdue"] },
+        "discount": { "type": "number" },
+        "paidBy": { "type": "string", "maxLength": 120 },
+        "recordedBy": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "maxLength": 24 },
+        "paymentNote": { "type": "string", "maxLength": 240 },
+        "month": { "type": "string", "maxLength": 10 },
+        "familyKey": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "instituteId", "studentId", "title", "amountDue", "amountPaid", "dueDate", "status"]
     },

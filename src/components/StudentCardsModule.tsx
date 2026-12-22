@@ -29,6 +29,13 @@ import { FormModal } from './FormModal';
 import { PdfExportButton } from './PdfExportButton';
 import { RollNumberOptionsModal } from './RollNumberOptionsModal';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
+import {
+  EMPTY_OPTIONAL_STUDENT_FIELDS,
+  OptionalStudentFieldsSection,
+  ParentPhoneFirstFields,
+  extractOptionalStudentFields,
+  type OptionalStudentProfileFields,
+} from './StudentOptionalAndParentFields';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 
 interface StudentCardsModuleProps {
@@ -86,6 +93,9 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [feeAutoFilled, setFeeAutoFilled] = useState(false);
   const [photoUrl, setPhotoUrl] = useState('');
   const [photoKey, setPhotoKey] = useState('');
+  const [optionalFields, setOptionalFields] = useState<OptionalStudentProfileFields>(
+    EMPTY_OPTIONAL_STUDENT_FIELDS
+  );
 
   const classGradeOptions = React.useMemo(
     () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
@@ -258,6 +268,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setFeeAutoFilled(prefilled !== null);
     setPhotoUrl('');
     setPhotoKey('');
+    setOptionalFields(EMPTY_OPTIONAL_STUDENT_FIELDS);
     setShowAddForm(true);
   };
 
@@ -295,6 +306,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     }
     setPhotoUrl(stu.photoUrl || '');
     setPhotoKey(stu.photoKey || '');
+    setOptionalFields(extractOptionalStudentFields(stu));
     setShowAddForm(true);
   };
 
@@ -322,6 +334,21 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
       guardianPhone: guardianPhone.trim(),
       guardianEmail: guardianEmail.trim(),
       bloodGroup: normalizeBloodGroup(bloodGroup),
+      dob: optionalFields.dob.trim() || undefined,
+      address: optionalFields.address.trim(),
+      cnic: optionalFields.cnic.trim() || undefined,
+      caste: optionalFields.caste.trim() || undefined,
+      motherTongue: optionalFields.motherTongue.trim() || undefined,
+      religion: optionalFields.religion.trim() || undefined,
+      gender: optionalFields.gender || undefined,
+      nationality: optionalFields.nationality.trim() || undefined,
+      birthPlace: optionalFields.birthPlace.trim() || undefined,
+      guardianCnic: optionalFields.guardianCnic.trim() || undefined,
+      guardianOccupation: optionalFields.guardianOccupation.trim() || undefined,
+      guardianEducation: optionalFields.guardianEducation.trim() || undefined,
+      guardianCaste: optionalFields.guardianCaste.trim() || undefined,
+      guardianMotherTongue: optionalFields.guardianMotherTongue.trim() || undefined,
+      guardianAddress: optionalFields.guardianAddress.trim() || undefined,
       monthlyFee: monthlyFee.trim() ? Math.max(0, Number(monthlyFee)) : 0,
       photoUrl,
       photoKey,
@@ -343,6 +370,7 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
     setMonthlyFee('');
     setFeeAutoFilled(false);
     setPhotoUrl('');
+    setOptionalFields(EMPTY_OPTIONAL_STUDENT_FIELDS);
     setPhotoKey('');
     setEditingStudentId(null);
     setShowAddForm(false);
@@ -623,75 +651,23 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               />
             </div>
           </div>
-          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3.5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#1E293B]">Family Contact Relation</span>
-              <div
-                role="group"
-                aria-label="Select Parent or Guardian"
-                className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-white p-1"
-              >
-                {(['parent', 'guardian'] as const).map((rel) => {
-                  const active = guardianRelation === rel;
-                  return (
-                    <button
-                      key={rel}
-                      type="button"
-                      onClick={() => setGuardianRelation(rel)}
-                      aria-pressed={active}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
-                          : 'text-[#526071] hover:text-[#1E293B]'
-                      }`}
-                    >
-                      {rel === 'parent' ? 'Parent' : 'Guardian'}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#526071] mb-1">
-                  {getGuardianRelationLabel(guardianRelation)} Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={guardianName}
-                  onChange={(e) => setGuardianName(e.target.value)}
-                  placeholder={guardianRelation === 'guardian' ? 'Guardian Name' : 'Parent Name'}
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#526071] mb-1">
-                  {getGuardianRelationLabel(guardianRelation)} Phone Number (Use for login)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={guardianPhone}
-                  onChange={(e) => setGuardianPhone(e.target.value)}
-                  placeholder="03001234567"
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#526071] mb-1">
-                  {getGuardianRelationLabel(guardianRelation)} Email
-                </label>
-                <input
-                  type="email"
-                  value={guardianEmail}
-                  onChange={(e) => setGuardianEmail(e.target.value)}
-                  placeholder="contact@example.com"
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
+          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3.5">
+            <ParentPhoneFirstFields
+              students={bundle.students}
+              excludeStudentId={editingStudentId}
+              token={token}
+              guardianRelation={guardianRelation}
+              onRelationChange={setGuardianRelation}
+              guardianPhone={guardianPhone}
+              onPhoneChange={setGuardianPhone}
+              guardianName={guardianName}
+              onNameChange={setGuardianName}
+              guardianEmail={guardianEmail}
+              onEmailChange={setGuardianEmail}
+              showEmail
+              optionalFields={optionalFields}
+              onOptionalFieldsChange={setOptionalFields}
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
@@ -762,6 +738,11 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
               )}
             </div>
           </div>
+          <OptionalStudentFieldsSection
+            values={optionalFields}
+            onChange={setOptionalFields}
+            guardianRelation={guardianRelation}
+          />
           <StudentPhotoPicker
             name={fullName}
             photoUrl={photoUrl}

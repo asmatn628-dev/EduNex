@@ -27,10 +27,15 @@ import type {
   TeacherAttendanceRecord,
   TeacherProfile,
   TimetableSlot,
+  UserRole,
 } from '../src/types/school.ts';
 import { compactRecord, packTable, type PackedTable, unpackTable } from '../src/utils/compact.ts';
 import { normalizePhone, phonesMatch } from '../src/utils/credentials.ts';
-import type { InstituteDataBucket, StoredUser } from './seedData.ts';
+import type {
+  InstituteDataBucket,
+  StoredPushSubscription,
+  StoredUser,
+} from './seedData.ts';
 import { loadStore as loadLocalStore, saveStore as saveLocalStore } from './store.ts';
 
 interface FirebaseAppletConfigFile {
@@ -124,6 +129,7 @@ interface AccountsShard {
   users?: StoredUser[];
   // Compacted tabular key
   usr?: PackedTable;
+  pushSubscriptions?: StoredPushSubscription[];
 }
 
 interface CachedInstituteState {
@@ -251,7 +257,15 @@ const instituteCache = new Map<string, CachedInstituteState>();
 const COLS_CLASS = ['id', 'name', 'gradeLevel', 'section', 'classTeacherId', 'room', 'subjects', 'academicYear'];
 const COLS_SUBJECT = ['id', 'code', 'name', 'gradeLevel', 'department', 'description', 'credits', 'weeklyPeriods', 'passingScore', 'maxScore', 'teacherIds', 'classIds', 'status', 'createdAt'];
 const COLS_TEACHER = ['id', 'employeeNo', 'fullName', 'email', 'phone', 'department', 'subjects', 'avatarUrl', 'baseSalary', 'allowances', 'deductions', 'status'];
-const COLS_STUDENT = ['id', 'admissionNo', 'fullName', 'classId', 'section', 'rollNo', 'phone', 'guardianRelation', 'guardianName', 'guardianEmail', 'guardianPhone', 'bloodGroup', 'dob', 'address', 'photoUrl', 'photoKey', 'monthlyFee', 'sectionHistory', 'status'];
+const COLS_STUDENT = [
+  'id', 'admissionNo', 'fullName', 'classId', 'section', 'rollNo', 'phone',
+  'guardianRelation', 'guardianName', 'guardianEmail', 'guardianPhone',
+  'bloodGroup', 'dob', 'address', 'photoUrl', 'photoKey', 'monthlyFee',
+  'sectionHistory', 'status',
+  'cnic', 'caste', 'motherTongue', 'religion', 'gender', 'nationality', 'birthPlace',
+  'guardianCnic', 'guardianOccupation', 'guardianEducation', 'guardianCaste',
+  'guardianMotherTongue', 'guardianAddress',
+];
 const COLS_TIMETABLE = ['id', 'classId', 'dayOfWeek', 'periodNumber', 'startTime', 'endTime', 'subject', 'teacherId', 'room'];
 const COLS_ATTENDANCE = ['id', 'studentId', 'classId', 'date', 'status', 'markedBy', 'note', 'updatedAt'];
 const COLS_TEACHER_ATT = ['id', 'teacherId', 'date', 'status', 'checkInTime', 'note'];
@@ -259,7 +273,11 @@ const COLS_LEAVE = ['id', 'requesterRole', 'studentId', 'teacherId', 'applicantN
 const COLS_GRADE = ['id', 'studentId', 'classId', 'subject', 'assessmentName', 'assessmentType', 'term', 'score', 'maxScore', 'percentage', 'letterGrade', 'gpaPoints', 'teacherId', 'remarks', 'gradedAt'];
 const COLS_CLASS_TEST = ['id', 'classId', 'title', 'assessmentType', 'term', 'testDate', 'subjects', 'passingScore', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'];
 const COLS_HOMEWORK = ['id', 'classId', 'subject', 'title', 'description', 'dueDate', 'teacherId', 'teacherName', 'attachmentKey', 'attachmentName', 'submissions', 'createdAt'];
-const COLS_FEE = ['id', 'studentId', 'title', 'term', 'amountDue', 'amountPaid', 'dueDate', 'status', 'receiptNo', 'paymentMethod', 'paidAt'];
+const COLS_FEE = [
+  'id', 'studentId', 'title', 'term', 'amountDue', 'amountPaid', 'dueDate',
+  'status', 'receiptNo', 'paymentMethod', 'paidAt',
+  'discount', 'paidBy', 'recordedBy', 'paymentNote', 'month', 'familyKey',
+];
 const COLS_PAYROLL = ['id', 'teacherId', 'month', 'baseSalary', 'allowances', 'deductions', 'netPay', 'paymentStatus', 'paidAt', 'referenceNo'];
 const COLS_EVENT = ['id', 'title', 'date', 'endDate', 'category', 'audience', 'location', 'description'];
 const COLS_ANNOUNCEMENT = ['id', 'title', 'body', 'priority', 'targetRole', 'authorName', 'createdAt'];
@@ -547,9 +565,15 @@ function unpackNotices(instituteId: string, shard: NoticesShard | null) {
   };
 }
 
-function packAccounts(users: StoredUser[]): AccountsShard {
+function packAccounts(
+  users: StoredUser[],
+  pushSubscriptions?: StoredPushSubscription[]
+): AccountsShard {
   return compactRecord({
     usr: packTable(users, COLS_USER),
+    ...(Array.isArray(pushSubscriptions) && pushSubscriptions.length > 0
+      ? { pushSubscriptions: pushSubscriptions.slice(-200) }
+      : {}),
   }) as unknown as AccountsShard;
 }
 
@@ -559,6 +583,23 @@ function unpackAccounts(instituteId: string, shard: AccountsShard | null): Store
     email: '',
     linkedStudentIds: [],
   });
+}
+
+function unpackPushSubscriptions(
+  instituteId: string,
+  shard: AccountsShard | null
+): StoredPushSubscription[] {
+  const list = shard?.pushSubscriptions;
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(
+      (item): item is StoredPushSubscription =>
+        Boolean(item && typeof item.endpoint === 'string' && item.keys?.p256dh && item.keys?.auth)
+    )
+    .map((item) => ({
+      ...item,
+      instituteId,
+    }));
 }
 
 async function writeShard(
@@ -1023,6 +1064,181 @@ export async function lookupAuthAccountsByIdentifier(rawIdentifier: string): Pro
   });
 }
 
+export interface ParentCrossInstituteLookupResult {
+  found: boolean;
+  guardianRelation?: 'parent' | 'guardian';
+  guardianName: string;
+  guardianPhone: string;
+  guardianEmail: string;
+  guardianCnic?: string;
+  guardianOccupation?: string;
+  guardianEducation?: string;
+  guardianCaste?: string;
+  guardianMotherTongue?: string;
+  guardianAddress?: string;
+  address?: string;
+  siblingNames: string[];
+  matchedStudentCount: number;
+  otherInstituteCount: number;
+}
+
+export async function lookupParentProfileByPhone(
+  rawPhone: string,
+  currentInstituteId: string
+): Promise<ParentCrossInstituteLookupResult | null> {
+  const digits = normalizePhone(rawPhone);
+  if (digits.length < 7) return null;
+
+  const currentSnap = await loadInstituteSnapshot(currentInstituteId);
+  const currentMatches = (currentSnap?.bucket.students || []).filter((s) =>
+    phonesMatch(s.guardianPhone, rawPhone)
+  );
+
+  // Check indexed auth accounts across institutes (O(1) lookup)
+  const matchingAccounts = (await lookupAuthAccountsByIdentifier(rawPhone)).filter(
+    (u) => u.role === 'parent'
+  );
+  const otherInstituteIds = new Set<string>();
+  for (const acc of matchingAccounts) {
+    if (acc.instituteId && acc.instituteId !== currentInstituteId) {
+      otherInstituteIds.add(acc.instituteId);
+    }
+  }
+
+  let fallbackName = '';
+  let fallbackEmail = '';
+  let fallbackPhone = rawPhone.trim();
+  const extraFields: Partial<ParentCrossInstituteLookupResult> = {};
+
+  if (currentMatches.length === 0 && matchingAccounts.length > 0) {
+    const firstAcc = matchingAccounts[0];
+    fallbackName = firstAcc.displayName || '';
+    fallbackEmail = firstAcc.email || '';
+    fallbackPhone = firstAcc.phone || rawPhone.trim();
+    // Enrich parent-only optional fields from the matched institute (never expose other institute student names)
+    try {
+      const otherSnap = await loadInstituteSnapshot(firstAcc.instituteId);
+      const otherStu = otherSnap?.bucket.students.find((s) => phonesMatch(s.guardianPhone, rawPhone));
+      if (otherStu) {
+        if (!fallbackName && otherStu.guardianName) fallbackName = otherStu.guardianName;
+        if (!fallbackEmail && otherStu.guardianEmail) fallbackEmail = otherStu.guardianEmail;
+        extraFields.guardianRelation = otherStu.guardianRelation;
+        extraFields.guardianCnic = otherStu.guardianCnic;
+        extraFields.guardianOccupation = otherStu.guardianOccupation;
+        extraFields.guardianEducation = otherStu.guardianEducation;
+        extraFields.guardianCaste = otherStu.guardianCaste;
+        extraFields.guardianMotherTongue = otherStu.guardianMotherTongue;
+        extraFields.guardianAddress = otherStu.guardianAddress;
+        extraFields.address = otherStu.address;
+      }
+    } catch {
+      // Non-fatal: still return auth account name/email
+    }
+  }
+
+  if (currentMatches.length === 0 && !fallbackName && otherInstituteIds.size === 0) {
+    return null;
+  }
+
+  const pick = (getter: (s: NonNullable<typeof currentSnap>['bucket']['students'][number]) => string | undefined): string | undefined => {
+    for (const s of currentMatches) {
+      const v = getter(s);
+      if (v && v.trim()) return v.trim();
+    }
+    return undefined;
+  };
+
+  return {
+    found: true,
+    guardianRelation:
+      currentMatches.find((s) => s.guardianRelation)?.guardianRelation ||
+      extraFields.guardianRelation,
+    guardianName: pick((s) => s.guardianName) || fallbackName,
+    guardianPhone: pick((s) => s.guardianPhone) || fallbackPhone,
+    guardianEmail: pick((s) => s.guardianEmail) || fallbackEmail,
+    guardianCnic: pick((s) => s.guardianCnic) || extraFields.guardianCnic,
+    guardianOccupation: pick((s) => s.guardianOccupation) || extraFields.guardianOccupation,
+    guardianEducation: pick((s) => s.guardianEducation) || extraFields.guardianEducation,
+    guardianCaste: pick((s) => s.guardianCaste) || extraFields.guardianCaste,
+    guardianMotherTongue: pick((s) => s.guardianMotherTongue) || extraFields.guardianMotherTongue,
+    guardianAddress: pick((s) => s.guardianAddress) || extraFields.guardianAddress,
+    address: pick((s) => s.address) || extraFields.address,
+    siblingNames: currentMatches.map((s) => s.fullName).filter(Boolean),
+    matchedStudentCount: currentMatches.length,
+    otherInstituteCount: otherInstituteIds.size,
+  };
+}
+
+export async function listParentFamilyInstitutes(
+  parentUser: StoredUser
+): Promise<Array<{
+  instituteId: string;
+  instituteName: string;
+  instituteCode: string;
+  academicYear?: string;
+  role: StoredUser['role'];
+  userId: string;
+  studentCount: number;
+  children: Array<{
+    id: string;
+    fullName: string;
+    admissionNo: string;
+    classLabel: string;
+    rollNo: string;
+  }>;
+}>> {
+  const candidates: StoredUser[] = [parentUser];
+  if (parentUser.phone) {
+    const byPhone = await lookupAuthAccountsByIdentifier(parentUser.phone);
+    for (const acc of byPhone) {
+      if (acc.role === 'parent') {
+        candidates.push(acc);
+      }
+    }
+  }
+
+  const uniqueByInstitute = new Map<string, StoredUser>();
+  for (const u of candidates) {
+    if (!uniqueByInstitute.has(u.instituteId)) {
+      uniqueByInstitute.set(u.instituteId, u);
+    }
+  }
+
+  const results = [];
+  for (const [instId, acc] of uniqueByInstitute.entries()) {
+    const snap = await loadInstituteSnapshot(instId);
+    if (!snap) continue;
+    const linkedSet = new Set(acc.linkedStudentIds || []);
+    const matchedStudents = snap.bucket.students.filter(
+      (s) =>
+        linkedSet.has(s.id) ||
+        Boolean(parentUser.phone && s.guardianPhone && phonesMatch(parentUser.phone, s.guardianPhone))
+    );
+    if (matchedStudents.length === 0 && instId !== parentUser.instituteId) continue;
+    const classById = new Map(snap.bucket.classes.map((c) => [c.id, c]));
+    results.push({
+      instituteId: instId,
+      instituteName: snap.bucket.institute.name,
+      instituteCode: snap.bucket.institute.code,
+      academicYear: snap.bucket.institute.academicYear,
+      role: acc.role,
+      userId: acc.id,
+      studentCount: matchedStudents.length,
+      children: matchedStudents.map((s) => {
+        const cls = classById.get(s.classId);
+        return {
+          id: s.id,
+          fullName: s.fullName,
+          admissionNo: s.admissionNo,
+          classLabel: cls ? `${cls.gradeLevel || cls.name}${cls.section ? ` - ${cls.section}` : ''}` : s.section,
+          rollNo: s.rollNo,
+        };
+      }),
+    });
+  }
+  return results;
+}
+
 export async function lookupAdminAccountsByGoogle(
   firebaseUid: string,
   email: string
@@ -1168,6 +1384,7 @@ export async function loadInstituteSnapshot(
         const finance = unpackFinance(instituteId, financeRaw);
         const notices = unpackNotices(instituteId, noticesRaw);
         const users = unpackAccounts(instituteId, accountsRaw);
+        const pushSubscriptions = unpackPushSubscriptions(instituteId, accountsRaw);
 
         const bucket: InstituteDataBucket = {
           institute: roster.institute,
@@ -1186,6 +1403,7 @@ export async function loadInstituteSnapshot(
           payroll: finance.payroll,
           calendarEvents: notices.calendarEvents,
           announcements: notices.announcements,
+          ...(pushSubscriptions.length > 0 ? { pushSubscriptions } : {}),
           processedMutationIds: (meta.processedMutationIds || []).slice(-64),
         };
 
@@ -1253,6 +1471,7 @@ export async function loadInstituteSnapshot(
         const finance = unpackFinance(instituteId, financeRaw);
         const notices = unpackNotices(instituteId, noticesRaw);
         const users = unpackAccounts(instituteId, accountsRaw);
+        const pushSubscriptions = unpackPushSubscriptions(instituteId, accountsRaw);
 
         const bucket: InstituteDataBucket = {
           institute: roster.institute,
@@ -1271,6 +1490,7 @@ export async function loadInstituteSnapshot(
           payroll: finance.payroll,
           calendarEvents: notices.calendarEvents,
           announcements: notices.announcements,
+          ...(pushSubscriptions.length > 0 ? { pushSubscriptions } : {}),
           processedMutationIds: (meta.processedMutationIds || []).slice(-64),
         };
 
@@ -1304,6 +1524,7 @@ export async function loadInstituteSnapshot(
         const finance = unpackFinance(instituteId, financeRaw);
         const notices = unpackNotices(instituteId, noticesRaw);
         const users = unpackAccounts(instituteId, accountsRaw);
+        const pushSubscriptions = unpackPushSubscriptions(instituteId, accountsRaw);
         const v: ShardVersions = {
           roster: 1,
           attendance: attendance.found ? 1 : 0,
@@ -1329,6 +1550,7 @@ export async function loadInstituteSnapshot(
           payroll: finance.payroll,
           calendarEvents: notices.calendarEvents,
           announcements: notices.announcements,
+          ...(pushSubscriptions.length > 0 ? { pushSubscriptions } : {}),
           processedMutationIds: [],
         };
         instituteCache.set(instituteId, {
@@ -1617,7 +1839,18 @@ export async function saveInstituteSnapshot(params: {
             writeTasks.push(writeShard(instituteId, 'notices', packNotices(nextBucket)));
             break;
           case 'accounts':
-            writeTasks.push(writeShard(instituteId, 'accounts', packAccounts(nextUsers)));
+            writeTasks.push(
+              writeShard(
+                instituteId,
+                'accounts',
+                packAccounts(
+                  nextUsers,
+                  nextBucket.pushSubscriptions ??
+                    params.prevBucket?.pushSubscriptions ??
+                    cached?.bucket.pushSubscriptions
+                )
+              )
+            );
             break;
         }
       }
@@ -1728,7 +1961,18 @@ export async function saveInstituteSnapshot(params: {
             writeTasks.push(writeShardR2Only(instituteId, 'notices', packNotices(nextBucket)));
             break;
           case 'accounts':
-            writeTasks.push(writeShardR2Only(instituteId, 'accounts', packAccounts(nextUsers)));
+            writeTasks.push(
+              writeShardR2Only(
+                instituteId,
+                'accounts',
+                packAccounts(
+                  nextUsers,
+                  nextBucket.pushSubscriptions ??
+                    params.prevBucket?.pushSubscriptions ??
+                    cached?.bucket.pushSubscriptions
+                )
+              )
+            );
             break;
         }
       }
@@ -1878,3 +2122,89 @@ export async function listAuditLogs(
   }
   return readLocalAuditLogs(instituteId).slice(0, limitCount);
 }
+
+export async function listInstitutePushSubscriptions(
+  instituteId: string
+): Promise<StoredPushSubscription[]> {
+  const snap = await loadInstituteSnapshot(instituteId);
+  return snap?.bucket.pushSubscriptions || [];
+}
+
+export async function upsertUserPushSubscription(params: {
+  instituteId: string;
+  userId: string;
+  role: UserRole;
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  userAgent?: string;
+}): Promise<StoredPushSubscription[]> {
+  const snap = await loadInstituteSnapshot(params.instituteId);
+  if (!snap) return [];
+
+  const prevSubs = [...(snap.bucket.pushSubscriptions || [])];
+  const nowIso = new Date().toISOString();
+  const existing = prevSubs.find((s) => s.endpoint === params.endpoint);
+
+  const nextSub: StoredPushSubscription = {
+    id: existing?.id || `ps-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    instituteId: params.instituteId,
+    userId: params.userId,
+    role: params.role,
+    endpoint: params.endpoint,
+    keys: params.keys,
+    ...(params.userAgent ? { userAgent: params.userAgent.slice(0, 140) } : {}),
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  const nextSubs = [...prevSubs.filter((s) => s.endpoint !== params.endpoint), nextSub].slice(-200);
+  const nextBucket: InstituteDataBucket = {
+    ...snap.bucket,
+    pushSubscriptions: nextSubs,
+  };
+
+  await saveInstituteSnapshot({
+    instituteId: params.instituteId,
+    prevBucket: snap.bucket,
+    nextBucket,
+    prevUsers: snap.users,
+    nextUsers: snap.users,
+    changedShards: ['accounts'],
+  });
+  return nextSubs;
+}
+
+export async function removeInstitutePushSubscriptions(params: {
+  instituteId: string;
+  userId?: string;
+  endpoints: string[];
+}): Promise<number> {
+  if (params.endpoints.length === 0) return 0;
+  const snap = await loadInstituteSnapshot(params.instituteId);
+  if (!snap) return 0;
+
+  const prevSubs = [...(snap.bucket.pushSubscriptions || [])];
+  const endpointSet = new Set(params.endpoints);
+  const nextSubs = prevSubs.filter((s) => {
+    if (!endpointSet.has(s.endpoint)) return true;
+    if (params.userId && s.userId !== params.userId) return true;
+    return false;
+  });
+
+  if (nextSubs.length === prevSubs.length) return 0;
+
+  const nextBucket: InstituteDataBucket = {
+    ...snap.bucket,
+    pushSubscriptions: nextSubs,
+  };
+  await saveInstituteSnapshot({
+    instituteId: params.instituteId,
+    prevBucket: snap.bucket,
+    nextBucket,
+    prevUsers: snap.users,
+    nextUsers: snap.users,
+    changedShards: ['accounts'],
+  });
+  return prevSubs.length - nextSubs.length;
+}
+

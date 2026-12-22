@@ -30,6 +30,15 @@ import {
   resolveStudentAdmissionNo,
 } from '../utils/studentIdentity';
 import { applyApprovedLeaveToAttendance } from '../utils/leaveAttendance';
+import { getCanonicalPhoneKey } from '../utils/credentials';
+import {
+  allocateFamilyPayment,
+  buildMonthlyFeeForStudent,
+  computeFeeStatus,
+  getFeeDiscount,
+  getFeeNetDue,
+  planMonthlyFeeInvoices,
+} from '../utils/familyFees';
 
 const SESSION_KEY = 'edunex_session_v1';
 const BUNDLE_KEY_PREFIX = 'edunex_b_';
@@ -520,7 +529,22 @@ export function applyOptimisticMutation(
       const id = rec.id || `fee-${Date.now()}`;
       const matchedStu = next.students.find((s) => s.id === rec.studentId);
       const classId = rec.classId || matchedStu?.classId;
-      const item: FeeInvoice = classId ? { ...rec, id, classId } : { ...rec, id };
+      const discount = getFeeDiscount({
+        amountDue: rec.amountDue,
+        discount: rec.discount ?? 0,
+      });
+      const netDue = getFeeNetDue({ amountDue: rec.amountDue, discount });
+      const amountPaid = Math.max(0, Math.min(netDue, Math.round(Number(rec.amountPaid) || 0)));
+      const familyKey = rec.familyKey || getCanonicalPhoneKey(matchedStu?.guardianPhone) || undefined;
+      const item: FeeInvoice = {
+        ...rec,
+        id,
+        ...(classId ? { classId } : {}),
+        ...(familyKey ? { familyKey } : {}),
+        discount,
+        amountPaid,
+        status: computeFeeStatus({ ...rec, discount, amountPaid }),
+      };
       const idx = next.fees.findIndex((f) => f.id === id);
       if (idx >= 0) next.fees[idx] = item;
       else next.fees.unshift(item);
@@ -528,18 +552,129 @@ export function applyOptimisticMutation(
     }
     case 'RECORD_FEE_PAYMENT': {
       const invoiceId = String(p.invoiceId || '');
-      const paymentAmount = Number(p.paymentAmount || 0);
+      const paymentAmount = Math.max(0, Math.round(Number(p.paymentAmount || 0)));
       const paymentMethod = String(p.paymentMethod || 'Bank Transfer');
+      const paidBy = String(p.paidBy || '').trim();
+      const paymentNote = String(p.paymentNote || '').trim();
+      const paidAt = String(p.paidAt || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const hasTotalDueOverride =
+        p.totalAmount !== undefined && Number.isFinite(Number(p.totalAmount)) && Number(p.totalAmount) >= 0;
+      const hasDiscountOverride =
+        p.discount !== undefined && Number.isFinite(Number(p.discount)) && Number(p.discount) >= 0;
       next.fees = next.fees.map((f) => {
         if (f.id !== invoiceId) return f;
-        const paid = Math.min(f.amountDue, f.amountPaid + paymentAmount);
+        const amountDue = hasTotalDueOverride ? Math.round(Number(p.totalAmount)) : f.amountDue;
+        const discount = hasDiscountOverride
+          ? getFeeDiscount({ amountDue, discount: Number(p.discount) })
+          : getFeeDiscount({ amountDue, discount: f.discount ?? 0 });
+        const netDue = getFeeNetDue({ amountDue, discount });
+        const paid = Math.min(netDue, Math.max(0, Math.round(f.amountPaid) + paymentAmount));
         return {
           ...f,
+          amountDue,
+          discount,
           amountPaid: paid,
-          status: paid >= f.amountDue ? 'paid' : 'partial',
-          paymentMethod,
-          paidAt: new Date().toISOString().slice(0, 10),
-          receiptNo: f.receiptNo || `RCP-${Date.now().toString().slice(-5)}`,
+          status: computeFeeStatus({ ...f, amountDue, discount, amountPaid: paid }),
+          ...(paymentAmount > 0
+            ? {
+                paymentMethod,
+                paidAt,
+                receiptNo: f.receiptNo || `RCP-${Date.now().toString().slice(-5)}`,
+                recordedBy: actorName || f.recordedBy,
+                ...(paidBy ? { paidBy } : {}),
+              }
+            : {}),
+          ...(paymentNote ? { paymentNote } : {}),
+        };
+      });
+      break;
+    }
+    case 'GENERATE_MONTHLY_FEES': {
+      const month = /^\d{4}-\d{2}$/.test(String(p.month || ''))
+        ? String(p.month)
+        : new Date().toISOString().slice(0, 7);
+      const dueDate =
+        typeof p.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.dueDate)
+          ? p.dueDate
+          : undefined;
+      const newInvoices = planMonthlyFeeInvoices({
+        instituteId: bundle.institute.id,
+        students: next.students,
+        existingFees: next.fees,
+        month,
+        dueDate,
+      });
+      if (newInvoices.length > 0) {
+        next.fees = [...newInvoices, ...next.fees];
+      }
+      break;
+    }
+    case 'ISSUE_FAMILY_FEES': {
+      const familyKey = getCanonicalPhoneKey(String(p.familyKey || p.guardianPhone || ''));
+      if (!familyKey) break;
+      const month = /^\d{4}-\d{2}$/.test(String(p.month || ''))
+        ? String(p.month)
+        : new Date().toISOString().slice(0, 7);
+      const dueDate =
+        typeof p.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.dueDate)
+          ? p.dueDate
+          : undefined;
+      const siblings = next.students.filter(
+        (s) => s.status !== 'inactive' && getCanonicalPhoneKey(s.guardianPhone) === familyKey
+      );
+      const newInvoices = planMonthlyFeeInvoices({
+        instituteId: bundle.institute.id,
+        students: siblings,
+        existingFees: next.fees,
+        month,
+        dueDate,
+      });
+      if (newInvoices.length > 0) {
+        next.fees = [...newInvoices, ...next.fees];
+      }
+      break;
+    }
+    case 'RECORD_FAMILY_FEE_PAYMENT': {
+      const familyKey = getCanonicalPhoneKey(String(p.familyKey || p.guardianPhone || ''));
+      if (!familyKey) break;
+      const paymentAmount = Math.max(0, Math.round(Number(p.paymentAmount || 0)));
+      const discount = Math.max(0, Math.round(Number(p.discount || 0)));
+      const paymentMethod = String(p.paymentMethod || 'Bank Transfer');
+      const paidBy = String(p.paidBy || '').trim();
+      const paymentNote = String(p.paymentNote || '').trim();
+      const paidAt = String(p.paidAt || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const siblingIds = new Set(
+        next.students
+          .filter((s) => getCanonicalPhoneKey(s.guardianPhone) === familyKey)
+          .map((s) => s.id)
+      );
+      const updates = allocateFamilyPayment({
+        invoices: next.fees.filter((f) => siblingIds.has(f.studentId)),
+        totalPayment: paymentAmount,
+        totalDiscount: discount,
+        todayIso: paidAt,
+      });
+      const updateMap = new Map(updates.map((u) => [u.invoiceId, u]));
+      const familyReceiptNo = `FAM-${Date.now().toString().slice(-6)}`;
+      next.fees = next.fees.map((f) => {
+        const u = updateMap.get(f.id);
+        if (!u) return f;
+        return {
+          ...f,
+          discount: u.nextDiscount,
+          amountPaid: u.nextAmountPaid,
+          status: u.nextStatus,
+          familyKey,
+          ...(u.addedPayment > 0
+            ? {
+                paymentMethod,
+                paidAt,
+                receiptNo: f.receiptNo || familyReceiptNo,
+                recordedBy: actorName || f.recordedBy,
+                ...(paidBy ? { paidBy } : {}),
+              }
+            : {}),
+          ...(paymentNote ? { paymentNote } : {}),
         };
       });
       break;
@@ -934,6 +1069,19 @@ export function applyOptimisticMutation(
           bloodGroup: rec.bloodGroup || 'Not Set',
           id,
         });
+      }
+      const savedStu = next.students.find((s) => s.id === id);
+      if (savedStu && savedStu.status !== 'inactive' && savedStu.monthlyFee && savedStu.monthlyFee > 0) {
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        const safeId = `fee-m-${savedStu.id.replace(/[^a-zA-Z0-9_-]/g, '_')}-${currentMonth}`;
+        if (!next.fees.some((f) => f.studentId === savedStu.id && (f.month === currentMonth || f.id === safeId))) {
+          const autoInv = buildMonthlyFeeForStudent({
+            instituteId: bundle.institute.id,
+            student: savedStu,
+            month: currentMonth,
+          });
+          if (autoInv) next.fees = [autoInv, ...next.fees];
+        }
       }
       break;
     }

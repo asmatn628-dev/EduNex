@@ -30,6 +30,7 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ConfirmActionModal, type ConfirmActionState } from './components/ConfirmActionModal';
 import { DashboardOverview } from './components/DashboardOverview';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
+import { NotificationCenterButton } from './components/NotificationCenterButton';
 import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
 import { PdfDesignProvider } from './context/PdfDesignContext';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -61,6 +62,7 @@ import {
 import type {
   Institute,
   InstituteBundle,
+  ParentFamilyInstituteSummary,
   PendingSyncMutation,
   SessionUser,
   UserRole,
@@ -80,6 +82,25 @@ import {
   getOldestPendingTimestampMs,
   parseSyncTimestampMs,
 } from './utils/autoSync';
+import {
+  dispatchCampusPushNotification,
+  fetchServerPushStatus,
+  getNotificationDiagnostics,
+  registerWebPushSubscription,
+  requestPushPermission,
+  sendServerTestPush,
+  syncAppBadge,
+  type NotificationDiagnostics,
+  type ServerPushStatus,
+} from './services/notifications';
+import {
+  buildNotificationFeed,
+  countUnreadNotifications,
+  diffNewNotifications,
+  loadReadNotificationIds,
+  saveReadNotificationIds,
+  type CampusNotificationItem,
+} from './utils/notificationFeed';
 
 const AnalyticsModule = React.lazy(() =>
   import('./components/AnalyticsModule').then((m) => ({ default: m.AnalyticsModule }))
@@ -179,6 +200,10 @@ export default function App() {
       : []
   );
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    if (typeof window !== 'undefined') {
+      const urlTab = new URLSearchParams(window.location.search).get('tab') as NavTab | null;
+      if (urlTab && VALID_TABS.includes(urlTab)) return urlTab;
+    }
     const savedTab = initialSession?.activeTab as NavTab | undefined;
     return savedTab && VALID_TABS.includes(savedTab) ? savedTab : 'overview';
   });
@@ -195,6 +220,11 @@ export default function App() {
   const [overviewTarget, setOverviewTarget] = useState<OverviewTarget | null>(null);
   const [pendingPopoverOpen, setPendingPopoverOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [parentFamilyInstitutes, setParentFamilyInstitutes] = useState<
+    ParentFamilyInstituteSummary[]
+  >([]);
+  const [switchingInstituteId, setSwitchingInstituteId] = useState<string | null>(null);
+  const parentFamilyLoadedKeyRef = useRef<string | null>(null);
   const [pendingGoogleSetup, setPendingGoogleSetup] = useState<GoogleVerifiedProfile | null>(null);
   const [pendingEditRequest, setPendingEditRequest] = useState<{
     kind: 'student' | 'teacher';
@@ -241,6 +271,22 @@ export default function App() {
   const pendingToastShownRef = useRef(false);
   const loadedAttScopesRef = useRef<Set<string>>(new Set());
   const [loadingAttendanceScope, setLoadingAttendanceScope] = useState(false);
+
+  const [readNotificationIds, setReadNotificationIds] = useState<string[]>(() =>
+    initialSession
+      ? loadReadNotificationIds(initialSession.user.instituteId, initialSession.user.id)
+      : []
+  );
+  const [notificationDiagnostics, setNotificationDiagnostics] =
+    useState<NotificationDiagnostics | null>(null);
+  const [serverPushStatus, setServerPushStatus] = useState<ServerPushStatus | null>(null);
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
+  const prevNotificationFeedRef = useRef<{
+    scopeKey: string;
+    feed: CampusNotificationItem[];
+  } | null>(null);
+  const dispatchedNotificationIdsRef = useRef<Set<string>>(new Set());
 
   const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
@@ -695,6 +741,7 @@ export default function App() {
       token?: string;
       user?: SessionUser;
       institute?: Institute;
+      parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
     }) => {
       if (!data.user || !data.token) return;
       const inst = data.institute ?? restored?.institute;
@@ -703,6 +750,10 @@ export default function App() {
       setUser(data.user);
       setAuthMode('server');
       authModeRef.current = 'server';
+      if (Array.isArray(data.parentFamilyInstitutes)) {
+        setParentFamilyInstitutes(data.parentFamilyInstitutes);
+        parentFamilyLoadedKeyRef.current = `${data.user.instituteId}:${data.user.id}`;
+      }
       saveSavedSession({
         token: data.token,
         user: data.user,
@@ -749,12 +800,14 @@ export default function App() {
             token?: string;
             user?: SessionUser;
             institute?: Institute;
+            parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
           } | null;
           if (!data?.user) return;
           restoreSessionPayload({
             token: data.token || restored.token,
             user: data.user,
             institute: data.institute,
+            parentFamilyInstitutes: data.parentFamilyInstitutes,
           });
         } catch {
           // Offline or transient network error — keep restored session active
@@ -778,6 +831,7 @@ export default function App() {
               token?: string;
               user?: SessionUser;
               institute?: Institute;
+              parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
             } | null;
             if (
               cookieData?.authenticated &&
@@ -789,6 +843,7 @@ export default function App() {
                 token: cookieData.token,
                 user: cookieData.user,
                 institute: cookieData.institute,
+                parentFamilyInstitutes: cookieData.parentFamilyInstitutes,
               });
               return;
             }
@@ -929,11 +984,268 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [token, user, bundle]);
 
+  useEffect(() => {
+    if (!token || !user || user.role !== 'parent' || authMode !== 'server' || !isOnline) {
+      return;
+    }
+    const key = `${user.instituteId}:${user.id}`;
+    if (parentFamilyLoadedKeyRef.current === key) return;
+    parentFamilyLoadedKeyRef.current = key;
+    let cancelled = false;
+    fetch('/api/parent/family-institutes', {
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { institutes?: ParentFamilyInstituteSummary[] } | null) => {
+        if (!cancelled && Array.isArray(data?.institutes)) {
+          setParentFamilyInstitutes(data.institutes);
+        }
+      })
+      .catch(() => {
+        parentFamilyLoadedKeyRef.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, user, authMode, isOnline]);
+
+  // Notification center feed, read state, live sync alerts, and Web Push lifecycle
+  useEffect(() => {
+    if (!user) {
+      setReadNotificationIds([]);
+      prevNotificationFeedRef.current = null;
+      dispatchedNotificationIdsRef.current.clear();
+      void syncAppBadge(0);
+      return;
+    }
+    setReadNotificationIds(loadReadNotificationIds(user.instituteId, user.id));
+  }, [user?.instituteId, user?.id]);
+
+  useEffect(() => {
+    if (!token || !user) {
+      setServerPushStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const [diag, srv] = await Promise.all([
+        getNotificationDiagnostics(),
+        authMode === 'server' && isOnline ? fetchServerPushStatus(token) : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+      setNotificationDiagnostics(diag);
+      setServerPushStatus(srv);
+      if (
+        diag.permission === 'granted' &&
+        srv?.vapidConfigured &&
+        srv.vapidPublicKey &&
+        !srv.currentDeviceSubscribed
+      ) {
+        const reg = await registerWebPushSubscription(token, srv.vapidPublicKey);
+        if (!cancelled && reg.subscribed) {
+          const updated = await fetchServerPushStatus(token);
+          if (!cancelled && updated) setServerPushStatus(updated);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, user?.id, user?.instituteId, authMode, isOnline]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('tab')) {
+      params.delete('tab');
+      const qs = params.toString();
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`
+      );
+    }
+
+    const navigateFromNotification = (rawTab?: unknown) => {
+      if (typeof rawTab === 'string' && VALID_TABS.includes(rawTab as NavTab)) {
+        navigateToTab(rawTab as NavTab);
+      }
+    };
+
+    const onCustomClick = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ tab?: string }>).detail;
+      navigateFromNotification(detail?.tab);
+    };
+    const onSwMessage = (evt: MessageEvent) => {
+      const data = evt.data as { type?: string; tab?: string } | null;
+      if (data?.type === 'EDUNEX_NOTIFICATION_CLICK') {
+        navigateFromNotification(data.tab);
+      }
+    };
+
+    window.addEventListener('edunex:notification-click', onCustomClick);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    return () => {
+      window.removeEventListener('edunex:notification-click', onCustomClick);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [navigateToTab]);
+
+  const notificationFeed = useMemo(() => {
+    if (!bundle || !user) return [];
+    return buildNotificationFeed({ bundle, user, effectiveRole });
+  }, [bundle, user, effectiveRole]);
+
+  const readNotificationIdSet = useMemo(() => new Set(readNotificationIds), [readNotificationIds]);
+
+  const unreadNotificationsCount = useMemo(
+    () => countUnreadNotifications(notificationFeed, readNotificationIdSet),
+    [notificationFeed, readNotificationIdSet]
+  );
+
+  useEffect(() => {
+    void syncAppBadge(unreadNotificationsCount);
+  }, [unreadNotificationsCount]);
+
+  useEffect(() => {
+    if (!user || !bundle) return;
+    const scopeKey = `${user.instituteId}:${user.id}:${effectiveRole}`;
+    const prev = prevNotificationFeedRef.current;
+    if (!prev || prev.scopeKey !== scopeKey) {
+      prevNotificationFeedRef.current = { scopeKey, feed: notificationFeed };
+      return;
+    }
+
+    const newlyArrived = diffNewNotifications(prev.feed, notificationFeed).filter(
+      (item) => !dispatchedNotificationIdsRef.current.has(item.id)
+    );
+    prevNotificationFeedRef.current = { scopeKey, feed: notificationFeed };
+    if (newlyArrived.length === 0) return;
+
+    newlyArrived.slice(0, 2).forEach((item) => {
+      dispatchedNotificationIdsRef.current.add(item.id);
+      void dispatchCampusPushNotification(item.title, item.body, {
+        tab: item.tab,
+        itemId: item.itemId,
+        tag: item.tag,
+        requireInteraction: item.severity === 'urgent',
+      });
+    });
+  }, [user, bundle, effectiveRole, notificationFeed]);
+
+  const handleMarkNotificationRead = useCallback(
+    (id: string) => {
+      if (!user) return;
+      setReadNotificationIds((prev) => {
+        if (prev.includes(id)) return prev;
+        return saveReadNotificationIds(user.instituteId, user.id, [...prev, id]);
+      });
+    },
+    [user]
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    if (!user) return;
+    setReadNotificationIds((prev) =>
+      saveReadNotificationIds(user.instituteId, user.id, [
+        ...prev,
+        ...notificationFeed.map((i) => i.id),
+      ])
+    );
+    showToast('All notifications marked as read.');
+  }, [user, notificationFeed, showToast]);
+
+  const handleEnablePushAlerts = useCallback(async () => {
+    setEnablingPush(true);
+    try {
+      const perm = await requestPushPermission();
+      const diag = await getNotificationDiagnostics();
+      setNotificationDiagnostics(diag);
+
+      if (perm !== 'granted') {
+        showToast(
+          diag.inIframe
+            ? 'Open EduNex in a direct browser tab or installed app to allow OS notifications.'
+            : perm === 'denied'
+            ? 'Notifications blocked in browser settings. Allow notifications for this site.'
+            : 'Notification permission not granted yet.'
+        );
+        return;
+      }
+
+      let serverSubscribed = false;
+      if (tokenRef.current && authModeRef.current === 'server') {
+        const srv = await fetchServerPushStatus(tokenRef.current);
+        if (srv?.vapidConfigured && srv.vapidPublicKey) {
+          const subRes = await registerWebPushSubscription(tokenRef.current, srv.vapidPublicKey);
+          serverSubscribed = subRes.subscribed;
+        }
+        const refreshed = await fetchServerPushStatus(tokenRef.current);
+        setServerPushStatus(refreshed);
+      }
+
+      await dispatchCampusPushNotification(
+        `${bundleRef.current?.institute.name || 'EduNex'} Alerts Enabled`,
+        serverSubscribed
+          ? 'This device is now registered for campus push notifications.'
+          : 'Browser & in-app alerts are active while EduNex is open.',
+        { tab: 'calendar', tag: 'edunex-enabled' }
+      );
+      showToast(
+        serverSubscribed
+          ? 'Push notifications enabled for this device.'
+          : 'Browser notifications enabled.'
+      );
+    } finally {
+      setEnablingPush(false);
+    }
+  }, [showToast]);
+
+  const handleSendTestAlert = useCallback(async () => {
+    setTestingPush(true);
+    try {
+      const instName = bundleRef.current?.institute.name || 'EduNex';
+      const localOk = await dispatchCampusPushNotification(
+        `${instName} Test Alert`,
+        'Campus notifications are working on this browser.',
+        { tab: 'calendar', tag: `edunex-test-${Date.now()}` }
+      );
+      if (
+        tokenRef.current &&
+        authModeRef.current === 'server' &&
+        serverPushStatus?.vapidConfigured &&
+        serverPushStatus.currentDeviceSubscribed
+      ) {
+        const serverRes = await sendServerTestPush(tokenRef.current, {
+          title: `${instName} Test Push`,
+          body: 'Background Web Push delivery is active for your account.',
+        });
+        if (serverRes.ok) {
+          showToast('Test push sent to your registered device.');
+          return;
+        }
+      }
+      showToast(
+        localOk
+          ? 'Test browser notification sent.'
+          : 'In-app alerts are ready. Allow browser notifications in a direct tab for OS popups.'
+      );
+    } finally {
+      setTestingPush(false);
+    }
+  }, [serverPushStatus, showToast]);
+
   const handleAuthenticated = async (payload: {
     token: string;
     user: SessionUser;
     institute: Institute;
     authMode?: 'firebase' | 'server';
+    parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
   }) => {
     explicitLogoutRef.current = false;
     setPendingGoogleSetup(null);
@@ -944,6 +1256,15 @@ export default function App() {
     setToken(payload.token);
     tokenRef.current = payload.token;
     setUser(payload.user);
+    if (Array.isArray(payload.parentFamilyInstitutes)) {
+      setParentFamilyInstitutes(payload.parentFamilyInstitutes);
+      parentFamilyLoadedKeyRef.current = `${payload.user.instituteId}:${payload.user.id}`;
+    } else if (payload.user.role !== 'parent') {
+      setParentFamilyInstitutes([]);
+      parentFamilyLoadedKeyRef.current = null;
+    } else {
+      parentFamilyLoadedKeyRef.current = null;
+    }
     setPreviewRole(null);
     navigateToTab('overview', { resetHistory: true });
     saveSavedSession({
@@ -965,6 +1286,68 @@ export default function App() {
     await flushSyncQueue(payload.token, payload.user, queued, nextMode, !cached);
   };
 
+  const handleSwitchParentInstitute = async (targetInstituteId: string) => {
+    if (!token || !user || user.role !== 'parent') return;
+    if (targetInstituteId === user.instituteId || switchingInstituteId) return;
+    setSwitchingInstituteId(targetInstituteId);
+    try {
+      const res = await fetch('/api/auth/switch-institute', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ instituteId: targetInstituteId }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        error?: string;
+        token?: string;
+        user?: SessionUser;
+        institute?: Institute;
+        parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
+      } | null;
+      if (!res.ok || !data?.token || !data?.user || !data?.institute) {
+        throw new Error(data?.error || 'Could not switch institute');
+      }
+      loadedAttScopesRef.current.clear();
+      setOverviewTarget(null);
+      setSyncError(null);
+      setToken(data.token);
+      tokenRef.current = data.token;
+      setUser(data.user);
+      userRef.current = data.user;
+      if (Array.isArray(data.parentFamilyInstitutes)) {
+        setParentFamilyInstitutes(data.parentFamilyInstitutes);
+        parentFamilyLoadedKeyRef.current = `${data.user.instituteId}:${data.user.id}`;
+      }
+      saveSavedSession({
+        token: data.token,
+        user: data.user,
+        institute: data.institute,
+        authMode: 'server',
+        activeTab: 'overview',
+        savedAt: new Date().toISOString(),
+      });
+      navigateToTab('overview', { resetHistory: true });
+      const cached = loadCachedBundle(data.user.instituteId, data.user.id);
+      const queued = loadPendingQueue(data.user.instituteId, data.user.id);
+      setPendingQueue(queued);
+      if (cached) {
+        bundleRef.current = cached;
+        setBundle(cached);
+      } else {
+        bundleRef.current = null;
+        setBundle(null);
+      }
+      await flushSyncQueue(data.token, data.user, queued, 'server', true);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Could not switch institute');
+    } finally {
+      setSwitchingInstituteId(null);
+    }
+  };
+
   const handleLogout = () => {
     explicitLogoutRef.current = true;
     setPendingGoogleSetup(null);
@@ -981,6 +1364,9 @@ export default function App() {
     userRef.current = null;
     bundleRef.current = null;
     setBundle(null);
+    setParentFamilyInstitutes([]);
+    parentFamilyLoadedKeyRef.current = null;
+    setSwitchingInstituteId(null);
     setPreviewRole(null);
     setPendingQueue([]);
     pendingQueueRef.current = [];
@@ -1355,15 +1741,50 @@ export default function App() {
               : 'Save this student fee invoice?',
             confirmLabel: 'Save Invoice',
           };
-        case 'RECORD_FEE_PAYMENT':
+        case 'RECORD_FEE_PAYMENT': {
+          const paid = Number(p.paymentAmount || 0);
+          const disc = Number(p.discount || 0);
+          const paidByText =
+            typeof p.paidBy === 'string' && p.paidBy.trim() ? ` by ${p.paidBy.trim()}` : '';
+          const discText = disc > 0 ? ` with Rs ${disc} discount` : '';
           return {
             variant: 'save',
             title: 'Record Fee Payment?',
-            description: `Record a payment of Rs ${Number(p.paymentAmount || 0)} via ${String(
+            description: `Record a payment of Rs ${paid}${discText}${paidByText} via ${String(
               p.paymentMethod || 'payment'
             )}?`,
             confirmLabel: 'Save Payment',
           };
+        }
+        case 'GENERATE_MONTHLY_FEES':
+          return {
+            variant: 'save',
+            title: 'Generate Monthly Fee Ledgers?',
+            description: `Create missing monthly fee invoices for active students for ${String(
+              p.month || 'this month'
+            )}? Existing invoices will be skipped.`,
+            confirmLabel: 'Generate Invoices',
+          };
+        case 'ISSUE_FAMILY_FEES':
+          return {
+            variant: 'save',
+            title: 'Issue Family Monthly Fees?',
+            description: `Create missing monthly fee invoices for all linked children in this family for ${String(
+              p.month || 'this month'
+            )}?`,
+            confirmLabel: 'Issue Family Fees',
+          };
+        case 'RECORD_FAMILY_FEE_PAYMENT': {
+          const famPaid = Number(p.paymentAmount || 0);
+          const famDisc = Number(p.discount || 0);
+          const famDiscText = famDisc > 0 ? ` and Rs ${famDisc} discount` : '';
+          return {
+            variant: 'save',
+            title: 'Record Combined Family Payment?',
+            description: `Apply Rs ${famPaid}${famDiscText} across this family's pending invoices (oldest due first)?`,
+            confirmLabel: 'Record Family Payment',
+          };
+        }
         case 'UPSERT_PAYROLL':
           return {
             variant: 'save',
@@ -2094,6 +2515,21 @@ export default function App() {
               )}
             </div>
 
+            <NotificationCenterButton
+              feed={notificationFeed}
+              readIds={readNotificationIdSet}
+              unreadCount={unreadNotificationsCount}
+              diagnostics={notificationDiagnostics}
+              serverStatus={serverPushStatus}
+              enablingPush={enablingPush}
+              testingPush={testingPush}
+              onEnablePush={handleEnablePushAlerts}
+              onSendTestAlert={handleSendTestAlert}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onNavigateItem={(tab) => navigateToTab(tab as NavTab)}
+            />
+
             <button
               type="button"
               onClick={() => setSearchModalOpen(true)}
@@ -2156,6 +2592,60 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Parent Multi-Child & Multi-Institute Switcher */}
+        {effectiveRole === 'parent' &&
+          user.role === 'parent' &&
+          (parentFamilyInstitutes.length > 1 ||
+            parentFamilyInstitutes.reduce((sum, i) => sum + i.studentCount, 0) > 1) && (
+            <div className="border-b border-[#E5DFD3] bg-[#FAF8F4] px-4 sm:px-6 lg:px-8 py-2.5 no-print">
+              <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#526071] shrink-0">
+                    <Building2 className="w-3.5 h-3.5 text-[#1B4332]" />
+                    {parentFamilyInstitutes.length > 1
+                      ? `${parentFamilyInstitutes.length} Linked Institutes`
+                      : 'All Linked Children'}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {parentFamilyInstitutes.map((inst) => {
+                      const isActive = inst.instituteId === user.instituteId;
+                      const isSwitching = switchingInstituteId === inst.instituteId;
+                      const namesSummary = inst.children
+                        .map((c) => c.fullName.split(' ')[0])
+                        .filter(Boolean)
+                        .join(', ');
+                      return (
+                        <button
+                          key={inst.instituteId}
+                          type="button"
+                          disabled={isActive || Boolean(switchingInstituteId)}
+                          onClick={() => void handleSwitchParentInstitute(inst.instituteId)}
+                          className={`rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-1.5 ${
+                            isActive
+                              ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4] font-semibold'
+                              : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]/50 hover:bg-[#F3EFE6]/60'
+                          } disabled:cursor-default`}
+                        >
+                          <span className="font-semibold">
+                            {isSwitching ? 'Switching…' : inst.instituteName}
+                          </span>
+                          <span
+                            className={`text-[11px] ${
+                              isActive ? 'text-[#FAF8F4]/80' : 'text-[#526071]'
+                            }`}
+                          >
+                            {inst.studentCount} {inst.studentCount === 1 ? 'child' : 'children'}
+                            {namesSummary ? `: ${namesSummary}` : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
         {/* Main Scroll Viewport */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
@@ -2438,11 +2928,24 @@ export default function App() {
                 }
                 effectiveRole={effectiveRole}
                 onSaveFee={(fee) => enqueueMutation('UPSERT_FEE', fee, 'Invoice issued.')}
-                onRecordPayment={(invoiceId, paymentAmount, paymentMethod) =>
+                onRecordPayment={(payload) =>
+                  enqueueMutation('RECORD_FEE_PAYMENT', payload, 'Payment recorded.')
+                }
+                onGenerateMonthlyFees={(payload) =>
                   enqueueMutation(
-                    'RECORD_FEE_PAYMENT',
-                    { invoiceId, paymentAmount, paymentMethod },
-                    'Payment recorded.'
+                    'GENERATE_MONTHLY_FEES',
+                    payload,
+                    'Monthly fee ledgers generated.'
+                  )
+                }
+                onIssueFamilyFees={(payload) =>
+                  enqueueMutation('ISSUE_FAMILY_FEES', payload, 'Family monthly fees issued.')
+                }
+                onRecordFamilyPayment={(payload) =>
+                  enqueueMutation(
+                    'RECORD_FAMILY_FEE_PAYMENT',
+                    payload,
+                    'Family payment recorded.'
                   )
                 }
                 onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}
@@ -2479,6 +2982,8 @@ export default function App() {
               <CalendarAndNoticesModule
                 bundle={bundle}
                 effectiveRole={effectiveRole}
+                onEnablePush={handleEnablePushAlerts}
+                onSendTestPush={handleSendTestAlert}
                 onSaveEvent={(evt) =>
                   enqueueMutation('UPSERT_CALENDAR_EVENT', evt, 'Calendar event saved.')
                 }
@@ -2558,6 +3063,10 @@ export default function App() {
                 token={token}
                 pendingMutations={pendingQueue}
                 isOnline={isOnline}
+                notificationDiagnostics={notificationDiagnostics}
+                serverPushStatus={serverPushStatus}
+                onEnablePush={handleEnablePushAlerts}
+                onSendTestPush={handleSendTestAlert}
                 onUpdateInstitute={(patch) =>
                   enqueueMutation('UPDATE_INSTITUTE', patch, 'Institution settings saved.')
                 }
