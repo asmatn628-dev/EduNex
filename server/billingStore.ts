@@ -832,6 +832,35 @@ export async function consumeInstituteAiScanCredit(
   });
 }
 
+export async function refundInstituteAiScanCredit(
+  instituteId: string,
+): Promise<{ remainingCredits: number }> {
+  const config = await getPlatformBillingConfig();
+  return withInstituteLock(instituteId, async () => {
+    const snap = await loadInstituteSnapshot(instituteId);
+    if (!snap) {
+      throw new Error('Institute workspace not found.');
+    }
+    const current = normalizeSubscription(snap.bucket.institute.subscription, config);
+    const prevBucket = structuredClone(snap.bucket);
+    const next: InstituteSubscription = {
+      ...current,
+      aiScanCredits: current.aiScanCredits + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    snap.bucket.institute.subscription = next;
+    await saveInstituteSnapshot({
+      instituteId,
+      prevBucket,
+      nextBucket: snap.bucket,
+      prevUsers: snap.users,
+      nextUsers: snap.users,
+      changedShards: ['roster'],
+    });
+    return { remainingCredits: next.aiScanCredits };
+  });
+}
+
 export async function buildSuperAdminBillingOverview(): Promise<{
   stats: BillingOverviewStats;
   config: PlatformBillingConfig;

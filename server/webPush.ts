@@ -66,24 +66,37 @@ export function getWebPushConfig(): {
 }
 
 function isBlockedPrivateHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     lower === 'localhost' ||
-    lower === '127.0.0.1' ||
     lower === '::1' ||
-    lower === '0.0.0.0' ||
+    lower === '::' ||
     lower.endsWith('.local') ||
-    lower.endsWith('.internal')
+    lower.endsWith('.internal') ||
+    (lower.includes(':') && (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')))
   ) {
     return true;
   }
-  if (/^10\./.test(lower) || /^192\.168\./.test(lower) || /^169\.254\./.test(lower)) {
+  const mappedIpv4 = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(lower);
+  const candidate = mappedIpv4 ? mappedIpv4[1] : lower;
+  if (
+    /^127\./.test(candidate) ||
+    /^0\./.test(candidate) ||
+    /^10\./.test(candidate) ||
+    /^192\.168\./.test(candidate) ||
+    /^169\.254\./.test(candidate)
+  ) {
     return true;
   }
-  const m172 = /^172\.(\d{1,3})\./.exec(lower);
+  const m172 = /^172\.(\d{1,3})\./.exec(candidate);
   if (m172) {
     const oct = Number(m172[1]);
     if (oct >= 16 && oct <= 31) return true;
+  }
+  const m100 = /^100\.(\d{1,3})\./.exec(candidate);
+  if (m100) {
+    const oct = Number(m100[1]);
+    if (oct >= 64 && oct <= 127) return true;
   }
   return false;
 }

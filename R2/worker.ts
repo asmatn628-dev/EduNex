@@ -151,10 +151,8 @@ function getCorsHeaders(request: Request, env: WorkerEnv): Record<string, string
     'Access-Control-Max-Age': '3600',
     'X-Content-Type-Options': 'nosniff',
   };
-  if (configuredOrigin === '*') {
-    headers['Access-Control-Allow-Origin'] = '*';
-  } else if (configuredOrigin) {
-    const allowedList = configuredOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+  if (configuredOrigin && configuredOrigin !== '*') {
+    const allowedList = configuredOrigin.split(',').map((o) => o.trim()).filter((o) => o && o !== '*');
     if (requestOrigin && allowedList.includes(requestOrigin)) {
       headers['Access-Control-Allow-Origin'] = requestOrigin;
       headers['Vary'] = 'Origin';

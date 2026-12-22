@@ -92,6 +92,7 @@ import {
   listBillingRequests,
   overrideInstituteSubscription,
   PLATFORM_OWNER_INSTITUTE_ID,
+  refundInstituteAiScanCredit,
   rejectBillingRequest,
   updatePlatformBillingConfig,
 } from './server/billingStore.ts';
@@ -2824,49 +2825,39 @@ export function createApiApp() {
           })
           .filter((s) => s.name.length > 0);
 
-        const [snap, billingConfig] = await Promise.all([
-          loadInstituteSnapshot(user.instituteId),
-          getPlatformBillingConfig(),
-        ]);
-        if (!snap) {
-          res.status(404).json({ error: 'Institute workspace not found.' });
-          return;
-        }
-        const currentSub = normalizeSubscription(
-          snap.bucket.institute.subscription,
-          billingConfig,
-        );
-        if (currentSub.aiScanCredits < 1) {
-          res.status(402).json({
-            code: 'NO_AI_SCAN_CREDITS',
-            error:
-              'No AI Mark Sheet scan credits remaining. Purchase an AI Scan Pack in Settings -> Plan & Billing. Manual mark sheets remain free.',
-          });
-          return;
-        }
-
-        const detected = await detectHandwrittenMarksheet({
-          imageBase64,
-          mimeType,
-          classLabel,
-          sheetTitle,
-          students,
-          subjects,
-        });
-        let remainingAiScanCredits = Math.max(0, currentSub.aiScanCredits - 1);
+        let remainingAiScanCredits = 0;
         try {
-          const consumed = await consumeInstituteAiScanCredit(user.instituteId);
-          remainingAiScanCredits = consumed.remainingCredits;
+          const reserved = await consumeInstituteAiScanCredit(user.instituteId);
+          remainingAiScanCredits = reserved.remainingCredits;
         } catch (creditErr) {
           if (creditErr instanceof Error && creditErr.message === 'NO_AI_SCAN_CREDITS') {
             res.status(402).json({
               code: 'NO_AI_SCAN_CREDITS',
               error:
-                'No AI Mark Sheet scan credits remaining. Purchase an AI Scan Pack in Settings -> Plan & Billing.',
+                'No AI Mark Sheet scan credits remaining. Purchase an AI Scan Pack in Settings -> Plan & Billing. Manual mark sheets remain free.',
             });
             return;
           }
+          if (creditErr instanceof Error && /not found/i.test(creditErr.message)) {
+            res.status(404).json({ error: 'Institute workspace not found.' });
+            return;
+          }
           throw creditErr;
+        }
+
+        let detected;
+        try {
+          detected = await detectHandwrittenMarksheet({
+            imageBase64,
+            mimeType,
+            classLabel,
+            sheetTitle,
+            students,
+            subjects,
+          });
+        } catch (scanErr) {
+          await refundInstituteAiScanCredit(user.instituteId).catch(() => undefined);
+          throw scanErr;
         }
         res.json({ ok: true, detected, remainingAiScanCredits });
       } catch (err) {
@@ -2996,7 +2987,10 @@ export function createApiApp() {
         if (
           !isKeyOwnedByInstitute(candidate, user.instituteId) ||
           parts.length !== 3 ||
-          parts[1] !== 'receipts'
+          parts[1] !== 'receipts' ||
+          !parts[2] ||
+          parts[2].startsWith('.') ||
+          parts[2].includes('\\')
         ) {
           res.status(400).json({ error: 'Invalid receipt proof file reference.' });
           return;

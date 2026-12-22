@@ -25,7 +25,7 @@ self.addEventListener('push', function (event) {
     ? payload.tab.trim()
     : 'overview';
   var itemId = typeof payload.itemId === 'string' ? payload.itemId : '';
-  var targetUrl = typeof payload.url === 'string' && payload.url.startsWith('/')
+  var targetUrl = typeof payload.url === 'string' && payload.url.startsWith('/') && !payload.url.startsWith('//') && !payload.url.startsWith('/\\')
     ? payload.url
     : '/?tab=' + encodeURIComponent(tab);
   var tag = typeof payload.tag === 'string' && payload.tag.trim()
@@ -106,7 +106,7 @@ self.addEventListener('notificationclick', function (event) {
   var data = (event && event.notification && event.notification.data) || {};
   var tab = typeof data.tab === 'string' && data.tab ? data.tab : 'overview';
   var itemId = typeof data.itemId === 'string' ? data.itemId : '';
-  var targetPath = typeof data.url === 'string' && data.url.startsWith('/')
+  var targetPath = typeof data.url === 'string' && data.url.startsWith('/') && !data.url.startsWith('//') && !data.url.startsWith('/\\')
     ? data.url
     : '/?tab=' + encodeURIComponent(tab);
   var targetUrl = new URL(targetPath, self.location.origin).href;

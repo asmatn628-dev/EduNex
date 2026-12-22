@@ -17,8 +17,8 @@ android {
 
         // Primary production EduNex API (edunexpro.vercel.app) + current dev/shared/emulator presets
         buildConfigField("String", "API_BASE_URL", "\"https://edunexpro.vercel.app\"")
-        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-n45srjvvpcwtaurgrzwjvk-241299492085.asia-east1.run.app\"")
-        buildConfigField("String", "SHARED_API_BASE_URL", "\"https://ais-pre-n45srjvvpcwtaurgrzwjvk-241299492085.asia-east1.run.app\"")
+        buildConfigField("String", "DEV_API_BASE_URL", "\"https://ais-dev-cfhtywuhgrv3g6epq4ctbp-472246786330.asia-east1.run.app\"")
+        buildConfigField("String", "SHARED_API_BASE_URL", "\"https://ais-pre-cfhtywuhgrv3g6epq4ctbp-472246786330.asia-east1.run.app\"")
         buildConfigField("String", "LOCAL_API_BASE_URL", "\"http://10.0.2.2:3000\"")
     }
 
