@@ -709,9 +709,31 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 </div>
                 <p className="text-xs text-[#526071]">
                   {scopedBaseStudents.length === 0
-                    ? 'Students enrolled in Manage Campus will appear here for daily roll call.'
+                    ? effectiveRole === 'admin' && onQuickAdd
+                      ? 'Add your first student to start taking daily roll call.'
+                      : 'Students enrolled in Manage Campus will appear here for daily roll call.'
                     : 'Try clearing your search, class filter, or status filter.'}
                 </p>
+                {scopedBaseStudents.length === 0 && effectiveRole === 'admin' && onQuickAdd && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onQuickAdd('student', {
+                        presetClassId: selectedClassId !== 'all' ? selectedClassId : undefined,
+                        onCreated: (res) => {
+                          if (res.classId && selectedClassId !== 'all') {
+                            setSelectedClassId(res.classId);
+                          }
+                          setPage(1);
+                        },
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] min-h-[40px]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add First Student</span>
+                  </button>
+                )}
                 {(search || selectedClassId !== 'all' || statusFilter !== 'all') && (
                   <button
                     type="button"
