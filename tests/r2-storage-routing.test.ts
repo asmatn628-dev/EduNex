@@ -1,0 +1,574 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ALLOWED_R2_SHARDS, isValidR2ShardName } from '../R2/r2Config.ts';
+import worker from '../R2/worker.ts';
+import { authBucketForKey, splitIntoByteChunks } from '../server/r2Compact.ts';
+
+function createMockR2Env() {
+  const objects = new Map<string, string>();
+  const mockBucket = {
+    async put(key: string, value: ArrayBuffer | Uint8Array | string) {
+      const text = typeof value === 'string' ? value : new TextDecoder().decode(value as ArrayBuffer);
+      objects.set(key, text);
+    },
+    async get(key: string) {
+      const val = objects.get(key);
+      if (val === undefined) return null;
+      const encoded = new TextEncoder().encode(val);
+      return {
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoded);
+            controller.close();
+          },
+        }),
+        size: encoded.byteLength,
+        httpMetadata: { contentType: 'application/json; charset=utf-8' },
+        async text() {
+          return val;
+        },
+        async arrayBuffer() {
+          return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+        },
+      };
+    },
+    async delete(key: string) {
+      objects.delete(key);
+    },
+    async head(key: string) {
+      const val = objects.get(key);
+      return val === undefined ? null : { size: val.length };
+    },
+  };
+  return { env: { R2_BUCKET: mockBucket, R2_SYNC_TOKEN: 'test-token' }, objects };
+}
+
+test('R2 config and worker advertise and validate all partitioned, chunked, and monthly shard patterns', async () => {
+  assert.ok(ALLOWED_R2_SHARDS.includes('audit-logs'));
+
+  const validShards = [
+    'roster',
+    'grades',
+    'finance',
+    'accounts',
+    'audit-logs',
+    'auth-idx/00',
+    'auth-idx/a1',
+    'auth-idx/ff',
+    'roster/students/p00',
+    'roster/students/p12',
+    'accounts/p00',
+    'accounts/p05',
+    'grades/2026-12',
+    'grades/2026-12/p00',
+    'finance/2026-12',
+    'finance/2026-12/p01',
+    'audit-logs/2026-12',
+  ];
+  for (const name of validShards) {
+    assert.equal(isValidR2ShardName(name), true, `Expected shard "${name}" to be valid`);
+  }
+
+  const invalidShards = [
+    '../audit-logs',
+    '/grades/2026-12',
+    'auth-idx/zz',
+    'auth-idx/1',
+    'grades/2026-13',
+    'grades/2026-00',
+    'finance/2026-12/bad',
+    'audit-logs/2026',
+    'roster/students/x00',
+  ];
+  for (const name of invalidShards) {
+    assert.equal(isValidR2ShardName(name), false, `Expected shard "${name}" to be invalid`);
+  }
+
+  const res = await worker.fetch(new Request('https://worker.example.com/health'), {});
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    rules: { allowedShards: string[]; dynamicShardPatterns: string[] };
+  };
+  assert.ok(body.rules.allowedShards.includes('audit-logs'));
+  assert.ok(body.rules.dynamicShardPatterns.includes('auth-idx/{00..ff}'));
+  assert.ok(body.rules.dynamicShardPatterns.includes('roster/students/p{NN}'));
+  assert.ok(body.rules.dynamicShardPatterns.includes('grades/{YYYY-MM}[/p{NN}]'));
+  assert.ok(body.rules.dynamicShardPatterns.includes('finance/{YYYY-MM}[/p{NN}]'));
+  assert.ok(body.rules.dynamicShardPatterns.includes('audit-logs/{YYYY-MM}'));
+});
+
+test('R2 worker accepts PUT and GET for dynamic auth-idx, chunked roster, monthly grades/finance, and audit-logs shards', async () => {
+  const { env } = createMockR2Env();
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-R2-Sync-Token': 'test-token',
+    'X-Institute-Id': 'inst-test-1',
+    'X-User-Role': 'system',
+  };
+
+  for (const [shardName, payload] of [
+    ['auth-idx/a1', { a: { p10_3001234567: [['u-1', 'inst-1', 'A', 'Principal', 's:h']] } }],
+    ['roster/students/p00', { s: { c: ['i', 'n'], r: [['stu-1', 'Ali']] } }],
+    ['accounts/p00', { u: { c: ['i', 'n'], r: [['u-1', 'Principal']] } }],
+    ['grades/2026-12/p00', { grd: { c: ['i', 'sc'], r: [['g-1', 95]] } }],
+    ['finance/2026-12', { fee: { c: ['i', 'ad'], r: [['f-1', 5000]] } }],
+    ['audit-logs/2026-12', { l: [['log-1', 'DU', 'u-1', 'Saved class', '2026-12-21T00:00:00.000Z']] }],
+  ] as const) {
+    const putRes = await worker.fetch(
+      new Request(`https://worker.example.com/shard?name=${encodeURIComponent(shardName)}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(payload),
+      }),
+      env
+    );
+    assert.equal(putRes.status, 200, `PUT failed for ${shardName}`);
+
+    const getRes = await worker.fetch(
+      new Request(`https://worker.example.com/shard?name=${encodeURIComponent(shardName)}`, {
+        method: 'GET',
+        headers,
+      }),
+      env
+    );
+    assert.equal(getRes.status, 200, `GET failed for ${shardName}`);
+    const fetched = await getRes.json();
+    assert.deepEqual(fetched, payload);
+  }
+});
+
+test('cloudStore uses short keys, tuple codecs, monthly partitions, 256-bucket auth sharding, and preserves all fields', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-r2-compact-'));
+  const prevStoreDir = process.env.STORE_DIR;
+  const prevR2Url = process.env.R2_URL;
+  const prevR2Token = process.env.R2_SYNC_TOKEN;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevDisableFs = process.env.DISABLE_FIRESTORE;
+  const prevFetch = globalThis.fetch;
+
+  process.env.STORE_DIR = tmpDir;
+  process.env.R2_URL = 'https://mock-r2.local';
+  process.env.R2_SYNC_TOKEN = 'secret-test-token';
+  process.env.DISABLE_FIRESTORE = 'true';
+  delete process.env.DISABLE_R2;
+
+  const r2Shards = new Map<string, unknown>();
+  globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const shardName = url.searchParams.get('name') || '';
+    const instId = (init?.headers as Record<string, string> | undefined)?.['X-Institute-Id'] || '';
+    const key = `${instId}:${shardName}`;
+
+    if (init?.method === 'PUT') {
+      const parsed = JSON.parse(String(init.body || '{}'));
+      r2Shards.set(key, parsed);
+      return new Response(JSON.stringify({ ok: true, key }), { status: 200 });
+    }
+    if (!r2Shards.has(key)) {
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }
+    return new Response(JSON.stringify(r2Shards.get(key)), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const partitionStore = await import('../server/r2PartitionStore.ts');
+    partitionStore.clearR2PartitionCaches();
+    const cloudStore = await import('../server/cloudStore.ts');
+    const instId = 'inst-compact-r2-test';
+    const user = {
+      id: 'u-admin-1',
+      instituteId: instId,
+      role: 'admin' as const,
+      displayName: 'Principal',
+      email: 'principal@test.edu',
+      phone: '03001234567',
+      passwordHash: 'salt:hash',
+      linkedStudentIds: [],
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+    const bucket = {
+      institute: {
+        id: instId,
+        name: 'Test School',
+        instituteType: 'School' as const,
+        code: 'TEST01',
+        tagline: '',
+        address: '',
+        phone: '',
+        email: '',
+        academicYear: '2026',
+        portalLoginAccess: { teacher: true, parent: false, student: false },
+        createdAt: '2026-12-21T00:00:00.000Z',
+      },
+      classes: [
+        {
+          id: 'c-1',
+          instituteId: instId,
+          name: 'Grade 10 - Section A',
+          gradeLevel: 'Grade 10',
+          section: 'A',
+          classTeacherId: 'tch-1',
+          room: 'Room 101',
+          subjects: ['Math'],
+          defaultFee: 4500,
+          academicYear: '2026',
+        },
+      ],
+      subjects: [],
+      teachers: [],
+      students: [],
+      timetable: [],
+      attendance: [],
+      teacherAttendance: [],
+      leaveRequests: [],
+      classTests: [
+        {
+          id: 'ct-1',
+          instituteId: instId,
+          classId: 'c-1',
+          title: 'Quiz 1',
+          assessmentType: 'test' as const,
+          term: 'Term 1',
+          testDate: '2026-12-21',
+          subjects: [{ subject: 'Math', maxScore: 50 }],
+          status: 'scheduled' as const,
+          createdAt: '2026-12-21T00:00:00.000Z',
+          updatedAt: '2026-12-21T00:00:00.000Z',
+          seenBy: {
+            'stu-1': { seenAt: '2026-12-21T10:00:00.000Z', seenByRole: 'parent' as const, seenByName: 'Ali Father' },
+          },
+        },
+      ],
+      grades: [
+        {
+          id: 'grd-1',
+          instituteId: instId,
+          studentId: 'stu-1',
+          classId: 'c-1',
+          subject: 'Math',
+          assessmentName: 'Quiz 1',
+          assessmentType: 'test' as const,
+          term: 'Term 1',
+          score: 46,
+          maxScore: 50,
+          percentage: 92,
+          letterGrade: 'A+',
+          gpaPoints: 4.0,
+          teacherId: 'tch-1',
+          remarks: 'Excellent',
+          gradedAt: '2026-11-15T10:00:00.000Z',
+        },
+      ],
+      homework: [],
+      fees: [
+        {
+          id: 'fee-1',
+          instituteId: instId,
+          studentId: 'stu-1',
+          classId: 'c-1',
+          title: 'December Fee',
+          term: 'Dec 2026',
+          amountDue: 4500,
+          amountPaid: 4500,
+          dueDate: '2026-12-10',
+          status: 'paid' as const,
+          month: '2026-12',
+          paidAt: '2026-12-05T08:00:00.000Z',
+        },
+      ],
+      payroll: [],
+      calendarEvents: [],
+      announcements: [],
+      processedMutationIds: ['m-1'],
+      pushSubscriptions: [
+        {
+          id: 'ps-1',
+          instituteId: instId,
+          userId: user.id,
+          role: 'admin' as const,
+          endpoint: 'https://push.example.com/sub-1',
+          keys: { p256dh: 'p256-key', auth: 'auth-key' },
+          createdAt: '2026-12-21T00:00:00.000Z',
+          updatedAt: '2026-12-21T00:00:00.000Z',
+        },
+      ],
+    };
+
+    await cloudStore.saveInstituteSnapshot({
+      instituteId: instId,
+      nextBucket: bucket,
+      prevUsers: [],
+      nextUsers: [user],
+      changedShards: ['roster', 'accounts', 'grades', 'finance'],
+      auditEvent: {
+        action: 'DATA_UPDATED',
+        actorId: user.id,
+        actorName: user.displayName,
+        actorRole: 'admin',
+        summary: 'Moved logs to R2',
+      },
+    });
+
+    // 1. Verify monthly tuple array on audit-logs/YYYY-MM (zero duplicate long keys)
+    const nowYm = new Date().toISOString().slice(0, 7);
+    const auditShard = r2Shards.get(`${instId}:audit-logs/${nowYm}`) as {
+      l: unknown[][];
+      logs?: unknown;
+    };
+    assert.ok(auditShard && Array.isArray(auditShard.l), 'Expected monthly audit tuple shard');
+    assert.equal(auditShard.logs, undefined);
+    assert.equal(auditShard.l[0][1], 'DU');
+    assert.equal(auditShard.l[0][3], 'Moved logs to R2');
+    assert.equal(auditShard.l[0][6], 'A');
+
+    // 2. Verify 256-bucket hash-sharded auth index with pure tuples
+    const authBucketShard = authBucketForKey('p10_3001234567');
+    const authBucket = r2Shards.get(`__edunex_registry__:${authBucketShard}`) as {
+      a: Record<string, unknown[][]>;
+      authIndex?: unknown;
+    };
+    assert.ok(authBucket && authBucket.a, `Expected hash bucket ${authBucketShard}`);
+    assert.equal(authBucket.authIndex, undefined);
+    const phoneTuple = authBucket.a['p10_3001234567']?.[0];
+    assert.ok(Array.isArray(phoneTuple));
+    assert.equal(phoneTuple[0], user.id);
+    assert.equal(phoneTuple[2], 'A');
+    assert.equal(phoneTuple[5], '03001234567');
+
+    // 3. Verify compact tuple format on R2 registry
+    const reg = r2Shards.get('__edunex_registry__:roster') as {
+      ins: Record<string, unknown[]>;
+      c: Record<string, string[]>;
+      institutes?: unknown;
+    };
+    assert.ok(reg && reg.ins && reg.c);
+    assert.equal(reg.institutes, undefined);
+    assert.deepEqual(reg.c.TEST01, [instId, 'Test School', 'School']);
+    assert.deepEqual(reg.ins[instId][9], [1, 0, 0]);
+
+    // 4. Verify pushSubscriptions tuple + ShortTable 1-2 char keys on accounts shard
+    const accShard = r2Shards.get(`${instId}:accounts`) as {
+      ps?: unknown[][];
+      usr?: { c: string[]; r: unknown[][] };
+      pushSubscriptions?: unknown;
+    };
+    assert.ok(accShard && Array.isArray(accShard.ps));
+    assert.equal(accShard.pushSubscriptions, undefined);
+    assert.equal(accShard.ps[0][2], 'A');
+    assert.equal(accShard.ps[0][4], 'p256-key');
+    assert.equal(accShard.ps[0][5], 'auth-key');
+    assert.ok(accShard.usr && accShard.usr.c.includes('h') && !accShard.usr.c.includes('passwordHash'));
+
+    // 5. Verify monthly grades/YYYY-MM partitions + ShortTable + seenBy tuples
+    const gradesManifest = r2Shards.get(`${instId}:grades`) as {
+      m: Record<string, string[]>;
+      h: Record<string, string>;
+    };
+    assert.deepEqual(gradesManifest.m['2026-11'], ['grades/2026-11']);
+    assert.deepEqual(gradesManifest.m['2026-12'], ['grades/2026-12']);
+    const decGrades = r2Shards.get(`${instId}:grades/2026-12`) as {
+      tst: { c: string[]; r: unknown[][] };
+    };
+    const seenColIdx = decGrades.tst.c.indexOf('sn');
+    assert.ok(seenColIdx >= 0);
+    const packedSeen = decGrades.tst.r[0][seenColIdx] as Record<string, unknown>;
+    assert.deepEqual(packedSeen['stu-1'], ['2026-12-21T10:00:00.000Z', 'P', 'Ali Father']);
+
+    // 6. Verify ClassSection.defaultFee and FeeInvoice.classId survive round-trip cleanly
+    const reloaded = await cloudStore.loadInstituteSnapshot(instId);
+    assert.ok(reloaded);
+    assert.equal(reloaded.bucket.classes[0].defaultFee, 4500);
+    assert.equal(reloaded.bucket.fees[0].classId, 'c-1');
+    assert.equal(reloaded.bucket.grades.length, 1);
+    assert.equal(reloaded.bucket.classTests?.[0].seenBy?.['stu-1']?.seenByName, 'Ali Father');
+    assert.deepEqual(reloaded.bucket.institute.portalLoginAccess, {
+      teacher: true,
+      parent: false,
+      student: false,
+    });
+
+    const logs = await cloudStore.listAuditLogs(instId, 10);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].action, 'DATA_UPDATED');
+    assert.equal(logs[0].actorRole, 'admin');
+    assert.equal(logs[0].summary, 'Moved logs to R2');
+
+    const lookedUp = await cloudStore.lookupAuthAccountsByIdentifier('03001234567');
+    assert.equal(lookedUp.length, 1);
+    assert.equal(lookedUp[0].id, user.id);
+    assert.equal(lookedUp[0].role, 'admin');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevStoreDir === undefined) delete process.env.STORE_DIR;
+    else process.env.STORE_DIR = prevStoreDir;
+    if (prevR2Url === undefined) delete process.env.R2_URL;
+    else process.env.R2_URL = prevR2Url;
+    if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
+    else process.env.R2_SYNC_TOKEN = prevR2Token;
+    if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
+    else process.env.DISABLE_R2 = prevDisableR2;
+    if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;
+    else process.env.DISABLE_FIRESTORE = prevDisableFs;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('r2PartitionStore auto-splits large rosters into multi-file chunks, skips unchanged chunk PUTs, and falls back when worker rejects dynamic shards', async () => {
+  const prevR2Url = process.env.R2_URL;
+  const prevR2Token = process.env.R2_SYNC_TOKEN;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevFetch = globalThis.fetch;
+
+  process.env.R2_URL = 'https://mock-r2.local';
+  process.env.R2_SYNC_TOKEN = 'secret-test-token';
+  delete process.env.DISABLE_R2;
+
+  // Unit check for byte splitter
+  const sampleItems = Array.from({ length: 20 }, (_, i) => ({
+    id: `s-${i}`,
+    bio: 'x'.repeat(200),
+  }));
+  const smallChunks = splitIntoByteChunks(sampleItems, 1200);
+  assert.ok(smallChunks.length > 1);
+  assert.equal(smallChunks.flat().length, 20);
+
+  const r2Shards = new Map<string, unknown>();
+  const putCounts = new Map<string, number>();
+  let rejectDynamicShards = false;
+
+  globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const shardName = url.searchParams.get('name') || '';
+    const instId = (init?.headers as Record<string, string> | undefined)?.['X-Institute-Id'] || '';
+    const key = `${instId}:${shardName}`;
+
+    if (
+      rejectDynamicShards &&
+      (shardName.startsWith('auth-idx/') ||
+        shardName.startsWith('roster/students/') ||
+        shardName.startsWith('grades/') ||
+        shardName.startsWith('finance/'))
+    ) {
+      return new Response(JSON.stringify({ error: `Invalid shard name "${shardName}".` }), { status: 400 });
+    }
+
+    if (init?.method === 'PUT') {
+      putCounts.set(shardName, (putCounts.get(shardName) || 0) + 1);
+      r2Shards.set(key, JSON.parse(String(init.body || '{}')));
+      return new Response(JSON.stringify({ ok: true, key }), { status: 200 });
+    }
+    if (!r2Shards.has(key)) {
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }
+    return new Response(JSON.stringify(r2Shards.get(key)), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const partitionStore = await import('../server/r2PartitionStore.ts');
+    partitionStore.clearR2PartitionCaches();
+
+    const instId = 'inst-large-chunk-test';
+    const baseInst = {
+      id: instId,
+      name: 'Mega Academy',
+      code: 'MEGA1',
+      tagline: '',
+      address: '',
+      phone: '',
+      email: '',
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+    // ~9,000 students forces even compact ShortTable > 1.5 MB -> multi-file chunks (p00, p01...)
+    const largeStudents = Array.from({ length: 9000 }, (_, i) => ({
+      id: `stu-${i}`,
+      instituteId: instId,
+      admissionNo: `ADM-${10000 + i}`,
+      fullName: `Student Full Name Number ${i}`,
+      classId: `cls-${i % 10}`,
+      section: 'A',
+      rollNo: String((i % 50) + 1),
+      guardianRelation: 'parent' as const,
+      guardianName: `Guardian Name ${i}`,
+      guardianEmail: '',
+      guardianPhone: `0300${String(1000000 + i)}`,
+      bloodGroup: 'O+',
+      dob: '2012-05-14',
+      address: `Street ${i}, Block ${(i % 20) + 1}, Sector G-11, Educational Enclave Campus Road District City`,
+      status: 'active' as const,
+    }));
+
+    const bucket = {
+      institute: baseInst,
+      classes: [],
+      subjects: [],
+      teachers: [],
+      students: largeStudents,
+      timetable: [],
+      attendance: [],
+      teacherAttendance: [],
+      leaveRequests: [],
+      grades: [],
+      classTests: [],
+      homework: [],
+      fees: [],
+      payroll: [],
+      calendarEvents: [],
+      announcements: [],
+      processedMutationIds: [],
+    };
+
+    const first = await partitionStore.saveRosterPartitioned(instId, baseInst, bucket);
+    assert.ok(Array.isArray(first.manifest.sp) && first.manifest.sp.length >= 2, 'Expected roster/students/p00+ chunks');
+    assert.equal(first.manifest.stu, undefined);
+    assert.equal(putCounts.get('roster/students/p00'), 1);
+    assert.equal(putCounts.get('roster/students/p01'), 1);
+
+    // Modify ONLY the last student so p00 is unchanged and must NOT be re-uploaded
+    bucket.students[bucket.students.length - 1] = {
+      ...bucket.students[bucket.students.length - 1],
+      fullName: 'Updated Last Student Name',
+    };
+    const second = await partitionStore.saveRosterPartitioned(instId, baseInst, bucket, first.hashes);
+    assert.equal(putCounts.get('roster/students/p00'), 1, 'Unchanged chunk p00 should be skipped');
+    const lastPart = second.manifest.sp![second.manifest.sp!.length - 1];
+    assert.equal(putCounts.get(`roster/students/${lastPart}`), 2, 'Modified last chunk should be updated');
+
+    const loadedRoster = await partitionStore.loadRosterPartitioned(instId, baseInst, second.manifest);
+    assert.equal(loadedRoster.students.length, 9000);
+    assert.equal(loadedRoster.students[8999].fullName, 'Updated Last Student Name');
+
+    // Verify graceful fallback if remote R2 worker is older and returns 400 Invalid shard name
+    partitionStore.clearR2PartitionCaches();
+    rejectDynamicShards = true;
+    await partitionStore.applyAuthBucketMutations([
+      {
+        key: 'p10_3119998888',
+        upsertUser: {
+          id: 'u-fb-1',
+          instituteId: instId,
+          role: 'teacher',
+          displayName: 'Fallback Teacher',
+          email: '',
+          phone: '03119998888',
+          passwordHash: 's:h',
+          linkedStudentIds: [],
+        },
+      },
+    ]);
+    assert.equal(partitionStore.isNewDynamicShardUnsupported(), true);
+    const fallbackUsers = await partitionStore.lookupAuthInR2Buckets('p10_3119998888');
+    assert.equal(fallbackUsers.length, 1);
+    assert.equal(fallbackUsers[0].id, 'u-fb-1');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevR2Url === undefined) delete process.env.R2_URL;
+    else process.env.R2_URL = prevR2Url;
+    if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
+    else process.env.R2_SYNC_TOKEN = prevR2Token;
+    if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
+    else process.env.DISABLE_R2 = prevDisableR2;
+  }
+});

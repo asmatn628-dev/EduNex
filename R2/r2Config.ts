@@ -9,6 +9,7 @@ export const ALLOWED_R2_SHARDS = [
   'finance',
   'notices',
   'accounts',
+  'audit-logs',
 ] as const;
 
 export type R2BaseShardName = (typeof ALLOWED_R2_SHARDS)[number];
@@ -16,7 +17,13 @@ export type R2DynamicShardName =
   | `sections/${string}/attendance/${string}`
   | `teacher-attendance/${string}`
   | `leaves/${string}`
-  | `attendance-summary/${string}`;
+  | `attendance-summary/${string}`
+  | `auth-idx/${string}`
+  | `roster/students/p${string}`
+  | `accounts/p${string}`
+  | `grades/${string}`
+  | `finance/${string}`
+  | `audit-logs/${string}`;
 export type R2ShardName = R2BaseShardName | R2DynamicShardName;
 
 const DYNAMIC_SHARD_PATTERNS = [
@@ -24,6 +31,12 @@ const DYNAMIC_SHARD_PATTERNS = [
   /^teacher-attendance\/\d{4}-(0[1-9]|1[0-2])$/,
   /^leaves\/\d{4}-(0[1-9]|1[0-2])$/,
   /^attendance-summary\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^auth-idx\/[0-9a-f]{2}$/,
+  /^roster\/students\/p\d{2,3}$/,
+  /^accounts\/p\d{2,3}$/,
+  /^grades\/\d{4}-(0[1-9]|1[0-2])(?:\/p\d{2,3})?$/,
+  /^finance\/\d{4}-(0[1-9]|1[0-2])(?:\/p\d{2,3})?$/,
+  /^audit-logs\/\d{4}-(0[1-9]|1[0-2])$/,
 ];
 
 export function isValidR2ShardName(name: string): name is R2ShardName {

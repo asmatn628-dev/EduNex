@@ -1632,6 +1632,10 @@ export function createApiApp() {
               .map(labelFor)
               .join(', ')}${uniqueTypes.length > 3 ? ', ...' : ''})`;
 
+      const hasNonReceiptMutation = uniqueTypes.some(
+        (t) => t !== 'MARK_HOMEWORK_SEEN' && t !== 'MARK_CLASS_TEST_SEEN'
+      );
+
       const nextVersion = await saveInstituteSnapshot({
         instituteId: user.instituteId,
         prevBucket: snap.bucket,
@@ -1639,14 +1643,18 @@ export function createApiApp() {
         prevUsers,
         nextUsers: scopedStore.users,
         changedShards: Array.from(touchedShards),
-        auditEvent: {
-          action: 'DATA_UPDATED',
-          actorId: user.id,
-          actorName: user.displayName,
-          actorRole: user.role,
-          category: auditCategory,
-          summary: auditSummary.slice(0, 220),
-        },
+        ...(hasNonReceiptMutation
+          ? {
+              auditEvent: {
+                action: 'DATA_UPDATED' as const,
+                actorId: user.id,
+                actorName: user.displayName,
+                actorRole: user.role,
+                category: auditCategory,
+                summary: auditSummary.slice(0, 220),
+              },
+            }
+          : {}),
       });
 
       // Best-effort Web Push delivery for announcements, attendance alerts, fees, homework & leaves

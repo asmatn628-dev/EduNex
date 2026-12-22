@@ -868,6 +868,25 @@ export default function App() {
               return;
             }
           }
+          if (res.status === 403) {
+            const errData = (await res.json().catch(() => ({}))) as {
+              code?: string;
+              error?: string;
+            };
+            if (errData.code === 'PORTAL_LOGIN_DISABLED') {
+              clearSavedSession();
+              setToken(null);
+              tokenRef.current = null;
+              setUser(null);
+              bundleRef.current = null;
+              setBundle(null);
+              setPendingQueue([]);
+              showToast(
+                errData.error || 'Login is currently disabled for your portal.'
+              );
+              return;
+            }
+          }
           if (!res.ok) return;
           const data = (await res.json().catch(() => null)) as {
             token?: string;

@@ -49,12 +49,19 @@ const ALLOWED_BASE_SHARDS = new Set([
   'finance',
   'notices',
   'accounts',
+  'audit-logs',
 ]);
 const DYNAMIC_SHARD_PATTERNS = [
   /^sections\/[a-zA-Z0-9._-]{1,80}\/attendance\/\d{4}-(0[1-9]|1[0-2])$/,
   /^teacher-attendance\/\d{4}-(0[1-9]|1[0-2])$/,
   /^leaves\/\d{4}-(0[1-9]|1[0-2])$/,
   /^attendance-summary\/\d{4}-(0[1-9]|1[0-2])$/,
+  /^auth-idx\/[0-9a-f]{2}$/,
+  /^roster\/students\/p\d{2,3}$/,
+  /^accounts\/p\d{2,3}$/,
+  /^grades\/\d{4}-(0[1-9]|1[0-2])(?:\/p\d{2,3})?$/,
+  /^finance\/\d{4}-(0[1-9]|1[0-2])(?:\/p\d{2,3})?$/,
+  /^audit-logs\/\d{4}-(0[1-9]|1[0-2])$/,
 ];
 const VALID_STATUS_CHARS = new Set(['P', 'L', 'A', 'E']);
 
@@ -258,6 +265,12 @@ export default {
               'teacher-attendance/{YYYY-MM}',
               'leaves/{YYYY-MM}',
               'attendance-summary/{YYYY-MM}',
+              'auth-idx/{00..ff}',
+              'roster/students/p{NN}',
+              'accounts/p{NN}',
+              'grades/{YYYY-MM}[/p{NN}]',
+              'finance/{YYYY-MM}[/p{NN}]',
+              'audit-logs/{YYYY-MM}',
             ],
             edgeDateSlicing: true,
             allowedMimeTypes: Array.from(ALLOWED_MIME_TYPES),
