@@ -473,6 +473,13 @@ export function applyInstituteMutation(
       if (target.requesterRole === 'teacher' && user.role !== 'admin') {
         throw new Error('Only administrators can review faculty leave requests');
       }
+      if (user.role === 'teacher' && target.studentId) {
+        const stu = bucket.students.find((s) => s.id === target.studentId);
+        const inchargeIds = new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes));
+        if (!stu || !inchargeIds.has(stu.classId)) {
+          throw new Error('Only the assigned Class Incharge or Administrator can review leave requests for this student.');
+        }
+      }
       target.status = status;
       target.reviewedBy = user.displayName;
       target.reviewedAt = new Date().toISOString().slice(0, 10);
@@ -496,10 +503,14 @@ export function applyInstituteMutation(
     case 'UPSERT_ATTENDANCE': {
       const rec = payload as unknown as AttendanceRecord;
       if (!rec.studentId || !rec.date || !rec.classId) return;
+      const targetStudent = bucket.students.find((s) => s.id === String(rec.studentId));
       if (user.role === 'teacher') {
         const inchargeIds = new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes));
         if (!inchargeIds.has(String(rec.classId))) {
           throw new Error('Only the assigned Class Incharge or Administrator can mark student attendance for this class.');
+        }
+        if (!targetStudent || !inchargeIds.has(targetStudent.classId) || targetStudent.classId !== String(rec.classId)) {
+          throw new Error('Student does not belong to your assigned class section.');
         }
       }
       const id = rec.id || `att-${rec.studentId}-${rec.date}`;
@@ -507,7 +518,7 @@ export function applyInstituteMutation(
         id,
         instituteId: bucket.institute.id,
         studentId: String(rec.studentId),
-        classId: String(rec.classId),
+        classId: targetStudent?.classId || String(rec.classId),
         date: String(rec.date),
         status: rec.status,
         markedBy: user.teacherId || user.id,
@@ -530,18 +541,25 @@ export function applyInstituteMutation(
         user.role === 'teacher'
           ? new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes))
           : null;
+      const studentClassMap = new Map(bucket.students.map((s) => [s.id, s.classId]));
       const nowIso = new Date().toISOString();
       for (const rec of entries) {
         if (!rec.studentId || !rec.date || !rec.classId || !rec.status) continue;
-        if (inchargeIds && !inchargeIds.has(String(rec.classId))) {
-          throw new Error('Only the assigned Class Incharge or Administrator can mark student attendance for this class.');
+        const actualClassId = studentClassMap.get(String(rec.studentId));
+        if (inchargeIds) {
+          if (!inchargeIds.has(String(rec.classId))) {
+            throw new Error('Only the assigned Class Incharge or Administrator can mark student attendance for this class.');
+          }
+          if (!actualClassId || !inchargeIds.has(actualClassId) || actualClassId !== String(rec.classId)) {
+            throw new Error('Student does not belong to your assigned class section.');
+          }
         }
         const id = rec.id || `att-${rec.studentId}-${rec.date}`;
         const next = compactRecord({
           id,
           instituteId: bucket.institute.id,
           studentId: String(rec.studentId),
-          classId: String(rec.classId),
+          classId: actualClassId || String(rec.classId),
           date: String(rec.date),
           status: rec.status,
           markedBy: user.teacherId || user.id,
@@ -560,8 +578,10 @@ export function applyInstituteMutation(
     case 'UPSERT_GRADE': {
       const rec = payload as unknown as Partial<GradeRecord>;
       if (!rec.studentId || !rec.subject || !rec.assessmentName) return;
-      const score = Number(rec.score ?? 0);
-      const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
+      const rawMax = Number(rec.maxScore ?? 100);
+      const maxScore = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(1000, rawMax) : 100;
+      const rawScore = Number(rec.score ?? 0);
+      const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(maxScore, rawScore)) : 0;
       const comp = computeLetterAndGpa(score, maxScore);
       const id = resolveMutationEntityId(rec.id, 'grd');
       const next = compactRecord(
@@ -597,8 +617,10 @@ export function applyInstituteMutation(
         : [];
       for (const rec of entries) {
         if (!rec.studentId || !rec.subject || !rec.assessmentName) continue;
-        const score = Number(rec.score ?? 0);
-        const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
+        const rawMax = Number(rec.maxScore ?? 100);
+        const maxScore = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(1000, rawMax) : 100;
+        const rawScore = Number(rec.score ?? 0);
+        const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(maxScore, rawScore)) : 0;
         const comp = computeLetterAndGpa(score, maxScore);
         const id = resolveMutationEntityId(rec.id, `grd-${String(rec.studentId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 's'}`);
         const next = compactRecord(
@@ -874,15 +896,18 @@ export function applyInstituteMutation(
           }
         }
         const existingInv = rec.id ? bucket.fees.find((f) => f.id === String(rec.id)) : undefined;
-        const amountDue = Math.max(0, Math.round(Number(rec.amountDue ?? existingInv?.amountDue ?? 0)));
+        const rawAmountDue = Number(rec.amountDue ?? existingInv?.amountDue ?? 0);
+        const amountDue = Number.isFinite(rawAmountDue) ? Math.max(0, Math.round(rawAmountDue)) : 0;
+        const rawDiscount = rec.discount !== undefined ? Number(rec.discount) : existingInv?.discount ?? 0;
         const discount = getFeeDiscount({
           amountDue,
-          discount: rec.discount !== undefined ? Number(rec.discount) : existingInv?.discount ?? 0,
+          discount: Number.isFinite(rawDiscount) ? rawDiscount : 0,
         });
         const netDue = getFeeNetDue({ amountDue, discount });
+        const rawAmountPaid = Number(rec.amountPaid ?? existingInv?.amountPaid ?? 0);
         const amountPaid = Math.max(
           0,
-          Math.min(netDue, Math.round(Number(rec.amountPaid ?? existingInv?.amountPaid ?? 0)))
+          Math.min(netDue, Number.isFinite(rawAmountPaid) ? Math.round(rawAmountPaid) : 0)
         );
         const dueDate = String(rec.dueDate || existingInv?.dueDate || new Date().toISOString().slice(0, 10));
         const status = computeFeeStatus({
@@ -939,7 +964,8 @@ export function applyInstituteMutation(
         else bucket.fees.unshift(next);
       } else if (m.type === 'RECORD_FEE_PAYMENT') {
         const invoiceId = String(payload.invoiceId || '');
-        const paymentAmount = Math.max(0, Math.round(Number(payload.paymentAmount || 0)));
+        const rawPaymentAmount = Number(payload.paymentAmount || 0);
+        const paymentAmount = Number.isFinite(rawPaymentAmount) ? Math.max(0, Math.round(rawPaymentAmount)) : 0;
         const hasTotalDueOverride =
           payload.totalAmount !== undefined && Number.isFinite(Number(payload.totalAmount)) && Number(payload.totalAmount) >= 0;
         const hasDiscountOverride =
@@ -1028,8 +1054,10 @@ export function applyInstituteMutation(
       } else if (m.type === 'RECORD_FAMILY_FEE_PAYMENT') {
         const familyKey = getCanonicalPhoneKey(String(payload.familyKey || payload.guardianPhone || ''));
         if (!familyKey) return;
-        const paymentAmount = Math.max(0, Math.round(Number(payload.paymentAmount || 0)));
-        const discount = Math.max(0, Math.round(Number(payload.discount || 0)));
+        const rawPaymentAmount = Number(payload.paymentAmount || 0);
+        const paymentAmount = Number.isFinite(rawPaymentAmount) ? Math.max(0, Math.round(rawPaymentAmount)) : 0;
+        const rawDiscount = Number(payload.discount || 0);
+        const discount = Number.isFinite(rawDiscount) ? Math.max(0, Math.round(rawDiscount)) : 0;
         if (paymentAmount <= 0 && discount <= 0) return;
         const paymentMethod = String(payload.paymentMethod || 'Bank Transfer').slice(0, 40);
         const paidBy = String(payload.paidBy || '').trim().slice(0, 80);
@@ -1327,9 +1355,12 @@ export function applyInstituteMutation(
       } else if (m.type === 'UPSERT_PAYROLL') {
         const rec = payload as unknown as Partial<PayrollRecord>;
         if (!rec.teacherId || !rec.month) return;
-        const baseSalary = Math.max(0, Number(rec.baseSalary ?? 0));
-        const allowances = Math.max(0, Number(rec.allowances ?? 0));
-        const deductions = Math.max(0, Number(rec.deductions ?? 0));
+        const rawBase = Number(rec.baseSalary ?? 0);
+        const rawAllow = Number(rec.allowances ?? 0);
+        const rawDeduct = Number(rec.deductions ?? 0);
+        const baseSalary = Number.isFinite(rawBase) ? Math.max(0, rawBase) : 0;
+        const allowances = Number.isFinite(rawAllow) ? Math.max(0, rawAllow) : 0;
+        const deductions = Number.isFinite(rawDeduct) ? Math.max(0, rawDeduct) : 0;
         const netPay = Math.max(0, baseSalary + allowances - deductions);
         const id = resolveMutationEntityId(
           rec.id,
@@ -1594,9 +1625,12 @@ export function applyInstituteMutation(
         if (!rec.fullName) return;
         const id = resolveMutationEntityId(rec.id, 'tch');
         const existing = bucket.teachers.find((t) => t.id === id);
-        const baseSalary = Math.max(0, Number(rec.baseSalary ?? existing?.baseSalary ?? 4000));
-        const allowances = Math.max(0, Number(rec.allowances ?? existing?.allowances ?? 0));
-        const deductions = Math.max(0, Number(rec.deductions ?? existing?.deductions ?? 0));
+        const rawBase = Number(rec.baseSalary ?? existing?.baseSalary ?? 4000);
+        const rawAllow = Number(rec.allowances ?? existing?.allowances ?? 0);
+        const rawDeduct = Number(rec.deductions ?? existing?.deductions ?? 0);
+        const baseSalary = Number.isFinite(rawBase) ? Math.max(0, rawBase) : 4000;
+        const allowances = Number.isFinite(rawAllow) ? Math.max(0, rawAllow) : 0;
+        const deductions = Number.isFinite(rawDeduct) ? Math.max(0, rawDeduct) : 0;
         const subjects = Array.isArray(rec.subjects)
           ? normalizeSubjectList(rec.subjects.map((s) => String(s)))
           : existing?.subjects || [];

@@ -39,6 +39,7 @@ import type {
 } from '../services/notifications';
 import { FormModal } from './FormModal';
 import { BillingAndPlansPanel } from './BillingAndPlansPanel';
+import { EsheetDownloadCard } from './EsheetDownloadCard';
 
 interface AuditLogEntry {
   id: string;
@@ -929,6 +930,14 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
           </div>
         </section>
       </div>
+
+      {isAdmin && (
+        <EsheetDownloadCard
+          institute={bundle.institute}
+          token={token}
+          isOnline={isOnline}
+        />
+      )}
 
       {isAdmin && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">

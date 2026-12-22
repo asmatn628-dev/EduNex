@@ -315,6 +315,65 @@ export async function listInstituteShards(params: {
   return Array.isArray(data.shards) ? data.shards : [];
 }
 
+export type EsheetSubject = 'science' | 'maths';
+
+export const ESHEET_R2_KEYS: Record<EsheetSubject, string> = {
+  science: 'ESheet/EduNex-Science-E-Sheet.pdf',
+  maths: 'ESheet/EduNex-Maths-E-Sheet.pdf',
+};
+
+export async function fetchGlobalEsheet(subject: EsheetSubject): Promise<Buffer | null> {
+  const cfg = getR2Config();
+  if (!cfg.isConfigured) {
+    return null;
+  }
+  const res = await fetch(`${cfg.r2Url}/esheet?name=${encodeURIComponent(subject)}`, {
+    method: 'GET',
+    headers: {
+      'X-R2-Sync-Token': cfg.r2SyncToken,
+      'X-Institute-Id': '_global_esheet',
+      'X-User-Role': 'system',
+    },
+  });
+  if (res.status === 404 || !res.ok) {
+    return null;
+  }
+  const arrayBuf = await res.arrayBuffer();
+  const buf = Buffer.from(arrayBuf);
+  if (!matchesMimeMagicBytes(buf, 'application/pdf')) {
+    return null;
+  }
+  return buf;
+}
+
+export async function putGlobalEsheet(
+  subject: EsheetSubject,
+  buffer: Buffer
+): Promise<{ key: string; size: number; storageBackend: 'r2-worker' }> {
+  const cfg = getR2Config();
+  if (!cfg.isConfigured) {
+    throw new Error('Cloudflare R2 is not configured (set R2_URL and R2_SYNC_TOKEN).');
+  }
+  if (!matchesMimeMagicBytes(buffer, 'application/pdf')) {
+    throw new Error('Master E-Sheet must be a valid PDF file.');
+  }
+  const res = await fetch(`${cfg.r2Url}/esheet?name=${encodeURIComponent(subject)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/pdf',
+      'X-R2-Sync-Token': cfg.r2SyncToken,
+      'X-Institute-Id': '_global_esheet',
+      'X-User-Role': 'system',
+    },
+    body: new Uint8Array(buffer),
+  });
+  const data = (await res.json().catch(() => ({}))) as { key?: string; error?: string };
+  if (!res.ok || !data.key) {
+    throw new Error(data.error || `R2 E-Sheet upload failed (${res.status})`);
+  }
+  return { key: data.key, size: buffer.length, storageBackend: 'r2-worker' };
+}
+
 export async function probeR2WorkerHealth(): Promise<{
   configured: boolean;
   reachable: boolean;

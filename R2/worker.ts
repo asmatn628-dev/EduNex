@@ -131,7 +131,12 @@ function sliceSectionAttendanceJsonForDate(rawJson: string, date: string): strin
 }
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB rule for user media
+const MAX_ESHEET_BYTES = 10 * 1024 * 1024; // 10 MB rule for master E-Sheet PDFs
 const MAX_SHARD_BYTES = 15 * 1024 * 1024; // 15 MB rule for campus JSON data shards
+const ESHEET_OBJECTS: Record<string, string> = {
+  science: 'ESheet/EduNex-Science-E-Sheet.pdf',
+  maths: 'ESheet/EduNex-Maths-E-Sheet.pdf',
+};
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -303,7 +308,9 @@ export default {
           syncTokenConfigured: Boolean(env.R2_SYNC_TOKEN),
           rules: {
             maxFileSizeBytes: MAX_FILE_BYTES,
+            maxEsheetBytes: MAX_ESHEET_BYTES,
             maxShardSizeBytes: MAX_SHARD_BYTES,
+            esheetFiles: Object.keys(ESHEET_OBJECTS),
             allowedCategories: ALLOWED_CATEGORIES,
             allowedShards: Array.from(ALLOWED_BASE_SHARDS),
             dynamicShardPatterns: [
@@ -598,6 +605,73 @@ export default {
       if (request.method === 'DELETE') {
         await env.R2_BUCKET.delete(shardKey);
         return jsonResponse({ deleted: true, key: shardKey }, 200, cors);
+      }
+    }
+
+    // Global master B&W E-Sheet PDF routes (ESheet/EduNex-{Science|Maths}-E-Sheet.pdf)
+    if (pathname === '/esheet' || pathname === '/api/storage/esheet') {
+      const sheetName = (url.searchParams.get('name') || '').trim().toLowerCase();
+      const esheetKey = Object.prototype.hasOwnProperty.call(ESHEET_OBJECTS, sheetName)
+        ? ESHEET_OBJECTS[sheetName]
+        : '';
+      if (!esheetKey) {
+        return jsonResponse({ error: `Invalid E-Sheet name "${sheetName}". Allowed: science, maths.` }, 400, cors);
+      }
+
+      if (request.method === 'GET') {
+        const obj = await env.R2_BUCKET.get(esheetKey);
+        if (!obj) {
+          return jsonResponse({ error: 'Master E-Sheet not found in R2.' }, 404, cors);
+        }
+        const buf = await obj.arrayBuffer();
+        const fileName = esheetKey.split('/').pop() || 'EduNex-E-Sheet.pdf';
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Security-Policy': 'sandbox',
+            'Content-Disposition': `inline; filename="${fileName}"`,
+            'Cache-Control': 'private, max-age=3600',
+            ...cors,
+          },
+        });
+      }
+
+      if (request.method === 'PUT' || request.method === 'POST') {
+        if (auth.role !== 'system') {
+          return jsonResponse(
+            { error: 'Rule violation: uploading master E-Sheets requires server system role.' },
+            403,
+            cors
+          );
+        }
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        if (bytes.byteLength === 0 || bytes.byteLength > MAX_ESHEET_BYTES) {
+          return jsonResponse(
+            { error: `Rule violation: E-Sheet size must be between 1 byte and ${MAX_ESHEET_BYTES} bytes.` },
+            400,
+            cors
+          );
+        }
+        if (!matchesMimeMagicBytes(bytes, 'application/pdf')) {
+          return jsonResponse(
+            { error: 'Rule violation: master E-Sheet must be a valid PDF file.' },
+            400,
+            cors
+          );
+        }
+        await env.R2_BUCKET.put(esheetKey, bytes, {
+          httpMetadata: { contentType: 'application/pdf' },
+          customMetadata: {
+            esheetName: sheetName,
+            branding: 'edunex-bw-master',
+          },
+        });
+        return jsonResponse(
+          { key: esheetKey, size: bytes.byteLength, storageBackend: 'r2-worker' },
+          200,
+          cors
+        );
       }
     }
 

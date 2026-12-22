@@ -12,6 +12,14 @@ import {
   uploadInstituteObject,
 } from './R2/r2Client.ts';
 import { getR2Config } from './R2/r2Config.ts';
+import { customizeEsheetPdf, loadMasterEsheetPdf } from './server/esheetPdf.ts';
+import {
+  buildEsheetDownloadFilename,
+  DEFAULT_ESHEET_COLORS,
+  ESHEET_META,
+  normalizeHexColor,
+  type EsheetSubject,
+} from './src/utils/esheet.ts';
 import {
   resetAccountToTempPassword,
   syncInstituteAccounts,
@@ -2659,6 +2667,10 @@ export function createApiApp() {
         res.status(400).json({ error: 'Invalid upload category.' });
         return;
       }
+      if ((categoryRaw === 'logos' || categoryRaw === 'receipts') && user.role !== 'admin') {
+        res.status(403).json({ error: 'Only institute administrators may upload logos or payment receipts.' });
+        return;
+      }
       if (!req.file) {
         res.status(400).json({ error: 'No file attached.' });
         return;
@@ -2700,8 +2712,12 @@ export function createApiApp() {
       }
 
       const category = parts[1];
+      if (category === 'receipts' && user.role !== 'admin') {
+        res.status(403).json({ error: 'Only institute administrators may access payment receipts.' });
+        return;
+      }
       if (user.role === 'student' || user.role === 'parent') {
-        if (category === 'receipts' || category === 'reports') {
+        if (category === 'reports') {
           res.status(403).json({ error: 'Access denied for this file category.' });
           return;
         }
@@ -2769,6 +2785,137 @@ export function createApiApp() {
       res.status(500).json({ error: 'Unable to retrieve file.' });
     }
   });
+
+  // Admin E-Sheet PDF download endpoints (customizes clean B&W master stored in R2 /ESheet)
+  app.get('/api/esheet/status', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'admin') {
+      res.status(403).json({ error: 'Only institute administrators may access E-Sheets.' });
+      return;
+    }
+    const cfg = getR2Config();
+    res.json({
+      r2Configured: cfg.isConfigured,
+      sheets: (['science', 'maths'] as const).map((id) => ({
+        id,
+        title: ESHEET_META[id].title,
+        subtitle: ESHEET_META[id].subtitle,
+        pages: ESHEET_META[id].pages,
+      })),
+    });
+  });
+
+  app.post(
+    '/api/esheet/:subject/download',
+    requireAuth,
+    express.json({ limit: '4mb' }),
+    async (req: AuthedRequest, res) => {
+      try {
+        const user = req.authUser!;
+        if (user.role !== 'admin') {
+          res.status(403).json({ error: 'Only institute administrators may download E-Sheets.' });
+          return;
+        }
+        const rawSubject = String(req.params.subject || '').trim().toLowerCase();
+        if (rawSubject !== 'science' && rawSubject !== 'maths') {
+          res.status(400).json({ error: 'Invalid E-Sheet subject. Choose science or maths.' });
+          return;
+        }
+        const subject = rawSubject as EsheetSubject;
+
+        const snap = await loadInstituteSnapshot(user.instituteId);
+        if (!snap) {
+          res.status(404).json({ error: 'Institute workspace not found.' });
+          return;
+        }
+
+        const body = (req.body || {}) as {
+          phone1?: unknown;
+          phone2?: unknown;
+          showPhone?: unknown;
+          showLogo?: unknown;
+          primaryColor?: unknown;
+          secondaryColor?: unknown;
+          accentColor?: unknown;
+          logoDataUrl?: unknown;
+        };
+
+        const showPhone = body.showPhone !== false;
+        const showLogo = body.showLogo !== false;
+        const inst = snap.bucket.institute;
+        const phone1 = typeof body.phone1 === 'string' ? body.phone1 : inst.phone;
+        const phone2 = typeof body.phone2 === 'string' ? body.phone2 : '';
+
+        let logo: { buffer: Buffer; mimeType: string } | null = null;
+        if (showLogo) {
+          if (typeof body.logoDataUrl === 'string' && body.logoDataUrl.startsWith('data:image/')) {
+            const match = body.logoDataUrl.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=\s]+)$/);
+            if (match) {
+              const rawBuf = Buffer.from(match[2], 'base64');
+              const isPng = rawBuf.length >= 8 && rawBuf[0] === 0x89 && rawBuf[1] === 0x50;
+              const isJpeg = rawBuf.length >= 3 && rawBuf[0] === 0xff && rawBuf[1] === 0xd8;
+              if (rawBuf.length > 0 && rawBuf.length <= 2 * 1024 * 1024 && (isPng || isJpeg)) {
+                logo = { buffer: rawBuf, mimeType: isPng ? 'image/png' : 'image/jpeg' };
+              }
+            }
+          }
+          if (!logo && inst.logoKey && isKeyOwnedByInstitute(inst.logoKey, user.instituteId)) {
+            const stored = await fetchInstituteObject({
+              instituteId: user.instituteId,
+              userRole: user.role,
+              key: inst.logoKey,
+            }).catch(() => null);
+            if (stored && (stored.mimeType === 'image/png' || stored.mimeType === 'image/jpeg')) {
+              logo = stored;
+            }
+          }
+          if (!logo && typeof inst.logoUrl === 'string' && inst.logoUrl.startsWith('data:image/')) {
+            const match = inst.logoUrl.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=\s]+)$/);
+            if (match) {
+              const rawBuf = Buffer.from(match[2], 'base64');
+              if (rawBuf.length > 0 && rawBuf.length <= 2 * 1024 * 1024) {
+                logo = { buffer: rawBuf, mimeType: match[1] };
+              }
+            }
+          }
+        }
+
+        const { buffer: masterPdf, source } = await loadMasterEsheetPdf(subject);
+        const customized = customizeEsheetPdf(masterPdf, {
+          instituteName: inst.name,
+          phone1,
+          phone2,
+          showPhone,
+          showLogo,
+          primaryColor: normalizeHexColor(
+            typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
+            DEFAULT_ESHEET_COLORS.primary
+          ),
+          secondaryColor: normalizeHexColor(
+            typeof body.secondaryColor === 'string' ? body.secondaryColor : undefined,
+            DEFAULT_ESHEET_COLORS.secondary
+          ),
+          accentColor: normalizeHexColor(
+            typeof body.accentColor === 'string' ? body.accentColor : undefined,
+            DEFAULT_ESHEET_COLORS.accent
+          ),
+          logo,
+        });
+
+        const fileName = buildEsheetDownloadFilename(inst.name, subject);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-ESheet-Source', source);
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(customized);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to generate E-Sheet PDF.',
+        });
+      }
+    }
+  );
 
   app.post(
     '/api/marks/detect-sheet',
