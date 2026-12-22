@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildNotificationFeed,
   countUnreadNotifications,
+  DEFAULT_NOTIFICATION_PREFERENCES,
   diffNewNotifications,
+  filterPushEligibleNotifications,
 } from '../src/utils/notificationFeed';
 import type { InstituteBundle, SessionUser } from '../src/types/school';
 
@@ -502,5 +504,106 @@ test('Express /api/notifications endpoints require auth, validate URLs, and pers
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('filterPushEligibleNotifications suppresses read, muted, non-urgent, and paused pop-ups', () => {
+  const bundle = createBaseBundle();
+  const feed = buildNotificationFeed({
+    bundle,
+    user: parentUser,
+    effectiveRole: 'parent',
+    referenceDateIso: '2026-04-18',
+  });
+
+  const urgentOnly = filterPushEligibleNotifications({
+    items: feed,
+    readIds: new Set(),
+    prefs: { ...DEFAULT_NOTIFICATION_PREFERENCES, urgentOnly: true },
+  });
+  assert.ok(urgentOnly.length > 0);
+  assert.ok(urgentOnly.every((i) => i.severity === 'urgent'));
+
+  const noFees = filterPushEligibleNotifications({
+    items: urgentOnly,
+    readIds: new Set(),
+    prefs: { ...DEFAULT_NOTIFICATION_PREFERENCES, urgentOnly: true, mutedCategories: ['fees'] },
+  });
+  assert.ok(noFees.every((i) => i.category !== 'fees'));
+
+  const paused = filterPushEligibleNotifications({
+    items: feed,
+    readIds: new Set(),
+    prefs: { ...DEFAULT_NOTIFICATION_PREFERENCES, osPopupsEnabled: false },
+  });
+  assert.equal(paused.length, 0);
+
+  const readFiltered = filterPushEligibleNotifications({
+    items: urgentOnly,
+    readIds: new Set(urgentOnly.map((i) => i.id)),
+    prefs: { ...DEFAULT_NOTIFICATION_PREFERENCES, urgentOnly: true },
+  });
+  assert.equal(readFiltered.length, 0);
+});
+
+test('buildPushJobsFromSyncMutations collapses multiple sibling fee updates into one calm push per parent', async () => {
+  const { buildPushJobsFromSyncMutations } = await import('../server/webPush');
+  const prevBundle = createBaseBundle();
+  const nextBundle = createBaseBundle();
+
+  const parentWithTwoKids = {
+    ...parentUser,
+    linkedStudentIds: ['stu-1', 'stu-2'],
+    passwordHash: 'salt:hash',
+  };
+  const users = [
+    { ...adminUser, passwordHash: 'salt:hash' },
+    parentWithTwoKids,
+  ];
+
+  nextBundle.fees.push(
+    {
+      id: 'fee-new-1',
+      instituteId: 'inst-1',
+      studentId: 'stu-1',
+      title: 'May Fee',
+      term: 'May 2026',
+      amountDue: 4000,
+      amountPaid: 0,
+      dueDate: '2026-05-10',
+      status: 'unpaid',
+    },
+    {
+      id: 'fee-new-2',
+      instituteId: 'inst-1',
+      studentId: 'stu-2',
+      title: 'May Fee',
+      term: 'May 2026',
+      amountDue: 3500,
+      amountPaid: 0,
+      dueDate: '2026-05-10',
+      status: 'unpaid',
+    }
+  );
+
+  const jobs = buildPushJobsFromSyncMutations({
+    mutations: [
+      {
+        mutationId: 'm-fees',
+        type: 'GENERATE_MONTHLY_FEES',
+        payload: { month: '2026-05', dueDate: '2026-05-10' },
+        queuedAt: '2026-05-01T08:00:00Z',
+      },
+    ],
+    prevBucket: { ...prevBundle, processedMutationIds: [] },
+    nextBucket: { ...nextBundle, processedMutationIds: [] },
+    users,
+    actorUser: users[0],
+  });
+
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0].targetUserIds, ['usr-parent-1']);
+  assert.ok(jobs[0].payload.title.includes('2 invoices'));
+  assert.equal(jobs[0].payload.renotify, false);
+});
+
 
 

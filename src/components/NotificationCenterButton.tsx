@@ -3,14 +3,17 @@ import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Bell,
+  BellOff,
   BellRing,
   BookOpen,
   CalendarCheck,
   CalendarDays,
+  Check,
   CheckCheck,
   Clock,
   Megaphone,
   Send,
+  SlidersHorizontal,
   Wallet,
   X,
 } from 'lucide-react';
@@ -21,8 +24,10 @@ import type {
 import type {
   CampusNotificationItem,
   NotificationCategory,
+  NotificationPreferences,
   NotificationTargetTab,
 } from '../utils/notificationFeed';
+import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationFeed';
 import { useSystemBack } from '../hooks/useSystemBack';
 
 interface NotificationCenterButtonProps {
@@ -31,16 +36,36 @@ interface NotificationCenterButtonProps {
   unreadCount: number;
   diagnostics: NotificationDiagnostics | null;
   serverStatus: ServerPushStatus | null;
+  preferences?: NotificationPreferences;
   enablingPush?: boolean;
   testingPush?: boolean;
   onEnablePush: () => Promise<void>;
   onSendTestAlert: () => Promise<void>;
+  onUpdatePreferences?: (next: NotificationPreferences) => void;
   onMarkRead: (id: string) => void;
   onMarkAllRead: () => void;
   onNavigateItem: (tab: NotificationTargetTab, item: CampusNotificationItem) => void;
 }
 
 type FilterTab = 'all' | 'unread' | 'announcement' | 'fees' | 'alerts';
+
+const CATEGORY_LABELS: Record<NotificationCategory, string> = {
+  announcement: 'Notices',
+  fees: 'Fees',
+  attendance: 'Attendance',
+  homework: 'Homework',
+  leave: 'Leaves',
+  calendar: 'Calendar',
+};
+
+const ALL_CATEGORIES: NotificationCategory[] = [
+  'announcement',
+  'fees',
+  'attendance',
+  'homework',
+  'leave',
+  'calendar',
+];
 
 function formatRelativeTime(iso: string): string {
   const ts = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? Date.parse(`${iso}T09:00:00Z`) : Date.parse(iso);
@@ -106,16 +131,22 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
   unreadCount,
   diagnostics,
   serverStatus,
+  preferences,
   enablingPush = false,
   testingPush = false,
   onEnablePush,
   onSendTestAlert,
+  onUpdatePreferences,
   onMarkRead,
   onMarkAllRead,
   onNavigateItem,
 }) => {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<FilterTab>('all');
+  const [showPrefs, setShowPrefs] = useState(false);
+
+  const prefs = preferences ?? DEFAULT_NOTIFICATION_PREFERENCES;
+  const mutedSet = useMemo(() => new Set(prefs.mutedCategories), [prefs.mutedCategories]);
 
   useSystemBack(open, () => setOpen(false), 52);
 
@@ -124,22 +155,34 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        setOpen(false);
+        if (showPrefs) {
+          setShowPrefs(false);
+        } else {
+          setOpen(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open]);
+  }, [open, showPrefs]);
 
   const hasUrgentUnread = useMemo(
-    () => feed.some((item) => !readIds.has(item.id) && item.severity === 'urgent'),
-    [feed, readIds]
+    () =>
+      feed.some(
+        (item) =>
+          !readIds.has(item.id) &&
+          !mutedSet.has(item.category) &&
+          item.severity === 'urgent'
+      ),
+    [feed, readIds, mutedSet]
   );
 
   const filteredItems = useMemo(() => {
     return feed.filter((item) => {
       if (filter === 'unread') return !readIds.has(item.id);
-      if (filter === 'announcement') return item.category === 'announcement' || item.category === 'calendar';
+      if (filter === 'announcement') {
+        return item.category === 'announcement' || item.category === 'calendar';
+      }
       if (filter === 'fees') return item.category === 'fees';
       if (filter === 'alerts') {
         return (
@@ -152,10 +195,108 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
     });
   }, [feed, filter, readIds]);
 
+  const { unreadItems, readItems } = useMemo(() => {
+    const unread: CampusNotificationItem[] = [];
+    const read: CampusNotificationItem[] = [];
+    for (const item of filteredItems) {
+      if (readIds.has(item.id)) read.push(item);
+      else unread.push(item);
+    }
+    return { unreadItems: unread, readItems: read };
+  }, [filteredItems, readIds]);
+
+  const toggleCategoryMute = (category: NotificationCategory) => {
+    if (!onUpdatePreferences) return;
+    const nextMuted = mutedSet.has(category)
+      ? prefs.mutedCategories.filter((c) => c !== category)
+      : [...prefs.mutedCategories, category];
+    onUpdatePreferences({ ...prefs, mutedCategories: nextMuted });
+  };
+
   const perm = diagnostics?.permission ?? 'default';
   const pushBlockedInFrame = Boolean(diagnostics?.inIframe && perm !== 'granted');
 
-  const TriggerIcon = unreadCount > 0 ? BellRing : Bell;
+  const TriggerIcon =
+    !prefs.osPopupsEnabled && unreadCount === 0
+      ? BellOff
+      : unreadCount > 0
+      ? BellRing
+      : Bell;
+
+  const renderItem = (item: CampusNotificationItem, isUnread: boolean) => {
+    const { Icon, boxClass } = getCategoryIcon(item.category, item.severity);
+    const isMuted = mutedSet.has(item.category);
+    return (
+      <div
+        key={item.id}
+        className={`group relative flex items-start gap-3 px-4 py-3 transition-colors hover:bg-[#FAF8F4] ${
+          isUnread ? 'bg-[#FAF8F4]/70' : 'bg-white'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            onMarkRead(item.id);
+            setOpen(false);
+            onNavigateItem(item.tab, item);
+          }}
+          className="flex-1 min-w-0 flex items-start gap-3 text-left"
+        >
+          <div
+            className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${boxClass}`}
+          >
+            <Icon className="w-4 h-4" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-start justify-between gap-2">
+              <span
+                className={`text-xs leading-snug ${
+                  isUnread ? 'font-semibold text-[#1E293B]' : 'font-medium text-[#526071]'
+                }`}
+              >
+                {item.title}
+              </span>
+              <span className="font-mono text-[10px] text-[#526071] whitespace-nowrap shrink-0 mt-0.5">
+                {formatRelativeTime(item.timestamp)}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#526071] mt-0.5 line-clamp-2 leading-relaxed">
+              {item.body}
+            </p>
+            <div className="mt-1 flex items-center gap-2 text-[10px] font-medium text-[#526071]">
+              <span>{CATEGORY_LABELS[item.category]}</span>
+              {item.severity === 'urgent' && (
+                <span className="text-red-700 font-semibold">· Urgent</span>
+              )}
+              {isMuted && <span className="text-amber-700">· Muted pop-ups</span>}
+            </div>
+          </div>
+        </button>
+
+        <div className="flex flex-col items-center justify-start gap-1.5 pt-1 shrink-0">
+          {isUnread && (
+            <>
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  item.severity === 'urgent' ? 'bg-red-600' : 'bg-[#1B4332]'
+                }`}
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                onClick={() => onMarkRead(item.id)}
+                title="Mark as read"
+                aria-label={`Mark "${item.title}" as read`}
+                className="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 p-1 rounded-md text-[#526071] hover:text-[#1B4332] hover:bg-white transition-opacity"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -165,9 +306,7 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={
-          unreadCount > 0
-            ? `Notifications (${unreadCount} unread)`
-            : 'Notifications'
+          unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'
         }
         title={
           unreadCount > 0
@@ -209,7 +348,7 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
               aria-modal="true"
               aria-label="Campus Notifications"
               onClick={(e) => e.stopPropagation()}
-              className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 lg:right-8 sm:w-[410px] max-h-[min(620px,calc(100dvh-5.5rem))] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden animate-popup-in"
+              className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 lg:right-8 sm:w-[420px] max-h-[min(640px,calc(100dvh-5.5rem))] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden animate-popup-in"
             >
               {/* Header */}
               <div className="px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2 shrink-0">
@@ -227,11 +366,31 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
                       )}
                     </div>
                     <div className="text-[11px] text-[#526071] truncate">
-                      Notices, fees, attendance, leaves & homework
+                      {prefs.osPopupsEnabled
+                        ? prefs.urgentOnly
+                          ? 'Pop-ups: Urgent only (anti-spam)'
+                          : 'Pop-ups: All unmuted categories'
+                        : 'Pop-ups paused · In-app feed active'}
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  {onUpdatePreferences && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPrefs((v) => !v)}
+                      className={`p-1.5 rounded-lg border transition-colors ${
+                        showPrefs
+                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border-[#E5DFD3] bg-white text-[#526071] hover:text-[#1B4332]'
+                      }`}
+                      title="Notification alert preferences"
+                      aria-label="Toggle notification preferences"
+                      aria-expanded={showPrefs}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   {unreadCount > 0 && (
                     <button
                       type="button"
@@ -254,6 +413,95 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
                 </div>
               </div>
 
+              {/* Anti-Spam Preferences Drawer */}
+              {showPrefs && onUpdatePreferences && (
+                <div className="px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4]/80 space-y-3 shrink-0">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-[#1E293B]">
+                        Device pop-up alerts
+                      </div>
+                      <div className="text-[11px] text-[#526071]">
+                        Silence status-bar pop-ups while keeping your in-app feed updated.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={prefs.osPopupsEnabled}
+                      onClick={() =>
+                        onUpdatePreferences({
+                          ...prefs,
+                          osPopupsEnabled: !prefs.osPopupsEnabled,
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors shrink-0 ${
+                        prefs.osPopupsEnabled
+                          ? 'bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border border-[#E5DFD3] bg-white text-[#526071]'
+                      }`}
+                    >
+                      {prefs.osPopupsEnabled ? 'On' : 'Paused'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-[#1E293B]">
+                        Urgent alerts only
+                      </div>
+                      <div className="text-[11px] text-[#526071]">
+                        Only pop up for absences, urgent notices, and overdue balances.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={prefs.urgentOnly}
+                      disabled={!prefs.osPopupsEnabled}
+                      onClick={() =>
+                        onUpdatePreferences({
+                          ...prefs,
+                          urgentOnly: !prefs.urgentOnly,
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors shrink-0 disabled:opacity-45 ${
+                        prefs.urgentOnly
+                          ? 'bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border border-[#E5DFD3] bg-white text-[#526071]'
+                      }`}
+                    >
+                      {prefs.urgentOnly ? 'On' : 'All'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[#526071]">
+                      Pop-up categories (tap to mute)
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {ALL_CATEGORIES.map((cat) => {
+                        const isMuted = mutedSet.has(cat);
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => toggleCategoryMute(cat)}
+                            className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                              isMuted
+                                ? 'border-[#E5DFD3] bg-white text-[#94A3B8] line-through'
+                                : 'border-[#1B4332]/25 bg-[#1B4332]/[0.06] text-[#1B4332]'
+                            }`}
+                          >
+                            {CATEGORY_LABELS[cat]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Device Alert Controls & Diagnostics */}
               <div className="px-4 py-2.5 border-b border-[#E5DFD3] bg-white space-y-2 shrink-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -270,12 +518,12 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
                     <span>
                       {perm === 'granted'
                         ? serverStatus?.currentDeviceSubscribed
-                          ? 'Device push subscribed'
+                          ? 'Device push active'
                           : 'Browser alerts allowed'
                         : perm === 'denied'
                         ? 'Browser notifications blocked'
                         : perm === 'unsupported'
-                        ? 'In-app alerts only (browser unsupported)'
+                        ? 'In-app alerts only'
                         : 'Device push alerts paused'}
                     </span>
                   </div>
@@ -360,58 +608,19 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
                       Campus notices, fee updates, homework, attendance alerts, and leave decisions appear here automatically.
                     </p>
                   </div>
+                ) : unreadItems.length > 0 && readItems.length > 0 ? (
+                  <>
+                    <div className="px-4 py-1.5 bg-[#F3EFE6]/70 text-[10px] font-semibold uppercase tracking-wide text-[#526071]">
+                      New ({unreadItems.length})
+                    </div>
+                    {unreadItems.map((item) => renderItem(item, true))}
+                    <div className="px-4 py-1.5 bg-[#F3EFE6]/50 text-[10px] font-semibold uppercase tracking-wide text-[#526071]">
+                      Earlier ({readItems.length})
+                    </div>
+                    {readItems.map((item) => renderItem(item, false))}
+                  </>
                 ) : (
-                  filteredItems.map((item) => {
-                    const isUnread = !readIds.has(item.id);
-                    const { Icon, boxClass } = getCategoryIcon(item.category, item.severity);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          onMarkRead(item.id);
-                          setOpen(false);
-                          onNavigateItem(item.tab, item);
-                        }}
-                        className={`w-full text-left px-4 py-3 flex items-start gap-3 transition-colors hover:bg-[#FAF8F4] ${
-                          isUnread ? 'bg-[#FAF8F4]/75' : 'bg-white'
-                        }`}
-                      >
-                        <div
-                          className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${boxClass}`}
-                        >
-                          <Icon className="w-4 h-4" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-start justify-between gap-2">
-                            <span
-                              className={`text-xs leading-snug ${
-                                isUnread
-                                  ? 'font-semibold text-[#1E293B]'
-                                  : 'font-medium text-[#526071]'
-                              }`}
-                            >
-                              {item.title}
-                            </span>
-                            <span className="font-mono text-[10px] text-[#526071] whitespace-nowrap shrink-0 mt-0.5">
-                              {formatRelativeTime(item.timestamp)}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[#526071] mt-0.5 line-clamp-2 leading-relaxed">
-                            {item.body}
-                          </p>
-                        </div>
-                        {isUnread && (
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 mt-2 ${
-                              item.severity === 'urgent' ? 'bg-red-600' : 'bg-[#1B4332]'
-                            }`}
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    );
-                  })
+                  filteredItems.map((item) => renderItem(item, !readIds.has(item.id)))
                 )}
               </div>
             </div>

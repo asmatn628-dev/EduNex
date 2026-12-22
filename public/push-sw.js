@@ -30,15 +30,17 @@ self.addEventListener('push', function (event) {
     : '/?tab=' + encodeURIComponent(tab);
   var tag = typeof payload.tag === 'string' && payload.tag.trim()
     ? payload.tag.trim()
-    : 'edunex-alert-' + Date.now();
+    : 'edunex-' + tab;
 
   var options = {
     body: body,
     icon: typeof payload.icon === 'string' && payload.icon ? payload.icon : '/pwa-192x192.png',
-    badge: typeof payload.badge === 'string' && payload.badge ? payload.badge : '/pwa-192x192.png',
+    badge: typeof payload.badge === 'string' && payload.badge ? payload.badge : '/notification-badge.png',
     tag: tag,
-    renotify: Boolean(payload.tag),
-    requireInteraction: payload.priority === 'urgent',
+    renotify: Boolean(payload.renotify),
+    silent: Boolean(payload.silent),
+    requireInteraction: Boolean(payload.requireInteraction),
+    timestamp: typeof payload.timestamp === 'number' ? payload.timestamp : Date.now(),
     data: {
       url: targetUrl,
       tab: tab,

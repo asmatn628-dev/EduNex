@@ -95,6 +95,8 @@ export async function dispatchCampusPushNotification(
     tag?: string;
     url?: string;
     requireInteraction?: boolean;
+    renotify?: boolean;
+    silent?: boolean;
   }
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -104,32 +106,37 @@ export async function dispatchCampusPushNotification(
     return false;
   }
 
-  const tag = options?.tag || `campus-notice-${Date.now()}`;
   const tab = options?.tab || 'overview';
+  const tag = options?.tag || `edunex-${tab}`;
   const url = options?.url || `/?tab=${encodeURIComponent(tab)}`;
 
   try {
     const reg = await getActiveServiceWorkerRegistration(1500);
     if (reg && typeof reg.showNotification === 'function') {
-      await reg.showNotification(title, {
+      const notifOptions: NotificationOptions & { renotify?: boolean } = {
         body,
         icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
+        badge: '/notification-badge.png',
         tag,
+        silent: Boolean(options?.silent),
+        renotify: Boolean(options?.renotify),
         requireInteraction: Boolean(options?.requireInteraction),
         data: {
           tab,
           itemId: options?.itemId || '',
           url,
         },
-      });
+      };
+      await reg.showNotification(title, notifOptions);
       return true;
     }
 
     const nativeNotification = new Notification(title, {
       body,
       icon: '/pwa-192x192.png',
+      badge: '/notification-badge.png',
       tag,
+      silent: Boolean(options?.silent),
     });
     nativeNotification.onclick = () => {
       try {

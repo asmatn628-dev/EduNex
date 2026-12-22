@@ -418,6 +418,98 @@ export function loadReadNotificationIds(instituteId: string, userId: string): st
   }
 }
 
+export interface NotificationPreferences {
+  osPopupsEnabled: boolean;
+  urgentOnly: boolean;
+  mutedCategories: NotificationCategory[];
+}
+
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  osPopupsEnabled: true,
+  urgentOnly: true,
+  mutedCategories: [],
+};
+
+const PREFS_STORAGE_PREFIX = 'edunex_notif_prefs_v1_';
+
+export function loadNotificationPreferences(
+  instituteId: string,
+  userId: string
+): NotificationPreferences {
+  if (typeof window === 'undefined') return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  try {
+    const raw = window.localStorage.getItem(`${PREFS_STORAGE_PREFIX}${instituteId}_${userId}`);
+    if (!raw) return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+    const parsed = JSON.parse(raw) as Partial<NotificationPreferences>;
+    const validCategories = new Set<NotificationCategory>([
+      'announcement',
+      'fees',
+      'attendance',
+      'homework',
+      'leave',
+      'calendar',
+    ]);
+    return {
+      osPopupsEnabled:
+        typeof parsed.osPopupsEnabled === 'boolean'
+          ? parsed.osPopupsEnabled
+          : DEFAULT_NOTIFICATION_PREFERENCES.osPopupsEnabled,
+      urgentOnly:
+        typeof parsed.urgentOnly === 'boolean'
+          ? parsed.urgentOnly
+          : DEFAULT_NOTIFICATION_PREFERENCES.urgentOnly,
+      mutedCategories: Array.isArray(parsed.mutedCategories)
+        ? parsed.mutedCategories.filter((c): c is NotificationCategory =>
+            validCategories.has(c as NotificationCategory)
+          )
+        : [],
+    };
+  } catch {
+    return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  }
+}
+
+export function saveNotificationPreferences(
+  instituteId: string,
+  userId: string,
+  prefs: NotificationPreferences
+): NotificationPreferences {
+  const normalized: NotificationPreferences = {
+    osPopupsEnabled: Boolean(prefs.osPopupsEnabled),
+    urgentOnly: Boolean(prefs.urgentOnly),
+    mutedCategories: Array.from(new Set(prefs.mutedCategories)),
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        `${PREFS_STORAGE_PREFIX}${instituteId}_${userId}`,
+        JSON.stringify(normalized)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return normalized;
+}
+
+export function filterPushEligibleNotifications(params: {
+  items: CampusNotificationItem[];
+  readIds: Set<string>;
+  prefs: NotificationPreferences;
+  dispatchedIds?: Set<string>;
+}): CampusNotificationItem[] {
+  const { items, readIds, prefs, dispatchedIds } = params;
+  if (!prefs.osPopupsEnabled) return [];
+  const mutedSet = new Set(prefs.mutedCategories);
+  return items.filter((item) => {
+    if (readIds.has(item.id)) return false;
+    if (dispatchedIds?.has(item.id)) return false;
+    if (mutedSet.has(item.category)) return false;
+    if (prefs.urgentOnly && item.severity !== 'urgent') return false;
+    return true;
+  });
+}
+
 export function saveReadNotificationIds(
   instituteId: string,
   userId: string,

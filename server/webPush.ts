@@ -24,6 +24,9 @@ export interface WebPushPayload {
   url?: string;
   tag?: string;
   priority?: 'normal' | 'urgent';
+  renotify?: boolean;
+  silent?: boolean;
+  requireInteraction?: boolean;
   icon?: string;
   badge?: string;
 }
@@ -134,10 +137,14 @@ export async function sendWebPushToSubscriptions(
     tab: payload.tab || 'overview',
     itemId: payload.itemId || '',
     url: payload.url || `/?tab=${encodeURIComponent(payload.tab || 'overview')}`,
-    tag: payload.tag || `edunex-${Date.now()}`,
+    tag: payload.tag || `edunex-${payload.tab || 'general'}`,
     priority: payload.priority || 'normal',
+    renotify: Boolean(payload.renotify),
+    silent: Boolean(payload.silent),
+    requireInteraction: Boolean(payload.requireInteraction),
+    timestamp: Date.now(),
     icon: payload.icon || '/pwa-192x192.png',
-    badge: payload.badge || '/pwa-192x192.png',
+    badge: payload.badge || '/notification-badge.png',
   });
 
   const results = await Promise.allSettled(
@@ -245,8 +252,9 @@ export function buildPushJobsFromSyncMutations(params: {
             title: `${p.priority === 'urgent' ? 'URGENT: ' : ''}${p.title}`,
             body: `${instituteName}: ${String(p.body || '').slice(0, 140)}`,
             tab: 'calendar',
-            tag: `ann-${p.id || Date.now()}`,
+            tag: `ann-${p.id || 'notice'}`,
             priority: p.priority === 'urgent' ? 'urgent' : 'normal',
+            renotify: p.priority === 'urgent',
           },
         });
       }
@@ -331,26 +339,62 @@ export function buildPushJobsFromSyncMutations(params: {
       const prevByKey = new Map(
         prevBucket.attendance.map((a) => [`${a.studentId}:${a.date}`, a.status])
       );
+      const alertsByUser = new Map<
+        string,
+        Array<{ studentId: string; studentName: string; date: string; status: 'absent' | 'late'; note?: string }>
+      >();
       for (const rec of entries) {
         if (!rec?.studentId || !rec?.date) continue;
         if (rec.status !== 'absent' && rec.status !== 'late') continue;
         if (prevByKey.get(`${rec.studentId}:${rec.date}`) === rec.status) continue;
         const stu = studentMap.get(rec.studentId);
         const targetIds = findUsersForStudents([rec.studentId]);
-        if (targetIds.length > 0) {
+        for (const uid of targetIds) {
+          const list = alertsByUser.get(uid) || [];
+          list.push({
+            studentId: rec.studentId,
+            studentName: stu?.fullName || 'Student',
+            date: rec.date,
+            status: rec.status,
+            note: rec.note,
+          });
+          alertsByUser.set(uid, list);
+        }
+      }
+      for (const [uid, list] of alertsByUser.entries()) {
+        if (list.length === 1) {
+          const a = list[0];
           jobs.push({
-            targetUserIds: targetIds,
+            targetUserIds: [uid],
             payload: {
-              title: `${rec.status === 'absent' ? 'Absence Alert' : 'Late Arrival'}: ${
-                stu?.fullName || 'Student'
-              }`,
-              body: `Marked ${rec.status} on ${rec.date}${rec.note ? ` · ${rec.note}` : ''}`,
+              title: `${a.status === 'absent' ? 'Absence Alert' : 'Late Arrival'}: ${a.studentName}`,
+              body: `Marked ${a.status} on ${a.date}${a.note ? ` · ${a.note}` : ''}`,
               tab: 'attendance',
-              tag: `att-${rec.studentId}-${rec.date}`,
-              priority: rec.status === 'absent' ? 'urgent' : 'normal',
+              tag: `att-${a.studentId}-${a.date}`,
+              priority: a.status === 'absent' ? 'urgent' : 'normal',
+              renotify: a.status === 'absent',
+            },
+          });
+        } else {
+          const hasAbsent = list.some((a) => a.status === 'absent');
+          const summary = list
+            .slice(0, 3)
+            .map((a) => `${a.studentName} (${a.status})`)
+            .join(', ');
+          const extra = list.length > 3 ? ` +${list.length - 3} more` : '';
+          jobs.push({
+            targetUserIds: [uid],
+            payload: {
+              title: `Attendance Alert (${list.length} updates)`,
+              body: `${summary}${extra} · ${list[0].date}`,
+              tab: 'attendance',
+              tag: `att-group-${list[0].date}`,
+              priority: hasAbsent ? 'urgent' : 'normal',
+              renotify: hasAbsent,
             },
           });
         }
+        if (jobs.length >= 25) break;
       }
       continue;
     }
@@ -367,30 +411,66 @@ export function buildPushJobsFromSyncMutations(params: {
         const old = prevFeeMap.get(f.id);
         return !old || old.status !== f.status || old.amountPaid !== f.amountPaid;
       });
-      const notifiedUsers = new Set<string>();
+      const feeEventsByUser = new Map<
+        string,
+        Array<{ fee: FeeInvoice; studentName: string; paid: boolean; remaining: number }>
+      >();
       for (const fee of changedFees) {
         const stu = studentMap.get(fee.studentId);
-        const targetIds = findUsersForStudents([fee.studentId]).filter((id) => !notifiedUsers.has(id));
-        if (targetIds.length === 0) continue;
-        targetIds.forEach((id) => notifiedUsers.add(id));
         const remaining = getFeeRemaining(fee);
-        jobs.push({
-          targetUserIds: targetIds,
-          payload:
-            fee.status === 'paid' || remaining <= 0
+        const paid = fee.status === 'paid' || remaining <= 0;
+        const targetIds = findUsersForStudents([fee.studentId]);
+        for (const uid of targetIds) {
+          const list = feeEventsByUser.get(uid) || [];
+          list.push({ fee, studentName: stu?.fullName || 'Student', paid, remaining });
+          feeEventsByUser.set(uid, list);
+        }
+      }
+      for (const [uid, list] of feeEventsByUser.entries()) {
+        if (list.length === 1) {
+          const entry = list[0];
+          jobs.push({
+            targetUserIds: [uid],
+            payload: entry.paid
               ? {
-                  title: `Fee Receipt: ${stu?.fullName || 'Student'}`,
-                  body: `${fee.title} (${formatCurrency(fee.amountPaid)}) paid.`,
+                  title: `Fee Receipt: ${entry.studentName}`,
+                  body: `${entry.fee.title} (${formatCurrency(entry.fee.amountPaid)}) paid.`,
                   tab: 'fees',
-                  tag: `fee-${fee.id}-paid`,
+                  tag: `fee-${entry.fee.id}-paid`,
+                  renotify: false,
                 }
               : {
-                  title: `Fee Update: ${stu?.fullName || 'Student'}`,
-                  body: `${fee.title} — ${formatCurrency(remaining)} due (${fee.dueDate}).`,
+                  title: `Fee Update: ${entry.studentName}`,
+                  body: `${entry.fee.title} — ${formatCurrency(entry.remaining)} due (${entry.fee.dueDate}).`,
                   tab: 'fees',
-                  tag: `fee-${fee.id}-due`,
+                  tag: `fee-${entry.fee.id}-due`,
+                  renotify: false,
                 },
-        });
+          });
+        } else {
+          const allPaid = list.every((e) => e.paid);
+          const totalRemaining = list.reduce((sum, e) => sum + (e.paid ? 0 : e.remaining), 0);
+          const totalPaid = list.reduce((sum, e) => sum + e.fee.amountPaid, 0);
+          const names = Array.from(new Set(list.map((e) => e.studentName))).slice(0, 3).join(', ');
+          jobs.push({
+            targetUserIds: [uid],
+            payload: allPaid
+              ? {
+                  title: `Fee Receipts (${list.length} invoices)`,
+                  body: `${names} — ${formatCurrency(totalPaid)} settled.`,
+                  tab: 'fees',
+                  tag: 'fee-family-receipt',
+                  renotify: false,
+                }
+              : {
+                  title: `Fee Updates (${list.length} invoices)`,
+                  body: `${names} — ${formatCurrency(totalRemaining)} total remaining.`,
+                  tab: 'fees',
+                  tag: 'fee-family-due',
+                  renotify: false,
+                },
+          });
+        }
         if (jobs.length >= 25) break;
       }
     }

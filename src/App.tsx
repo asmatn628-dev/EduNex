@@ -101,10 +101,15 @@ import {
 import {
   buildNotificationFeed,
   countUnreadNotifications,
+  DEFAULT_NOTIFICATION_PREFERENCES,
   diffNewNotifications,
+  filterPushEligibleNotifications,
+  loadNotificationPreferences,
   loadReadNotificationIds,
+  saveNotificationPreferences,
   saveReadNotificationIds,
   type CampusNotificationItem,
+  type NotificationPreferences,
 } from './utils/notificationFeed';
 
 const AnalyticsModule = React.lazy(() =>
@@ -289,6 +294,11 @@ export default function App() {
       ? loadReadNotificationIds(initialSession.user.instituteId, initialSession.user.id)
       : []
   );
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(() =>
+    initialSession
+      ? loadNotificationPreferences(initialSession.user.instituteId, initialSession.user.id)
+      : { ...DEFAULT_NOTIFICATION_PREFERENCES }
+  );
   const [notificationDiagnostics, setNotificationDiagnostics] =
     useState<NotificationDiagnostics | null>(null);
   const [serverPushStatus, setServerPushStatus] = useState<ServerPushStatus | null>(null);
@@ -299,6 +309,7 @@ export default function App() {
     feed: CampusNotificationItem[];
   } | null>(null);
   const dispatchedNotificationIdsRef = useRef<Set<string>>(new Set());
+  const dispatchedTagTimestampsRef = useRef<Map<string, number>>(new Map());
 
   const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
@@ -1107,12 +1118,15 @@ export default function App() {
   useEffect(() => {
     if (!user) {
       setReadNotificationIds([]);
+      setNotificationPrefs({ ...DEFAULT_NOTIFICATION_PREFERENCES });
       prevNotificationFeedRef.current = null;
       dispatchedNotificationIdsRef.current.clear();
+      dispatchedTagTimestampsRef.current.clear();
       void syncAppBadge(0);
       return;
     }
     setReadNotificationIds(loadReadNotificationIds(user.instituteId, user.id));
+    setNotificationPrefs(loadNotificationPreferences(user.instituteId, user.id));
   }, [user?.instituteId, user?.id]);
 
   useEffect(() => {
@@ -1214,22 +1228,68 @@ export default function App() {
       return;
     }
 
-    const newlyArrived = diffNewNotifications(prev.feed, notificationFeed).filter(
-      (item) => !dispatchedNotificationIdsRef.current.has(item.id)
-    );
+    const newlyArrived = diffNewNotifications(prev.feed, notificationFeed);
     prevNotificationFeedRef.current = { scopeKey, feed: notificationFeed };
     if (newlyArrived.length === 0) return;
 
-    newlyArrived.slice(0, 2).forEach((item) => {
+    const now = Date.now();
+    const COOLDOWN_MS = 120_000;
+    const eligible = filterPushEligibleNotifications({
+      items: newlyArrived,
+      readIds: readNotificationIdSet,
+      prefs: notificationPrefs,
+      dispatchedIds: dispatchedNotificationIdsRef.current,
+    }).filter((item) => {
+      const lastSent = dispatchedTagTimestampsRef.current.get(item.tag) || 0;
+      return now - lastSent >= COOLDOWN_MS;
+    });
+
+    if (eligible.length === 0) return;
+
+    // Mark all eligible items dispatched immediately so re-syncs never spam them again
+    eligible.forEach((item) => {
       dispatchedNotificationIdsRef.current.add(item.id);
+      dispatchedTagTimestampsRef.current.set(item.tag, now);
+    });
+
+    if (eligible.length === 1) {
+      const item = eligible[0];
       void dispatchCampusPushNotification(item.title, item.body, {
         tab: item.tab,
         itemId: item.itemId,
         tag: item.tag,
-        requireInteraction: item.severity === 'urgent',
+        renotify: item.severity === 'urgent',
+        requireInteraction: false,
       });
-    });
-  }, [user, bundle, effectiveRole, notificationFeed]);
+      return;
+    }
+
+    // Group multiple simultaneous arrivals into a single calm summary notification
+    const lastSummary = dispatchedTagTimestampsRef.current.get('edunex-summary') || 0;
+    if (now - lastSummary < COOLDOWN_MS) return;
+    dispatchedTagTimestampsRef.current.set('edunex-summary', now);
+    const first = eligible[0];
+    void dispatchCampusPushNotification(
+      `${eligible.length} new campus alerts`,
+      `${first.title} and ${eligible.length - 1} more in ${bundle.institute.name}.`,
+      {
+        tab: first.tab,
+        itemId: first.itemId,
+        tag: 'edunex-summary',
+        renotify: false,
+        requireInteraction: false,
+      }
+    );
+  }, [user, bundle, effectiveRole, notificationFeed, notificationPrefs, readNotificationIdSet]);
+
+  const handleUpdateNotificationPrefs = useCallback(
+    (next: NotificationPreferences) => {
+      if (!user) return;
+      const saved = saveNotificationPreferences(user.instituteId, user.id, next);
+      setNotificationPrefs(saved);
+    },
+    [user]
+  );
 
   const handleMarkNotificationRead = useCallback(
     (id: string) => {
@@ -1303,11 +1363,6 @@ export default function App() {
     setTestingPush(true);
     try {
       const instName = bundleRef.current?.institute.name || 'EduNex';
-      const localOk = await dispatchCampusPushNotification(
-        `${instName} Test Alert`,
-        'Campus notifications are working on this browser.',
-        { tab: 'calendar', tag: `edunex-test-${Date.now()}` }
-      );
       if (
         tokenRef.current &&
         authModeRef.current === 'server' &&
@@ -1318,11 +1373,16 @@ export default function App() {
           title: `${instName} Test Push`,
           body: 'Background Web Push delivery is active for your account.',
         });
-        if (serverRes.ok) {
+        if (serverRes.ok && serverRes.sent > 0) {
           showToast('Test push sent to your registered device.');
           return;
         }
       }
+      const localOk = await dispatchCampusPushNotification(
+        `${instName} Test Alert`,
+        'Campus notifications are working on this browser.',
+        { tab: 'calendar', tag: 'edunex-test', renotify: true }
+      );
       showToast(
         localOk
           ? 'Test browser notification sent.'
@@ -2626,10 +2686,12 @@ export default function App() {
               unreadCount={unreadNotificationsCount}
               diagnostics={notificationDiagnostics}
               serverStatus={serverPushStatus}
+              preferences={notificationPrefs}
               enablingPush={enablingPush}
               testingPush={testingPush}
               onEnablePush={handleEnablePushAlerts}
               onSendTestAlert={handleSendTestAlert}
+              onUpdatePreferences={handleUpdateNotificationPrefs}
               onMarkRead={handleMarkNotificationRead}
               onMarkAllRead={handleMarkAllNotificationsRead}
               onNavigateItem={(tab) => navigateToTab(tab as NavTab)}
