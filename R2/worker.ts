@@ -142,20 +142,25 @@ const UPLOAD_ROLES = new Set(['admin', 'teacher']);
 const ALL_ROLES = new Set(['admin', 'teacher', 'parent', 'student', 'system']);
 
 function getCorsHeaders(request: Request, env: WorkerEnv): Record<string, string> {
-  const configuredOrigin = (env.ALLOWED_ORIGIN || '*').trim();
+  const configuredOrigin = (env.ALLOWED_ORIGIN || '').trim();
   const requestOrigin = request.headers.get('Origin') || '';
-  let allowOrigin = '*';
-  if (configuredOrigin !== '*') {
-    const allowedList = configuredOrigin.split(',').map((o) => o.trim()).filter(Boolean);
-    allowOrigin = allowedList.includes(requestOrigin) ? requestOrigin : allowedList[0] || '*';
-  }
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
+  const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
       'Authorization, Content-Type, X-R2-Sync-Token, X-Institute-Id, X-User-Role, X-Category, X-File-Name',
     'Access-Control-Max-Age': '3600',
+    'X-Content-Type-Options': 'nosniff',
   };
+  if (configuredOrigin === '*') {
+    headers['Access-Control-Allow-Origin'] = '*';
+  } else if (configuredOrigin) {
+    const allowedList = configuredOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+    if (requestOrigin && allowedList.includes(requestOrigin)) {
+      headers['Access-Control-Allow-Origin'] = requestOrigin;
+      headers['Vary'] = 'Origin';
+    }
+  }
+  return headers;
 }
 
 function jsonResponse(
@@ -198,6 +203,92 @@ function isValidKeyForInstitute(key: string, instituteId: string): boolean {
   if (!(ALLOWED_CATEGORIES as readonly string[]).includes(category)) return false;
   if (!fileName || fileName.startsWith('.')) return false;
   return true;
+}
+
+function matchesMimeMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
+  if (!bytes || bytes.byteLength < 4) return false;
+  switch (mimeType) {
+    case 'image/jpeg':
+      return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case 'image/png':
+      return (
+        bytes.byteLength >= 8 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47 &&
+        bytes[4] === 0x0d &&
+        bytes[5] === 0x0a &&
+        bytes[6] === 0x1a &&
+        bytes[7] === 0x0a
+      );
+    case 'image/webp':
+      return (
+        bytes.byteLength >= 12 &&
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+      );
+    case 'application/pdf':
+      return (
+        bytes.byteLength >= 5 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46 &&
+        bytes[4] === 0x2d
+      );
+    default:
+      return false;
+  }
+}
+
+function matchesMimeMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
+  if (!bytes || bytes.byteLength < 4) return false;
+  switch (mimeType) {
+    case 'image/jpeg':
+      return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case 'image/png':
+      return (
+        bytes.byteLength >= 8 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47 &&
+        bytes[4] === 0x0d &&
+        bytes[5] === 0x0a &&
+        bytes[6] === 0x1a &&
+        bytes[7] === 0x0a
+      );
+    case 'image/webp':
+      return (
+        bytes.byteLength >= 12 &&
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+      );
+    case 'application/pdf':
+      return (
+        bytes.byteLength >= 5 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46 &&
+        bytes[4] === 0x2d
+      );
+    default:
+      return false;
+  }
 }
 
 function authorizeCaller(
@@ -362,6 +453,16 @@ export default {
         );
       }
 
+      if (!matchesMimeMagicBytes(bytes, mimeType)) {
+        return jsonResponse(
+          {
+            error: 'Rule violation: file signature does not match the declared JPEG, PNG, WebP, or PDF MIME type.',
+          },
+          400,
+          cors
+        );
+      }
+
       const safeInst = sanitizeSegment(auth.instituteId);
       const safeName = sanitizeSegment(originalName.split('/').pop() || 'file');
       const key = `${safeInst}/${category as R2Category}/${Date.now()}_${safeName}`;
@@ -403,10 +504,13 @@ export default {
         return jsonResponse({ error: 'Object not found.' }, 404, cors);
       }
       const buf = await obj.arrayBuffer();
+      const safeFileName = sanitizeSegment(key.split('/').pop() || 'file');
       return new Response(buf, {
         status: 200,
         headers: {
           'Content-Type': obj.httpMetadata?.contentType || 'application/octet-stream',
+          'Content-Security-Policy': 'sandbox',
+          'Content-Disposition': `inline; filename="${safeFileName}"`,
           'Cache-Control': 'private, max-age=3600',
           ...cors,
         },

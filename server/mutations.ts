@@ -23,7 +23,7 @@ import type {
   TimetableSlot,
 } from '../src/types/school.ts';
 import { appendStudentSectionHistory } from '../src/utils/attendanceShards.ts';
-import { compactRecord } from '../src/utils/compact.ts';
+import { compactRecord, sanitizeSafeMediaUrl } from '../src/utils/compact.ts';
 import { computeLetterAndGpa } from '../src/utils/grading.ts';
 import { computeRollNoShifts, validateSectionRollNo } from '../src/utils/rollNo.ts';
 import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
@@ -42,6 +42,7 @@ import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 import { applyApprovedLeaveToAttendance } from '../src/utils/leaveAttendance.ts';
 import { getCanonicalPhoneKey, phonesMatch } from '../src/utils/credentials.ts';
+import { isKeyOwnedByInstitute } from '../R2/r2Client.ts';
 import {
   allocateFamilyPayment,
   buildMonthlyFeeForStudent,
@@ -52,6 +53,31 @@ import {
 } from '../src/utils/familyFees.ts';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SAFE_ENTITY_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function assertSafeEntityId(rawId: unknown, label = 'record ID'): string {
+  const value = String(rawId ?? '').trim();
+  if (!SAFE_ENTITY_ID_RE.test(value)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function resolveMutationEntityId(rawId: unknown, fallbackPrefix: string): string {
+  if (rawId !== undefined && rawId !== null && String(rawId).trim() !== '') {
+    return assertSafeEntityId(rawId, 'record ID');
+  }
+  return `${fallbackPrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function assertOwnedR2Key(rawKey: unknown, instituteId: string, label: string): string | undefined {
+  const key = String(rawKey ?? '').trim();
+  if (!key) return undefined;
+  if (!isKeyOwnedByInstitute(key, instituteId)) {
+    throw new Error(`Invalid ${label} storage key`);
+  }
+  return key;
+}
 
 function normalizeClassCatalog(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -147,16 +173,20 @@ export function buildRoleScopedBundle(
         ? bucket.students
         : bucket.students.filter((s) => assignedClassIds.has(s.classId));
     const scopedStudentIds = new Set(scopedStudents.map((s) => s.id));
+    const studentClassById =
+      !isAdmin && inchargeClassIds && inchargeClassIds.size > 0
+        ? new Map(bucket.students.map((s) => [s.id, s.classId]))
+        : null;
     const scopedFees =
       isAdmin || !inchargeClassIds
         ? bucket.fees
         : inchargeClassIds.size === 0
         ? []
-        : bucket.fees.filter(
-            (f) =>
-              (f.classId && inchargeClassIds.has(f.classId)) ||
-              bucket.students.some((s) => s.id === f.studentId && inchargeClassIds.has(s.classId))
-          );
+        : bucket.fees.filter((f) => {
+            if (f.classId && inchargeClassIds.has(f.classId)) return true;
+            const studentClassId = studentClassById?.get(f.studentId);
+            return Boolean(studentClassId && inchargeClassIds.has(studentClassId));
+          });
 
     return {
       institute: bucket.institute,
@@ -274,17 +304,35 @@ export function applyInstituteMutation(
     const homeworkId = String(payload.homeworkId || '');
     const studentId = String(payload.studentId || '');
     const status = payload.status as 'pending' | 'submitted' | 'reviewed';
+    if (!homeworkId || !studentId) {
+      throw new Error('Homework ID and student ID are required');
+    }
+    const targetStudent = bucket.students.find((s) => s.id === studentId);
+    if (!targetStudent) {
+      throw new Error('Student record not found');
+    }
     if (user.role === 'student' && user.studentId !== studentId) {
       throw new Error('Students can only update their own homework submissions');
     }
-    if (user.role === 'parent' && !user.linkedStudentIds.includes(studentId)) {
-      throw new Error('Parents can only view or update linked children');
+    if (user.role === 'parent') {
+      const linked =
+        user.linkedStudentIds.includes(studentId) ||
+        Boolean(user.phone && targetStudent.guardianPhone && phonesMatch(user.phone, targetStudent.guardianPhone));
+      if (!linked) {
+        throw new Error('Parents can only view or update linked children');
+      }
     }
     if (status === 'reviewed' && user.role !== 'admin' && user.role !== 'teacher') {
       throw new Error('Only teachers or administrators can mark homework reviewed');
     }
     const hw = bucket.homework.find((h) => h.id === homeworkId);
-    if (hw && (status === 'pending' || status === 'submitted' || status === 'reviewed')) {
+    if (!hw) {
+      throw new Error('Homework assignment not found');
+    }
+    if (targetStudent.classId !== hw.classId) {
+      throw new Error('Student does not belong to this homework class section');
+    }
+    if (status === 'pending' || status === 'submitted' || status === 'reviewed') {
       const prev = hw.submissions[studentId];
       const nextNote =
         typeof payload.note === 'string' ? payload.note.trim().slice(0, 240) : prev?.note;
@@ -388,7 +436,7 @@ export function applyInstituteMutation(
         .trim()
         .slice(0, 80);
 
-    const id = rec.id || `lv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = resolveMutationEntityId(rec.id, 'lv');
     const next = compactRecord({
       id,
       instituteId: bucket.institute.id,
@@ -514,7 +562,7 @@ export function applyInstituteMutation(
       const score = Number(rec.score ?? 0);
       const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
       const comp = computeLetterAndGpa(score, maxScore);
-      const id = rec.id || `grd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const id = resolveMutationEntityId(rec.id, 'grd');
       const next = compactRecord(
         {
           id,
@@ -551,9 +599,7 @@ export function applyInstituteMutation(
         const score = Number(rec.score ?? 0);
         const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
         const comp = computeLetterAndGpa(score, maxScore);
-        const id =
-          rec.id ||
-          `grd-${rec.studentId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const id = resolveMutationEntityId(rec.id, `grd-${String(rec.studentId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 's'}`);
         const next = compactRecord(
           {
             id,
@@ -604,7 +650,7 @@ export function applyInstituteMutation(
     case 'UPSERT_CLASS_TEST': {
       const rec = payload as unknown as Partial<ClassTest>;
       if (!rec.classId || !rec.title || !String(rec.title).trim()) return;
-      const id = rec.id || `tst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const id = resolveMutationEntityId(rec.id, 'tst');
       const existing = bucket.classTests.find((t) => t.id === id);
       const cleanSubjects: ClassTestSubject[] = Array.isArray(rec.subjects)
         ? rec.subjects
@@ -664,8 +710,12 @@ export function applyInstituteMutation(
     case 'UPSERT_HOMEWORK': {
       const rec = payload as unknown as Partial<HomeworkAssignment>;
       if (!rec.classId || !rec.subject || !rec.title) return;
-      const id = rec.id || `hw-${Date.now()}`;
+      const id = resolveMutationEntityId(rec.id, 'hw');
       const existing = bucket.homework.find((h) => h.id === id);
+      const nextAttachmentKey =
+        rec.attachmentKey !== undefined
+          ? assertOwnedR2Key(rec.attachmentKey, bucket.institute.id, 'homework attachment')
+          : existing?.attachmentKey;
       const next = compactRecord(
         {
           id,
@@ -677,7 +727,7 @@ export function applyInstituteMutation(
           dueDate: String(rec.dueDate || new Date().toISOString().slice(0, 10)),
           teacherId: user.teacherId || user.id,
           teacherName: user.displayName,
-          attachmentKey: rec.attachmentKey ? String(rec.attachmentKey) : existing?.attachmentKey,
+          attachmentKey: nextAttachmentKey,
           attachmentName: rec.attachmentName ? String(rec.attachmentName) : existing?.attachmentName,
           submissions: existing?.submissions || {},
           ...(existing?.seenBy ? { seenBy: existing.seenBy } : {}),
@@ -697,7 +747,7 @@ export function applyInstituteMutation(
       }
       const rec = payload as unknown as Partial<CalendarEvent>;
       if (!rec.title || !rec.date) return;
-      const id = rec.id || `evt-${Date.now()}`;
+      const id = resolveMutationEntityId(rec.id, 'evt');
       const next = compactRecord(
         {
           id,
@@ -734,7 +784,7 @@ export function applyInstituteMutation(
       const rec = payload as unknown as Partial<Announcement>;
       if (!rec.title || !rec.body) return;
       const next: Announcement = {
-        id: rec.id || `ann-${Date.now()}`,
+        id: resolveMutationEntityId(rec.id, 'ann'),
         instituteId: bucket.institute.id,
         title: String(rec.title).slice(0, 140),
         body: String(rec.body).slice(0, 1200),
@@ -769,7 +819,7 @@ export function applyInstituteMutation(
           ? rec.status
           : 'present';
       const next = compactRecord({
-        id: existing?.id || rec.id || `tatt-${teacherId}-${date}`,
+        id: existing?.id || (rec.id ? assertSafeEntityId(rec.id, 'teacher attendance ID') : `tatt-${teacherId}-${date}`),
         instituteId: bucket.institute.id,
         teacherId,
         date,
@@ -841,7 +891,7 @@ export function applyInstituteMutation(
           dueDate,
           status: rec.status || existingInv?.status || 'unpaid',
         });
-        const id = rec.id || `fee-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const id = resolveMutationEntityId(rec.id, 'fee');
         const familyKey =
           (rec.familyKey ? String(rec.familyKey) : '') ||
           getCanonicalPhoneKey(targetStudent?.guardianPhone) ||
@@ -1033,8 +1083,12 @@ export function applyInstituteMutation(
       if (m.type === 'UPSERT_STUDENT') {
         const rec = payload as unknown as Partial<StudentRecord>;
         if (!rec.fullName || !rec.classId) return;
-        const id = rec.id || `stu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const id = resolveMutationEntityId(rec.id, 'stu');
         const existing = bucket.students.find((s) => s.id === id);
+        const nextPhotoKey =
+          rec.photoKey !== undefined
+            ? assertOwnedR2Key(rec.photoKey, bucket.institute.id, 'student photo')
+            : existing?.photoKey;
         const targetClassId = String(rec.classId);
         if (assignedClassIds) {
           if (!assignedClassIds.has(targetClassId)) {
@@ -1158,12 +1212,9 @@ export function applyInstituteMutation(
                 : existing?.guardianAddress,
             photoUrl:
               rec.photoUrl !== undefined
-                ? String(rec.photoUrl).trim() || undefined
+                ? sanitizeSafeMediaUrl(rec.photoUrl)
                 : existing?.photoUrl,
-            photoKey:
-              rec.photoKey !== undefined
-                ? String(rec.photoKey).trim() || undefined
-                : existing?.photoKey,
+            photoKey: nextPhotoKey,
             monthlyFee:
               rec.monthlyFee !== undefined
                 ? Number.isFinite(Number(rec.monthlyFee)) && Number(rec.monthlyFee) > 0
@@ -1229,7 +1280,10 @@ export function applyInstituteMutation(
         if (!rec.classId || !rec.subject || !rec.dayOfWeek) return;
         const dayOfWeek = VALID_DAYS.includes(rec.dayOfWeek) ? rec.dayOfWeek : 'Mon';
         const periodNumber = Math.max(1, Math.min(12, Number(rec.periodNumber ?? 1)));
-        const id = rec.id || `tt-${rec.classId}-${dayOfWeek}-${periodNumber}`;
+        const id =
+          rec.id !== undefined && rec.id !== null && String(rec.id).trim() !== ''
+            ? assertSafeEntityId(rec.id, 'timetable slot ID')
+            : `tt-${String(rec.classId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}-${dayOfWeek}-${periodNumber}`;
         const next = compactRecord({
           id,
           instituteId: bucket.institute.id,
@@ -1255,7 +1309,10 @@ export function applyInstituteMutation(
         const allowances = Math.max(0, Number(rec.allowances ?? 0));
         const deductions = Math.max(0, Number(rec.deductions ?? 0));
         const netPay = Math.max(0, baseSalary + allowances - deductions);
-        const id = rec.id || `pay-${rec.teacherId}-${rec.month}`;
+        const id = resolveMutationEntityId(
+          rec.id,
+          `pay-${String(rec.teacherId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}-${String(rec.month).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16)}`
+        );
         const next = compactRecord({
           id,
           instituteId: bucket.institute.id,
@@ -1285,7 +1342,7 @@ export function applyInstituteMutation(
           syncLinkedSubjects?: boolean;
         };
         if (!rec.gradeLevel && !rec.name) return;
-        const id = rec.id || `cls-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const id = resolveMutationEntityId(rec.id, 'cls');
         const existing = bucket.classes.find((c) => c.id === id);
         const gradeLevel = String(rec.gradeLevel || existing?.gradeLevel || 'Grade 10').trim();
         const section = String(rec.section || existing?.section || 'A').trim();
@@ -1383,7 +1440,7 @@ export function applyInstituteMutation(
       } else if (m.type === 'UPSERT_SUBJECT') {
         const rec = payload as unknown as Partial<SubjectRecord>;
         if (!rec.name || !String(rec.name).trim()) return;
-        const id = rec.id || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const id = resolveMutationEntityId(rec.id, 'sub');
         const existing = bucket.subjects.find((s) => s.id === id);
         const name = String(rec.name).trim().slice(0, 80);
         const rawCode = String(
@@ -1513,7 +1570,7 @@ export function applyInstituteMutation(
           classTeacherSectionIds?: string[];
         };
         if (!rec.fullName) return;
-        const id = rec.id || `tch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const id = resolveMutationEntityId(rec.id, 'tch');
         const existing = bucket.teachers.find((t) => t.id === id);
         const baseSalary = Math.max(0, Number(rec.baseSalary ?? existing?.baseSalary ?? 4000));
         const allowances = Math.max(0, Number(rec.allowances ?? existing?.allowances ?? 0));
@@ -1533,7 +1590,10 @@ export function applyInstituteMutation(
             phone: String(rec.phone ?? existing?.phone ?? '').trim(),
             department: String(rec.department ?? existing?.department ?? 'Academic Faculty').trim(),
             subjects,
-            avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
+            avatarUrl:
+              rec.avatarUrl !== undefined
+                ? sanitizeSafeMediaUrl(rec.avatarUrl)
+                : existing?.avatarUrl,
             baseSalary,
             allowances,
             deductions,
@@ -1579,8 +1639,14 @@ export function applyInstituteMutation(
         if (rec.address !== undefined) bucket.institute.address = String(rec.address).slice(0, 160);
         if (rec.phone !== undefined) bucket.institute.phone = String(rec.phone).slice(0, 40);
         if (rec.academicYear) bucket.institute.academicYear = String(rec.academicYear).slice(0, 30);
-        if (rec.logoKey) bucket.institute.logoKey = String(rec.logoKey);
-        if (rec.logoUrl) bucket.institute.logoUrl = String(rec.logoUrl);
+        if (rec.logoKey !== undefined) {
+          const validLogoKey = assertOwnedR2Key(rec.logoKey, bucket.institute.id, 'institute logo');
+          if (validLogoKey) bucket.institute.logoKey = validLogoKey;
+        }
+        if (rec.logoUrl !== undefined) {
+          const safeLogo = sanitizeSafeMediaUrl(rec.logoUrl);
+          if (safeLogo) bucket.institute.logoUrl = safeLogo;
+        }
         if (Array.isArray(rec.classCatalog)) {
           bucket.institute.classCatalog = normalizeClassCatalog(rec.classCatalog);
         }

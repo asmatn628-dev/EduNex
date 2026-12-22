@@ -1414,6 +1414,7 @@ describe('Multi-subject test auto-fill templates and student photo updates', () 
 
   it('saves and explicitly clears student photoUrl and photoKey on server and client optimistic state', () => {
     const { bucket, admin, store } = createFixtures();
+    const validPhotoKey = `${bucket.institute.id}/students/stu-1.jpg`;
 
     applyInstituteMutation(
       bucket,
@@ -1423,11 +1424,11 @@ describe('Multi-subject test auto-fill templates and student photo updates', () 
         fullName: 'Liam Mercer',
         classId: 'cls-10a',
         photoUrl: 'data:image/jpeg;base64,/9j/4AAQ',
-        photoKey: 'students/stu-1.jpg',
+        photoKey: validPhotoKey,
       })
     );
     assert.equal(bucket.students[0].photoUrl, 'data:image/jpeg;base64,/9j/4AAQ');
-    assert.equal(bucket.students[0].photoKey, 'students/stu-1.jpg');
+    assert.equal(bucket.students[0].photoKey, validPhotoKey);
 
     const bundle: InstituteBundle = buildRoleScopedBundle(bucket, admin, false, store);
     const optimisticCleared = applyOptimisticMutation(

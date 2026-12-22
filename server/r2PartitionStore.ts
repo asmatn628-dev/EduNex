@@ -1,4 +1,4 @@
-import { fetchInstituteShard, putInstituteShard } from '../R2/r2Client.ts';
+import { deleteInstituteShard, fetchInstituteShard, putInstituteShard } from '../R2/r2Client.ts';
 import { getR2Config, type R2ShardName } from '../R2/r2Config.ts';
 import type {
   Announcement,
@@ -54,7 +54,7 @@ import {
   SPEC_TEACHER,
   SPEC_TIMETABLE,
   SPEC_USER,
-  splitIntoByteChunks,
+  splitShortTableIntoChunks,
   unpackAuditTuple,
   unpackAuthTuple,
   unpackPushTuple,
@@ -135,6 +135,24 @@ async function tryFetchDynamicShard<T>(instituteId: string, shardName: R2ShardNa
   }
 }
 
+async function tryDeleteDynamicShard(instituteId: string, shardName: R2ShardName): Promise<void> {
+  if (isNewDynamicShardUnsupported() || !getR2Config().isConfigured) return;
+  try {
+    await deleteInstituteShard({ instituteId, shardName });
+  } catch {
+    // Best-effort cleanup of superseded dynamic chunks
+  }
+}
+
+async function tryDeleteDynamicShard(instituteId: string, shardName: R2ShardName): Promise<void> {
+  if (isNewDynamicShardUnsupported() || !getR2Config().isConfigured) return;
+  try {
+    await deleteInstituteShard({ instituteId, shardName });
+  } catch {
+    // Best-effort cleanup of superseded dynamic chunks
+  }
+}
+
 function byteSize(obj: unknown): number {
   return Buffer.byteLength(JSON.stringify(obj), 'utf8');
 }
@@ -186,6 +204,7 @@ function packUsersTable(users: StoredUser[]): ShortTable | undefined {
     ...u,
     role: ROLE_TO_CODE[u.role] || 'S',
     mustChangePassword: u.mustChangePassword ? 1 : undefined,
+    tokenVersion: typeof u.tokenVersion === 'number' && u.tokenVersion > 0 ? u.tokenVersion : undefined,
   }));
   return packShortTable(normalized, SPEC_USER);
 }
@@ -206,6 +225,7 @@ function unpackUsersTable(instituteId: string, tbl: ShortTable | undefined | nul
     ...(u.avatarUrl ? { avatarUrl: String(u.avatarUrl) } : {}),
     ...(u.firebaseUid ? { firebaseUid: String(u.firebaseUid) } : {}),
     ...(u.mustChangePassword ? { mustChangePassword: true } : {}),
+    ...(typeof u.tokenVersion === 'number' && u.tokenVersion > 0 ? { tokenVersion: u.tokenVersion } : {}),
     createdAt: String(u.createdAt || ''),
   }));
 }
@@ -313,15 +333,14 @@ export async function saveRosterPartitioned(
   const inlineStu = packShortTable(packedStudents, SPEC_STUDENT);
 
   if (inlineStu && byteSize(inlineStu) > R2_CHUNK_TARGET_BYTES && !isNewDynamicShardUnsupported()) {
-    const stuChunks = splitIntoByteChunks(packedStudents, R2_CHUNK_TARGET_BYTES);
+    const tableChunks = splitShortTableIntoChunks(inlineStu, R2_CHUNK_TARGET_BYTES);
     const partNames: string[] = [];
     const pendingWrites: Array<{ part: string; doc: StudentChunkDoc }> = [];
 
-    for (let idx = 0; idx < stuChunks.length; idx++) {
+    for (let idx = 0; idx < tableChunks.length; idx++) {
       const part = formatChunkPart(idx);
       partNames.push(part);
-      const packed = packShortTable(stuChunks[idx], SPEC_STUDENT)!;
-      const doc: StudentChunkDoc = { s: packed };
+      const doc: StudentChunkDoc = { s: tableChunks[idx] };
       const h = hashJsonFast(doc);
       hashes[part] = h;
       if (prevHashes?.[part] !== h) {
@@ -344,6 +363,18 @@ export async function saveRosterPartitioned(
   }
 
   await putCheckedShard(instituteId, 'roster', manifest);
+
+  // Best-effort cleanup of orphaned trailing chunks when student list shrinks or flips back inline
+  if (prevHashes) {
+    const activeParts = new Set(manifest.sp || []);
+    const staleParts = Object.keys(prevHashes).filter((part) => !activeParts.has(part));
+    if (staleParts.length > 0) {
+      await mapWithConcurrency(staleParts, R2_MAX_CONCURRENCY, (part) =>
+        tryDeleteDynamicShard(instituteId, `roster/students/${part}` as R2ShardName)
+      );
+    }
+  }
+
   return { manifest, hashes };
 }
 
@@ -450,14 +481,14 @@ export async function saveAccountsPartitioned(
   const inlineUsr = packUsersTable(users);
 
   if (inlineUsr && byteSize(inlineUsr) > R2_CHUNK_TARGET_BYTES && !isNewDynamicShardUnsupported()) {
-    const userChunks = splitIntoByteChunks(users, R2_CHUNK_TARGET_BYTES);
+    const tableChunks = splitShortTableIntoChunks(inlineUsr, R2_CHUNK_TARGET_BYTES);
     const partNames: string[] = [];
     const pendingWrites: Array<{ part: string; doc: AccountChunkDoc }> = [];
 
-    for (let idx = 0; idx < userChunks.length; idx++) {
+    for (let idx = 0; idx < tableChunks.length; idx++) {
       const part = formatChunkPart(idx);
       partNames.push(part);
-      const doc: AccountChunkDoc = { u: packUsersTable(userChunks[idx])! };
+      const doc: AccountChunkDoc = { u: tableChunks[idx] };
       const h = hashJsonFast(doc);
       hashes[part] = h;
       if (prevHashes?.[part] !== h) {
@@ -480,6 +511,17 @@ export async function saveAccountsPartitioned(
   }
 
   await putCheckedShard(instituteId, 'accounts', manifest);
+
+  if (prevHashes) {
+    const activeParts = new Set(manifest.up || []);
+    const staleParts = Object.keys(prevHashes).filter((part) => !activeParts.has(part));
+    if (staleParts.length > 0) {
+      await mapWithConcurrency(staleParts, R2_MAX_CONCURRENCY, (part) =>
+        tryDeleteDynamicShard(instituteId, `accounts/${part}` as R2ShardName)
+      );
+    }
+  }
+
   return { manifest, hashes };
 }
 
@@ -518,6 +560,35 @@ export interface GradesManifest extends GradesChunkDoc {
   h?: Record<string, string>; // shard hashes to skip unchanged writes
 }
 
+function splitCompactRowsIntoChunkBuckets<K extends string, R>(
+  entries: Array<{ kind: K; row: R; rowBytes: number }>,
+  headerReserveBytes: number,
+  targetBytes: number = R2_CHUNK_TARGET_BYTES
+): Array<Map<K, R[]>> {
+  const buckets: Array<Map<K, R[]>> = [];
+  let current = new Map<K, R[]>();
+  let currentCount = 0;
+  let currentBytes = headerReserveBytes;
+
+  for (const item of entries) {
+    if (currentCount > 0 && currentBytes + item.rowBytes > targetBytes) {
+      buckets.push(current);
+      current = new Map<K, R[]>();
+      currentCount = 0;
+      currentBytes = headerReserveBytes;
+    }
+    const list = current.get(item.kind);
+    if (list) list.push(item.row);
+    else current.set(item.kind, [item.row]);
+    currentCount += 1;
+    currentBytes += item.rowBytes;
+  }
+  if (currentCount > 0) {
+    buckets.push(current);
+  }
+  return buckets;
+}
+
 function buildGradesChunksForMonth(
   ym: string,
   grades: GradeRecord[],
@@ -537,33 +608,34 @@ function buildGradesChunksForMonth(
     return [{ shardName: `grades/${ym}` as R2ShardName, doc: fullDoc }];
   }
 
-  // Split large month into multiple chunks ≤ R2_CHUNK_TARGET_BYTES
-  type TaggedItem =
-    | { k: 'g'; v: GradeRecord }
-    | { k: 't'; v: ClassTest }
-    | { k: 'h'; v: HomeworkAssignment };
-  const combined: TaggedItem[] = [
-    ...classTests.map((v) => ({ k: 't' as const, v })),
-    ...homework.map((v) => ({ k: 'h' as const, v })),
-    ...grades.map((v) => ({ k: 'g' as const, v })),
-  ];
-  const groups = splitIntoByteChunks(combined, R2_CHUNK_TARGET_BYTES);
-  return groups.map((grp, idx) => {
-    const gList: GradeRecord[] = [];
-    const tList: ClassTest[] = [];
-    const hList: HomeworkAssignment[] = [];
-    for (const item of grp) {
-      if (item.k === 'g') gList.push(item.v);
-      else if (item.k === 't') tList.push(item.v);
-      else hList.push(item.v);
+  // Split large month into multiple chunks using compact packed row sizes
+  const entries: Array<{ kind: 'g' | 't' | 'h'; row: unknown[]; rowBytes: number }> = [];
+  if (tTbl) {
+    for (const row of tTbl.r) {
+      entries.push({ kind: 't', row, rowBytes: Buffer.byteLength(JSON.stringify(row), 'utf8') + 1 });
     }
+  }
+  if (hTbl) {
+    for (const row of hTbl.r) {
+      entries.push({ kind: 'h', row, rowBytes: Buffer.byteLength(JSON.stringify(row), 'utf8') + 1 });
+    }
+  }
+  if (gTbl) {
+    for (const row of gTbl.r) {
+      entries.push({ kind: 'g', row, rowBytes: Buffer.byteLength(JSON.stringify(row), 'utf8') + 1 });
+    }
+  }
+
+  const headerReserve = 512;
+  const groups = splitCompactRowsIntoChunkBuckets(entries, headerReserve, R2_CHUNK_TARGET_BYTES);
+  return groups.map((grp, idx) => {
     const doc: GradesChunkDoc = {};
-    const gt = packShortTable(gList, SPEC_GRADE);
-    const tt = packClassTestsTable(tList);
-    const ht = packHomeworkTable(hList);
-    if (gt) doc.grd = gt;
-    if (tt) doc.tst = tt;
-    if (ht) doc.hw = ht;
+    const gRows = grp.get('g');
+    const tRows = grp.get('t');
+    const hRows = grp.get('h');
+    if (gRows?.length && gTbl) doc.grd = { c: gTbl.c, r: gRows };
+    if (tRows?.length && tTbl) doc.tst = { c: tTbl.c, r: tRows };
+    if (hRows?.length && hTbl) doc.hw = { c: hTbl.c, r: hRows };
     return {
       shardName: `grades/${ym}/${formatChunkPart(idx)}` as R2ShardName,
       doc,
@@ -615,6 +687,14 @@ export async function saveGradesPartitioned(
       manifest.m = monthMap;
       manifest.h = hashes;
       await putCheckedShard(instituteId, 'grades', manifest);
+      if (prevHashes) {
+        const staleShards = Object.keys(prevHashes).filter((s) => !(s in hashes));
+        if (staleShards.length > 0) {
+          await mapWithConcurrency(staleShards, R2_MAX_CONCURRENCY, (s) =>
+            tryDeleteDynamicShard(instituteId, s as R2ShardName)
+          );
+        }
+      }
       return { manifest, hashes };
     }
   }
@@ -703,26 +783,25 @@ function buildFinanceChunksForMonth(
     return [{ shardName: `finance/${ym}` as R2ShardName, doc: fullDoc }];
   }
 
-  type TaggedItem =
-    | { k: 'f'; v: FeeInvoice }
-    | { k: 'p'; v: PayrollRecord };
-  const combined: TaggedItem[] = [
-    ...payroll.map((v) => ({ k: 'p' as const, v })),
-    ...fees.map((v) => ({ k: 'f' as const, v })),
-  ];
-  const groups = splitIntoByteChunks(combined, R2_CHUNK_TARGET_BYTES);
-  return groups.map((grp, idx) => {
-    const fList: FeeInvoice[] = [];
-    const pList: PayrollRecord[] = [];
-    for (const item of grp) {
-      if (item.k === 'f') fList.push(item.v);
-      else pList.push(item.v);
+  const entries: Array<{ kind: 'f' | 'p'; row: unknown[]; rowBytes: number }> = [];
+  if (pTbl) {
+    for (const row of pTbl.r) {
+      entries.push({ kind: 'p', row, rowBytes: Buffer.byteLength(JSON.stringify(row), 'utf8') + 1 });
     }
+  }
+  if (fTbl) {
+    for (const row of fTbl.r) {
+      entries.push({ kind: 'f', row, rowBytes: Buffer.byteLength(JSON.stringify(row), 'utf8') + 1 });
+    }
+  }
+
+  const groups = splitCompactRowsIntoChunkBuckets(entries, 384, R2_CHUNK_TARGET_BYTES);
+  return groups.map((grp, idx) => {
     const doc: FinanceChunkDoc = {};
-    const ft = packShortTable(fList, SPEC_FEE);
-    const pt = packShortTable(pList, SPEC_PAYROLL);
-    if (ft) doc.fee = ft;
-    if (pt) doc.pay = pt;
+    const fRows = grp.get('f');
+    const pRows = grp.get('p');
+    if (fRows?.length && fTbl) doc.fee = { c: fTbl.c, r: fRows };
+    if (pRows?.length && pTbl) doc.pay = { c: pTbl.c, r: pRows };
     return {
       shardName: `finance/${ym}/${formatChunkPart(idx)}` as R2ShardName,
       doc,
@@ -772,6 +851,14 @@ export async function saveFinancePartitioned(
       manifest.m = monthMap;
       manifest.h = hashes;
       await putCheckedShard(instituteId, 'finance', manifest);
+      if (prevHashes) {
+        const staleShards = Object.keys(prevHashes).filter((s) => !(s in hashes));
+        if (staleShards.length > 0) {
+          await mapWithConcurrency(staleShards, R2_MAX_CONCURRENCY, (s) =>
+            tryDeleteDynamicShard(instituteId, s as R2ShardName)
+          );
+        }
+      }
       return { manifest, hashes };
     }
   }
@@ -946,7 +1033,7 @@ interface AuthBucketDoc {
 }
 
 const bucketCache = new Map<string, { doc: AuthBucketDoc; loadedAt: number }>();
-const BUCKET_CACHE_TTL_MS = 10_000;
+const BUCKET_CACHE_TTL_MS = 30_000;
 
 export async function lookupAuthInR2Buckets(key: string): Promise<StoredUser[]> {
   if (!getR2Config().isConfigured) return [];
@@ -958,8 +1045,11 @@ export async function lookupAuthInR2Buckets(key: string): Promise<StoredUser[]> 
       let doc: AuthBucketDoc | null =
         cached && Date.now() - cached.loadedAt < BUCKET_CACHE_TTL_MS ? cached.doc : null;
       if (!doc) {
-        doc = await tryFetchDynamicShard<AuthBucketDoc>(R2_REGISTRY_TENANT, bucketShard);
-        if (doc) bucketCache.set(bucketShard, { doc, loadedAt: Date.now() });
+        const fetched = await tryFetchDynamicShard<AuthBucketDoc>(R2_REGISTRY_TENANT, bucketShard);
+        if (!isNewDynamicShardUnsupported()) {
+          doc = fetched || { a: {} };
+          bucketCache.set(bucketShard, { doc, loadedAt: Date.now() });
+        }
       }
       if (isNewDynamicShardUnsupported()) {
         // Fall through to compact single-shard fallback for older deployed Worker

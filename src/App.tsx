@@ -2201,10 +2201,12 @@ export default function App() {
         user={user}
         token={token}
         mandatory={true}
-        onPasswordUpdated={(updatedUser) => {
+        onPasswordUpdated={(updatedUser, newToken) => {
+          const effectiveToken = newToken || token;
+          if (newToken) setToken(newToken);
           setUser(updatedUser);
           saveSavedSession({
-            token,
+            token: effectiveToken,
             user: updatedUser,
             institute: bundleRef.current?.institute,
             authMode,
@@ -2913,7 +2915,18 @@ export default function App() {
                   onUpdateInstitute={(patch) =>
                     enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.')
                   }
-                  onBundleUpdated={(nextBundle) => {
+                  onBundleUpdated={(nextBundle, newToken) => {
+                    if (newToken) {
+                      setToken(newToken);
+                      saveSavedSession({
+                        token: newToken,
+                        user,
+                        institute: nextBundle.institute,
+                        authMode,
+                        activeTab,
+                        savedAt: new Date().toISOString(),
+                      });
+                    }
                     bundleRef.current = nextBundle;
                     setBundle(nextBundle);
                     saveCachedBundle(user.instituteId, user.id, nextBundle);
@@ -2970,7 +2983,18 @@ export default function App() {
                       enqueueMutation('UPDATE_INSTITUTE', patch, 'Campus classes updated.');
                     }
                   }}
-                  onBundleUpdated={(nextBundle) => {
+                  onBundleUpdated={(nextBundle, newToken) => {
+                    if (newToken) {
+                      setToken(newToken);
+                      saveSavedSession({
+                        token: newToken,
+                        user,
+                        institute: nextBundle.institute,
+                        authMode,
+                        activeTab,
+                        savedAt: new Date().toISOString(),
+                      });
+                    }
                     bundleRef.current = nextBundle;
                     setBundle(nextBundle);
                     saveCachedBundle(user.instituteId, user.id, nextBundle);
@@ -3314,10 +3338,12 @@ export default function App() {
                 onUpdateInstitute={(patch) =>
                   enqueueMutation('UPDATE_INSTITUTE', patch, 'Institution settings saved.')
                 }
-                onUserUpdated={(updatedUser) => {
+                onUserUpdated={(updatedUser, newToken) => {
+                  const effectiveToken = newToken || token;
+                  if (newToken) setToken(newToken);
                   setUser(updatedUser);
                   saveSavedSession({
-                    token,
+                    token: effectiveToken,
                     user: updatedUser,
                     institute: bundleRef.current?.institute,
                     authMode,
@@ -3406,10 +3432,12 @@ export default function App() {
         user={user}
         token={token}
         mandatory={false}
-        onPasswordUpdated={(updatedUser) => {
+        onPasswordUpdated={(updatedUser, newToken) => {
+          const effectiveToken = newToken || token;
+          if (newToken) setToken(newToken);
           setUser(updatedUser);
           saveSavedSession({
-            token,
+            token: effectiveToken,
             user: updatedUser,
             institute: bundleRef.current?.institute,
             authMode,

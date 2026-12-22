@@ -119,7 +119,7 @@ interface CampusManagementModuleProps {
   ) => void;
   onDeleteTeacher: (id: string) => void;
   onUpdateInstitute?: (patch: Partial<Institute>) => void;
-  onBundleUpdated: (nextBundle: InstituteBundle) => void;
+  onBundleUpdated: (nextBundle: InstituteBundle, newToken?: string) => void;
   onOpenChangePassword?: () => void;
   onOpenStudent?: (studentId: string) => void;
   onOpenTeacher?: (teacherId: string) => void;
@@ -1076,7 +1076,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not save admin account');
-      if (data.bundle) onBundleUpdated(data.bundle);
+      if (data.bundle) onBundleUpdated(data.bundle, typeof data.token === 'string' ? data.token : undefined);
       setShowAdminForm(false);
       setStatusNotice(`Saved administrator account for "${admName.trim()}".`);
     } catch (err) {
@@ -1109,7 +1109,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Could not remove admin');
-          if (data.bundle) onBundleUpdated(data.bundle);
+          if (data.bundle) onBundleUpdated(data.bundle, typeof data.token === 'string' ? data.token : undefined);
           setStatusNotice(`Removed administrator "${name}".`);
         } catch (err) {
           setErrorNotice(err instanceof Error ? err.message : 'Could not remove admin');

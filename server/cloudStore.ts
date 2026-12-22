@@ -108,11 +108,18 @@ interface CachedInstituteState {
   versions: ShardVersions;
   bucket: InstituteDataBucket;
   users: StoredUser[];
+  userById: Map<string, StoredUser>;
   lastCheckedAt: number;
   studentHashes?: Record<string, string>;
   userHashes?: Record<string, string>;
   gradesHashes?: Record<string, string>;
   financeHashes?: Record<string, string>;
+}
+
+function buildUserIndex(users: StoredUser[]): Map<string, StoredUser> {
+  const map = new Map<string, StoredUser>();
+  for (const u of users) map.set(u.id, u);
+  return map;
 }
 
 export interface AuditEventInput {
@@ -159,8 +166,8 @@ const DEFAULT_VERSIONS: ShardVersions = {
   accounts: 1,
 };
 
-const CACHE_TTL_MS = 30_000;
-const SNAPSHOT_FRESH_TTL_MS = 10_000;
+const CACHE_TTL_MS = 45_000;
+const SNAPSHOT_FRESH_TTL_MS = 25_000;
 const HEALTH_CACHE_TTL_MS = 60_000;
 const IAM_RETRY_COOLDOWN_MS = 20_000;
 
@@ -366,7 +373,9 @@ function buildLookupKey(rawIdentifier: string): string | null {
   return digits.length >= 10 ? `p10_${digits.slice(-10)}` : `p_${digits}`;
 }
 
-export function getAuthKeysForUser(u: Pick<StoredUser, 'phone' | 'email' | 'firebaseUid'>): string[] {
+export function getAuthKeysForUser(
+  u: Pick<StoredUser, 'phone' | 'email' | 'firebaseUid'> & { role?: StoredUser['role'] }
+): string[] {
   const keys: string[] = [];
   const digits = normalizePhone(u.phone || '');
   if (digits) {
@@ -374,6 +383,10 @@ export function getAuthKeysForUser(u: Pick<StoredUser, 'phone' | 'email' | 'fire
   }
   if (u.firebaseUid) {
     keys.push(`g_${u.firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`);
+  }
+  if (u.role === 'admin' && u.email) {
+    const normEmail = u.email.trim().toLowerCase();
+    if (normEmail) keys.push(`ea_${normEmail}`);
   }
   return Array.from(new Set(keys));
 }
@@ -390,6 +403,7 @@ function authIdentitySignature(u: StoredUser): string {
     u.studentId || '',
     u.firebaseUid || '',
     Boolean(u.mustChangePassword),
+    u.tokenVersion || 0,
   ]);
 }
 
@@ -905,16 +919,25 @@ export async function lookupAdminAccountsByGoogle(
   email: string
 ): Promise<StoredUser[]> {
   const uidKey = `g_${firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
+  const normEmail = email.trim().toLowerCase();
+  const emailKey = normEmail ? `ea_${normEmail}` : '';
   if (getR2Config().isConfigured) {
     try {
-      const accounts = (await lookupAuthInR2Buckets(uidKey)).filter((u) => u.role === 'admin');
-      if (accounts.length > 0) return accounts;
+      const byUid = (await lookupAuthInR2Buckets(uidKey)).filter(
+        (u) => u.role === 'admin' && u.firebaseUid === firebaseUid
+      );
+      if (byUid.length > 0) return byUid;
+      if (emailKey) {
+        const byEmail = (await lookupAuthInR2Buckets(emailKey)).filter(
+          (u) => u.role === 'admin' && u.email && u.email.toLowerCase() === normEmail
+        );
+        if (byEmail.length > 0) return byEmail;
+      }
     } catch (err) {
       console.warn('[cloudStore] R2 Google admin lookup failed:', err instanceof Error ? err.message : err);
     }
   }
   const local = loadLocalStore();
-  const normEmail = email.trim().toLowerCase();
   return local.users.filter(
     (u) =>
       Boolean(local.institutes[u.instituteId]) &&
@@ -973,11 +996,28 @@ async function hydrateFromR2(
   instituteId: string,
   metaInstitute: Institute,
   v: ShardVersions,
-  processedMutationIds: string[]
+  processedMutationIds: string[],
+  prevCached?: CachedInstituteState
 ): Promise<CachedInstituteState> {
+  const reuseRoster = Boolean(prevCached && prevCached.versions.roster === v.roster);
+  const reuseAttendance = Boolean(prevCached && prevCached.versions.attendance === v.attendance);
+  const reuseGrades = Boolean(prevCached && prevCached.versions.grades === v.grades);
+  const reuseFinance = Boolean(prevCached && prevCached.versions.finance === v.finance);
+  const reuseNotices = Boolean(prevCached && prevCached.versions.notices === v.notices);
+  const reuseAccounts = Boolean(prevCached && prevCached.versions.accounts === v.accounts);
+
   const [rosterRaw, attendance, gradesRaw, financeRaw, noticesRaw, accountsRaw] = await Promise.all([
-    v.roster !== 0 ? fetchInstituteShard<RosterManifest>({ instituteId, shardName: 'roster' }) : Promise.resolve(null),
-    v.attendance !== 0
+    !reuseRoster && v.roster !== 0
+      ? fetchInstituteShard<RosterManifest>({ instituteId, shardName: 'roster' })
+      : Promise.resolve(null),
+    reuseAttendance
+      ? Promise.resolve({
+          attendance: prevCached!.bucket.attendance,
+          teacherAttendance: prevCached!.bucket.teacherAttendance,
+          leaveRequests: prevCached!.bucket.leaveRequests || [],
+          found: true,
+        })
+      : v.attendance !== 0
       ? loadAttendanceBucketPreferPartitioned({
           instituteId,
           useR2: true,
@@ -989,19 +1029,61 @@ async function hydrateFromR2(
           leaveRequests: [] as LeaveRequest[],
           found: false,
         }),
-    v.grades !== 0 ? fetchInstituteShard<GradesManifest>({ instituteId, shardName: 'grades' }) : Promise.resolve(null),
-    v.finance !== 0 ? fetchInstituteShard<FinanceManifest>({ instituteId, shardName: 'finance' }) : Promise.resolve(null),
-    v.notices !== 0 ? fetchInstituteShard<NoticesCompactShard>({ instituteId, shardName: 'notices' }) : Promise.resolve(null),
-    v.accounts !== 0 ? fetchInstituteShard<AccountsManifest>({ instituteId, shardName: 'accounts' }) : Promise.resolve(null),
+    !reuseGrades && v.grades !== 0
+      ? fetchInstituteShard<GradesManifest>({ instituteId, shardName: 'grades' })
+      : Promise.resolve(null),
+    !reuseFinance && v.finance !== 0
+      ? fetchInstituteShard<FinanceManifest>({ instituteId, shardName: 'finance' })
+      : Promise.resolve(null),
+    !reuseNotices && v.notices !== 0
+      ? fetchInstituteShard<NoticesCompactShard>({ instituteId, shardName: 'notices' })
+      : Promise.resolve(null),
+    !reuseAccounts && v.accounts !== 0
+      ? fetchInstituteShard<AccountsManifest>({ instituteId, shardName: 'accounts' })
+      : Promise.resolve(null),
   ]);
 
   const [roster, grades, finance, accounts] = await Promise.all([
-    loadRosterPartitioned(instituteId, metaInstitute, rosterRaw),
-    loadGradesPartitioned(instituteId, gradesRaw),
-    loadFinancePartitioned(instituteId, financeRaw),
-    loadAccountsPartitioned(instituteId, accountsRaw),
+    reuseRoster
+      ? Promise.resolve({
+          institute: prevCached!.bucket.institute,
+          classes: prevCached!.bucket.classes,
+          subjects: prevCached!.bucket.subjects,
+          teachers: prevCached!.bucket.teachers,
+          students: prevCached!.bucket.students,
+          timetable: prevCached!.bucket.timetable || [],
+          studentHashes: prevCached!.studentHashes || {},
+        })
+      : loadRosterPartitioned(instituteId, metaInstitute, rosterRaw),
+    reuseGrades
+      ? Promise.resolve({
+          grades: prevCached!.bucket.grades,
+          classTests: prevCached!.bucket.classTests || [],
+          homework: prevCached!.bucket.homework,
+          hashes: prevCached!.gradesHashes || {},
+        })
+      : loadGradesPartitioned(instituteId, gradesRaw),
+    reuseFinance
+      ? Promise.resolve({
+          fees: prevCached!.bucket.fees,
+          payroll: prevCached!.bucket.payroll,
+          hashes: prevCached!.financeHashes || {},
+        })
+      : loadFinancePartitioned(instituteId, financeRaw),
+    reuseAccounts
+      ? Promise.resolve({
+          users: prevCached!.users,
+          pushSubscriptions: prevCached!.bucket.pushSubscriptions || [],
+          userHashes: prevCached!.userHashes || {},
+        })
+      : loadAccountsPartitioned(instituteId, accountsRaw),
   ]);
-  const notices = unpackNoticesCompact(instituteId, noticesRaw);
+  const notices = reuseNotices
+    ? {
+        calendarEvents: prevCached!.bucket.calendarEvents,
+        announcements: prevCached!.bucket.announcements,
+      }
+    : unpackNoticesCompact(instituteId, noticesRaw);
 
   const bucket: InstituteDataBucket = {
     institute: roster.institute,
@@ -1028,6 +1110,7 @@ async function hydrateFromR2(
     versions: { ...v },
     bucket,
     users: accounts.users,
+    userById: reuseAccounts && prevCached ? prevCached.userById : buildUserIndex(accounts.users),
     lastCheckedAt: Date.now(),
     studentHashes: roster.studentHashes,
     userHashes: accounts.userHashes,
@@ -1091,7 +1174,13 @@ export async function loadInstituteSnapshot(
               versionKey: formatVersionsKey(v),
             };
           }
-          const state = await hydrateFromR2(instituteId, meta.institute, v, meta.processedMutationIds || []);
+          const state = await hydrateFromR2(
+            instituteId,
+            meta.institute,
+            v,
+            meta.processedMutationIds || [],
+            existingCached
+          );
           return { bucket: state.bucket, users: state.users, versionKey: formatVersionsKey(v) };
         }
       } catch (err) {
@@ -1113,14 +1202,20 @@ export async function loadInstituteSnapshot(
               versionKey: formatVersionsKey(v),
             };
           }
-          const state = await hydrateFromR2(instituteId, meta.institute, v, meta.processedMutationIds || []);
+          const state = await hydrateFromR2(
+            instituteId,
+            meta.institute,
+            v,
+            meta.processedMutationIds || [],
+            existingCached
+          );
           return { bucket: state.bucket, users: state.users, versionKey: formatVersionsKey(v) };
         }
 
         const rosterRaw = await fetchInstituteShard<RosterManifest>({ instituteId, shardName: 'roster' });
         if (rosterRaw?.i) {
           const v: ShardVersions = { roster: 1, attendance: 1, grades: 1, finance: 1, notices: 1, accounts: 1 };
-          const state = await hydrateFromR2(instituteId, rosterRaw.i, v, []);
+          const state = await hydrateFromR2(instituteId, rosterRaw.i, v, [], existingCached);
           return { bucket: state.bucket, users: state.users, versionKey: formatVersionsKey(v) };
         }
       } catch (err) {
@@ -1261,6 +1356,7 @@ export async function createInstituteSnapshot(params: {
     versions,
     bucket,
     users,
+    userById: buildUserIndex(users),
     lastCheckedAt: Date.now(),
   });
   mirrorLocalStoreSnapshot(params.institute.id, bucket, users);
@@ -1335,7 +1431,7 @@ export async function saveInstituteSnapshot(params: {
   if (pendingReceipt) {
     shardsToWrite.add('grades');
   }
-  if (JSON.stringify(prevUsers) !== JSON.stringify(nextUsers)) {
+  if (prevUsers !== nextUsers && JSON.stringify(prevUsers) !== JSON.stringify(nextUsers)) {
     shardsToWrite.add('accounts');
   }
 
@@ -1473,6 +1569,7 @@ export async function saveInstituteSnapshot(params: {
     versions: nextVersions,
     bucket: nextBucket,
     users: nextUsers,
+    userById: buildUserIndex(nextUsers),
     lastCheckedAt: Date.now(),
     studentHashes: nextStudentHashes,
     userHashes: nextUserHashes,
@@ -1511,6 +1608,7 @@ export async function queueDeferredReceiptSave(params: {
     versions: nextVersions,
     bucket: nextBucket,
     users,
+    userById: cached ? cached.userById : buildUserIndex(users),
     lastCheckedAt: Date.now(),
     studentHashes: cached?.studentHashes,
     userHashes: cached?.userHashes,
@@ -1579,10 +1677,12 @@ export async function findInstituteUserById(
 ): Promise<StoredUser | null> {
   const cached = instituteCache.get(instituteId);
   if (cached && Date.now() - cached.lastCheckedAt < CACHE_TTL_MS) {
-    return cached.users.find((u) => u.id === userId) || null;
+    return cached.userById.get(userId) || null;
   }
   const snap = await loadInstituteSnapshot(instituteId);
   if (snap) {
+    const refreshed = instituteCache.get(instituteId);
+    if (refreshed) return refreshed.userById.get(userId) || null;
     return snap.users.find((u) => u.id === userId) || null;
   }
   if (getR2Config().isConfigured) {

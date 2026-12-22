@@ -208,9 +208,13 @@ service cloud.firestore {
 
     // Multi-institute registry & tenant subcollections
     match /institutes/{instituteId} {
-      allow list: if isSignedIn();
-      allow get: if isSignedIn() && isValidId(instituteId);
-      allow create: if isSignedIn() && isValidId(instituteId)
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow get: if isValidId(instituteId)
+        && (isInstituteMember(instituteId) || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow create: if isSignedIn()
+        && request.auth.token.email_verified == true
+        && isValidId(instituteId)
+        && instituteId != '__edunex_registry__'
         && incoming().ownerUid == request.auth.uid
         && incoming().name is string && incoming().name.size() <= 100
         && incoming().code is string && incoming().code.size() <= 32;
@@ -450,7 +454,7 @@ service cloud.firestore {
       }
 
       match /teachers/{teacherId} {
-        allow read: if isInstituteMember(instituteId);
+        allow read: if isInstituteStaff(instituteId);
         allow write: if isValidId(teacherId) && isInstituteAdmin(instituteId);
       }
 

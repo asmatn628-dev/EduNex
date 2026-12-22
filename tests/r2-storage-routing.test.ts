@@ -856,3 +856,421 @@ test('Revision 2: nested tuple codecs strip repeated keys, deferred receipt batc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scale, and pre-registered admin email Google lookup', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-r2-scale-'));
+  const prevStoreDir = process.env.STORE_DIR;
+  const prevR2Url = process.env.R2_URL;
+  const prevR2Token = process.env.R2_SYNC_TOKEN;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevDisableFs = process.env.DISABLE_FIRESTORE;
+  const prevFetch = globalThis.fetch;
+
+  process.env.STORE_DIR = tmpDir;
+  process.env.R2_URL = 'https://mock-r2.local';
+  process.env.R2_SYNC_TOKEN = 'secret-test-token';
+  process.env.DISABLE_FIRESTORE = 'true';
+  delete process.env.DISABLE_R2;
+
+  const r2Shards = new Map<string, unknown>();
+  const deleteCalls: string[] = [];
+
+  globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const shardName = url.searchParams.get('name') || '';
+    const instId = (init?.headers as Record<string, string> | undefined)?.['X-Institute-Id'] || '';
+    const key = `${instId}:${shardName}`;
+
+    if (init?.method === 'PUT') {
+      r2Shards.set(key, JSON.parse(String(init.body || '{}')));
+      return new Response(JSON.stringify({ ok: true, key }), { status: 200 });
+    }
+    if (init?.method === 'DELETE') {
+      deleteCalls.push(shardName);
+      r2Shards.delete(key);
+      return new Response(JSON.stringify({ deleted: true, key }), { status: 200 });
+    }
+    if (!r2Shards.has(key)) {
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }
+    return new Response(JSON.stringify(r2Shards.get(key)), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const partitionStore = await import('../server/r2PartitionStore.ts');
+    partitionStore.clearR2PartitionCaches();
+    const cloudStore = await import('../server/cloudStore.ts');
+    const { syncInstituteAccounts } = await import('../server/accountSync.ts');
+
+    const instId = 'inst-scale-rev2';
+    const baseInst = {
+      id: instId,
+      name: 'Scale Academy',
+      instituteType: 'School' as const,
+      code: 'SCALE1',
+      tagline: '',
+      address: '',
+      phone: '',
+      email: '',
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+
+    // 1. Admin registered via email+phone (no firebaseUid yet) can be discovered via Google email lookup
+    const preRegAdmin = {
+      id: 'u-adm-pre',
+      instituteId: instId,
+      role: 'admin' as const,
+      displayName: 'Principal PreReg',
+      email: 'principal@scale.edu',
+      phone: '+923007001122',
+      passwordHash: 'salt:hash',
+      linkedStudentIds: [],
+      tokenVersion: 2,
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+
+    const bigStudents = Array.from({ length: 9000 }, (_, i) => ({
+      id: `stu-${i}`,
+      instituteId: instId,
+      admissionNo: `ADM-${10000 + i}`,
+      fullName: `Student Full Name Number ${i}`,
+      classId: `cls-${i % 10}`,
+      section: 'A',
+      rollNo: String((i % 50) + 1),
+      guardianRelation: 'parent' as const,
+      guardianName: `Guardian Name ${i}`,
+      guardianEmail: '',
+      guardianPhone: `0300${String(2000000 + i)}`,
+      bloodGroup: 'O+',
+      dob: '2012-05-14',
+      address: `Street ${i}, Block ${(i % 20) + 1}, Sector G-11, Educational Enclave Campus Road District City`,
+      status: 'active' as const,
+    }));
+
+    const bucket: InstituteDataBucket = {
+      institute: baseInst,
+      classes: [],
+      subjects: [],
+      teachers: [],
+      students: bigStudents,
+      timetable: [],
+      attendance: [],
+      teacherAttendance: [],
+      leaveRequests: [],
+      classTests: [],
+      grades: [],
+      homework: [],
+      fees: [],
+      payroll: [],
+      calendarEvents: [],
+      announcements: [],
+      processedMutationIds: [],
+    };
+
+    // Verify chunk shrinking deletes orphaned chunks (p01, etc.)
+    const firstRoster = await partitionStore.saveRosterPartitioned(instId, baseInst, bucket);
+    assert.ok((firstRoster.manifest.sp?.length || 0) >= 2);
+    bucket.students = bucket.students.slice(0, 10);
+    const shrunkRoster = await partitionStore.saveRosterPartitioned(
+      instId,
+      baseInst,
+      bucket,
+      firstRoster.hashes
+    );
+    assert.equal(shrunkRoster.manifest.sp, undefined);
+    assert.ok(deleteCalls.includes('roster/students/p00'));
+    assert.ok(deleteCalls.includes('roster/students/p01'));
+
+    // Save snapshot with admin & verify tokenVersion round-trip + admin email lookup
+    await cloudStore.saveInstituteSnapshot({
+      instituteId: instId,
+      nextBucket: bucket,
+      prevUsers: [],
+      nextUsers: [preRegAdmin],
+      changedShards: ['roster', 'accounts'],
+    });
+    const foundByEmail = await cloudStore.lookupAdminAccountsByGoogle('new-google-uid', 'principal@scale.edu');
+    assert.equal(foundByEmail.length, 1);
+    assert.equal(foundByEmail[0].id, preRegAdmin.id);
+    assert.equal(foundByEmail[0].tokenVersion, 2);
+
+    // 2. Verify syncInstituteAccounts with hints skips re-hashing untouched mustChangePassword accounts
+    const perfBucket: InstituteDataBucket = {
+      ...bucket,
+      classes: [
+        {
+          id: 'c-fast',
+          instituteId: instId,
+          name: 'Grade 1 - A',
+          gradeLevel: 'Grade 1',
+          section: 'A',
+          classTeacherId: '',
+          room: '1',
+          subjects: [],
+          academicYear: '2026',
+        },
+      ],
+      students: Array.from({ length: 2000 }, (_, i) => ({
+        id: `s-perf-${i}`,
+        instituteId: instId,
+        admissionNo: `P-${i}`,
+        fullName: `Student ${i}`,
+        classId: 'c-fast',
+        section: 'A',
+        rollNo: String(i + 1),
+        guardianRelation: 'parent' as const,
+        guardianName: `Parent ${i}`,
+        guardianEmail: '',
+        guardianPhone: `0312${String(1000000 + i)}`,
+        bloodGroup: 'A+',
+        dob: '2014-01-01',
+        address: '',
+        status: 'active' as const,
+      })),
+    };
+    const perfStore = {
+      schemaVersion: 3,
+      institutes: { [instId]: perfBucket },
+      users: [] as typeof preRegAdmin[],
+    };
+    syncInstituteAccounts(perfStore, perfBucket, (pw) => `h:${pw}`);
+    let hashCalls = 0;
+    perfBucket.students[0].fullName = 'Updated Student Zero';
+    syncInstituteAccounts(
+      perfStore,
+      perfBucket,
+      (pw) => {
+        hashCalls += 1;
+        return `h:${pw}`;
+      },
+      {
+        touchedStudentIds: new Set(['s-perf-0']),
+        touchedTeacherIds: new Set(),
+        touchedClassIds: new Set(),
+      }
+    );
+    assert.equal(hashCalls, 2, 'Only touched student + parent should re-hash temp passwords');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevStoreDir === undefined) delete process.env.STORE_DIR;
+    else process.env.STORE_DIR = prevStoreDir;
+    if (prevR2Url === undefined) delete process.env.R2_URL;
+    else process.env.R2_URL = prevR2Url;
+    if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
+    else process.env.R2_SYNC_TOKEN = prevR2Token;
+    if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
+    else process.env.DISABLE_R2 = prevDisableR2;
+    if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;
+    else process.env.DISABLE_FIRESTORE = prevDisableFs;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scale, and pre-registered admin email Google lookup', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-r2-scale-'));
+  const prevStoreDir = process.env.STORE_DIR;
+  const prevR2Url = process.env.R2_URL;
+  const prevR2Token = process.env.R2_SYNC_TOKEN;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevDisableFs = process.env.DISABLE_FIRESTORE;
+  const prevFetch = globalThis.fetch;
+
+  process.env.STORE_DIR = tmpDir;
+  process.env.R2_URL = 'https://mock-r2.local';
+  process.env.R2_SYNC_TOKEN = 'secret-test-token';
+  process.env.DISABLE_FIRESTORE = 'true';
+  delete process.env.DISABLE_R2;
+
+  const r2Shards = new Map<string, unknown>();
+  const deleteCalls: string[] = [];
+
+  globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const shardName = url.searchParams.get('name') || '';
+    const instId = (init?.headers as Record<string, string> | undefined)?.['X-Institute-Id'] || '';
+    const key = `${instId}:${shardName}`;
+
+    if (init?.method === 'PUT') {
+      r2Shards.set(key, JSON.parse(String(init.body || '{}')));
+      return new Response(JSON.stringify({ ok: true, key }), { status: 200 });
+    }
+    if (init?.method === 'DELETE') {
+      deleteCalls.push(shardName);
+      r2Shards.delete(key);
+      return new Response(JSON.stringify({ deleted: true, key }), { status: 200 });
+    }
+    if (!r2Shards.has(key)) {
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }
+    return new Response(JSON.stringify(r2Shards.get(key)), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const partitionStore = await import('../server/r2PartitionStore.ts');
+    partitionStore.clearR2PartitionCaches();
+    const cloudStore = await import('../server/cloudStore.ts');
+    const { syncInstituteAccounts } = await import('../server/accountSync.ts');
+
+    const instId = 'inst-scale-rev2';
+    const baseInst = {
+      id: instId,
+      name: 'Scale Academy',
+      instituteType: 'School' as const,
+      code: 'SCALE1',
+      tagline: '',
+      address: '',
+      phone: '',
+      email: '',
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+
+    // 1. Admin registered via email+phone (no firebaseUid yet) can be discovered via Google email lookup
+    const preRegAdmin = {
+      id: 'u-adm-pre',
+      instituteId: instId,
+      role: 'admin' as const,
+      displayName: 'Principal PreReg',
+      email: 'principal@scale.edu',
+      phone: '+923007001122',
+      passwordHash: 'salt:hash',
+      linkedStudentIds: [],
+      tokenVersion: 2,
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+
+    const bigStudents = Array.from({ length: 9000 }, (_, i) => ({
+      id: `stu-${i}`,
+      instituteId: instId,
+      admissionNo: `ADM-${10000 + i}`,
+      fullName: `Student Full Name Number ${i}`,
+      classId: `cls-${i % 10}`,
+      section: 'A',
+      rollNo: String((i % 50) + 1),
+      guardianRelation: 'parent' as const,
+      guardianName: `Guardian Name ${i}`,
+      guardianEmail: '',
+      guardianPhone: `0300${String(2000000 + i)}`,
+      bloodGroup: 'O+',
+      dob: '2012-05-14',
+      address: `Street ${i}, Block ${(i % 20) + 1}, Sector G-11, Educational Enclave Campus Road District City`,
+      status: 'active' as const,
+    }));
+
+    const bucket: InstituteDataBucket = {
+      institute: baseInst,
+      classes: [],
+      subjects: [],
+      teachers: [],
+      students: bigStudents,
+      timetable: [],
+      attendance: [],
+      teacherAttendance: [],
+      leaveRequests: [],
+      classTests: [],
+      grades: [],
+      homework: [],
+      fees: [],
+      payroll: [],
+      calendarEvents: [],
+      announcements: [],
+      processedMutationIds: [],
+    };
+
+    // Verify chunk shrinking deletes orphaned chunks (p01, etc.)
+    const firstRoster = await partitionStore.saveRosterPartitioned(instId, baseInst, bucket);
+    assert.ok((firstRoster.manifest.sp?.length || 0) >= 2);
+    bucket.students = bucket.students.slice(0, 10);
+    const shrunkRoster = await partitionStore.saveRosterPartitioned(
+      instId,
+      baseInst,
+      bucket,
+      firstRoster.hashes
+    );
+    assert.equal(shrunkRoster.manifest.sp, undefined);
+    assert.ok(deleteCalls.includes('roster/students/p00'));
+    assert.ok(deleteCalls.includes('roster/students/p01'));
+
+    // Save snapshot with admin & verify tokenVersion round-trip + admin email lookup
+    await cloudStore.saveInstituteSnapshot({
+      instituteId: instId,
+      nextBucket: bucket,
+      prevUsers: [],
+      nextUsers: [preRegAdmin],
+      changedShards: ['roster', 'accounts'],
+    });
+    const foundByEmail = await cloudStore.lookupAdminAccountsByGoogle('new-google-uid', 'principal@scale.edu');
+    assert.equal(foundByEmail.length, 1);
+    assert.equal(foundByEmail[0].id, preRegAdmin.id);
+    assert.equal(foundByEmail[0].tokenVersion, 2);
+
+    // 2. Verify syncInstituteAccounts with hints skips re-hashing untouched mustChangePassword accounts
+    const perfBucket: InstituteDataBucket = {
+      ...bucket,
+      classes: [
+        {
+          id: 'c-fast',
+          instituteId: instId,
+          name: 'Grade 1 - A',
+          gradeLevel: 'Grade 1',
+          section: 'A',
+          classTeacherId: '',
+          room: '1',
+          subjects: [],
+          academicYear: '2026',
+        },
+      ],
+      students: Array.from({ length: 2000 }, (_, i) => ({
+        id: `s-perf-${i}`,
+        instituteId: instId,
+        admissionNo: `P-${i}`,
+        fullName: `Student ${i}`,
+        classId: 'c-fast',
+        section: 'A',
+        rollNo: String(i + 1),
+        guardianRelation: 'parent' as const,
+        guardianName: `Parent ${i}`,
+        guardianEmail: '',
+        guardianPhone: `0312${String(1000000 + i)}`,
+        bloodGroup: 'A+',
+        dob: '2014-01-01',
+        address: '',
+        status: 'active' as const,
+      })),
+    };
+    const perfStore = {
+      schemaVersion: 3,
+      institutes: { [instId]: perfBucket },
+      users: [] as typeof preRegAdmin[],
+    };
+    syncInstituteAccounts(perfStore, perfBucket, (pw) => `h:${pw}`);
+    let hashCalls = 0;
+    perfBucket.students[0].fullName = 'Updated Student Zero';
+    syncInstituteAccounts(
+      perfStore,
+      perfBucket,
+      (pw) => {
+        hashCalls += 1;
+        return `h:${pw}`;
+      },
+      {
+        touchedStudentIds: new Set(['s-perf-0']),
+        touchedTeacherIds: new Set(),
+        touchedClassIds: new Set(),
+      }
+    );
+    assert.equal(hashCalls, 2, 'Only touched student + parent should re-hash temp passwords');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevStoreDir === undefined) delete process.env.STORE_DIR;
+    else process.env.STORE_DIR = prevStoreDir;
+    if (prevR2Url === undefined) delete process.env.R2_URL;
+    else process.env.R2_URL = prevR2Url;
+    if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
+    else process.env.R2_SYNC_TOKEN = prevR2Token;
+    if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
+    else process.env.DISABLE_R2 = prevDisableR2;
+    if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;
+    else process.env.DISABLE_FIRESTORE = prevDisableFs;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

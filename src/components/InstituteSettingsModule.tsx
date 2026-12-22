@@ -63,7 +63,7 @@ interface InstituteSettingsModuleProps {
   onEnablePush?: () => Promise<void>;
   onSendTestPush?: () => Promise<void>;
   onUpdateInstitute: (patch: Partial<Institute>) => void;
-  onUserUpdated?: (updatedUser: SessionUser) => void;
+  onUserUpdated?: (updatedUser: SessionUser, newToken?: string) => void;
   onForceSync: () => void;
 }
 
@@ -366,7 +366,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
         throw new Error(data.error || 'Could not update password');
       }
       if (data.user && onUserUpdated) {
-        onUserUpdated(data.user);
+        onUserUpdated(data.user, typeof data.token === 'string' ? data.token : undefined);
       }
       setCurrentPassword('');
       setNewPassword('');

@@ -33,6 +33,7 @@ export interface StoredUser {
   avatarUrl?: string;
   firebaseUid?: string;
   mustChangePassword?: boolean;
+  tokenVersion?: number;
   createdAt?: string;
 }
 

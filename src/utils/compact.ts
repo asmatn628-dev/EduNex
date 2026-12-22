@@ -165,3 +165,38 @@ export function coalesceMutationQueue(queue: PendingSyncMutation[]): PendingSync
   }
   return out;
 }
+
+const SAFE_RASTER_DATA_URI_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+/**
+ * Validates avatar, student photo, and institute logo URLs so dangerous schemes
+ * (`javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, protocol-relative `//`)
+ * cannot be stored or rendered.
+ */
+export function sanitizeSafeMediaUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2_000_000) return undefined;
+
+  if (SAFE_RASTER_DATA_URI_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed.slice(0, 512);
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      if (parsed.username || parsed.password) return undefined;
+      return parsed.toString().slice(0, 1024);
+    }
+  } catch {
+    return undefined;
+  }
+
+  return undefined;
+}
+

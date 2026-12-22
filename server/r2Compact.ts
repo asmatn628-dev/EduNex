@@ -276,7 +276,23 @@ export const SPEC_USER: FieldSpec = [
   ['firebaseUid', 'f'],
   ['mustChangePassword', 'm'],
   ['createdAt', 'ca'],
+  ['tokenVersion', 'tv'],
 ];
+
+export function encodeShortTableRow<T extends object>(item: T, spec: FieldSpec): unknown[] {
+  const rec = item as Record<string, unknown>;
+  const row = spec.map(([fullKey]) => {
+    const val = rec[fullKey];
+    if (val === undefined || val === null || val === '') return null;
+    if (Array.isArray(val) && val.length === 0) return null;
+    if (val === false) return null;
+    return val;
+  });
+  while (row.length > 0 && row[row.length - 1] === null) {
+    row.pop();
+  }
+  return row;
+}
 
 export function packShortTable<T extends object>(
   items: T[],
@@ -284,21 +300,40 @@ export function packShortTable<T extends object>(
 ): ShortTable | undefined {
   if (!Array.isArray(items) || items.length === 0) return undefined;
   const cols = spec.map(([, shortKey]) => shortKey);
-  const rows = items.map((item) => {
-    const rec = item as Record<string, unknown>;
-    const row = spec.map(([fullKey]) => {
-      const val = rec[fullKey];
-      if (val === undefined || val === null || val === '') return null;
-      if (Array.isArray(val) && val.length === 0) return null;
-      if (val === false) return null;
-      return val;
-    });
-    while (row.length > 0 && row[row.length - 1] === null) {
-      row.pop();
-    }
-    return row;
-  });
+  const rows = items.map((item) => encodeShortTableRow(item, spec));
   return { c: cols, r: rows };
+}
+
+/**
+ * Splits an already-packed ShortTable into multiple ShortTable chunks whose JSON
+ * representation stays under `targetBytes` (default 1.5 MB). Measuring already-packed
+ * rows instead of verbose objects packs ~3x more records per chunk.
+ */
+export function splitShortTableIntoChunks(
+  table: ShortTable,
+  targetBytes: number = R2_CHUNK_TARGET_BYTES
+): ShortTable[] {
+  if (!table || !Array.isArray(table.r) || table.r.length === 0) return [];
+  const colsOverhead = Buffer.byteLength(JSON.stringify({ c: table.c, r: [] }), 'utf8');
+  const chunks: ShortTable[] = [];
+  let currentRows: unknown[][] = [];
+  let currentBytes = colsOverhead;
+
+  for (const row of table.r) {
+    const rowSize = Buffer.byteLength(JSON.stringify(row), 'utf8') + 1;
+    if (currentRows.length > 0 && currentBytes + rowSize > targetBytes) {
+      chunks.push({ c: table.c, r: currentRows });
+      currentRows = [row];
+      currentBytes = colsOverhead + rowSize;
+    } else {
+      currentRows.push(row);
+      currentBytes += rowSize;
+    }
+  }
+  if (currentRows.length > 0) {
+    chunks.push({ c: table.c, r: currentRows });
+  }
+  return chunks;
 }
 
 export function unpackShortTable<T extends object>(
@@ -551,7 +586,7 @@ export function unpackAuditTuple(raw: AuditTuple): {
   };
 }
 
-// ── Auth Entry Tuple: [id, instId, roleCode, name, pwdHash, phone?, email?, linkedIds?, teacherId?, studentId?, fbUid?, mustChange?, avatar?] ──
+// ── Auth Entry Tuple: [id, instId, roleCode, name, pwdHash, phone?, email?, linkedIds?, teacherId?, studentId?, fbUid?, mustChange?, avatar?, tokenVersion?] ──
 export type AuthTuple = [
   string,
   string,
@@ -566,9 +601,11 @@ export type AuthTuple = [
   (string | null)?,
   (1 | null)?,
   (string | null)?,
+  (number | null)?,
 ];
 
 export function packAuthTuple(user: StoredUser): AuthTuple {
+  const tv = typeof user.tokenVersion === 'number' && user.tokenVersion > 0 ? user.tokenVersion : null;
   const row: unknown[] = [
     user.id,
     user.instituteId,
@@ -583,6 +620,7 @@ export function packAuthTuple(user: StoredUser): AuthTuple {
     user.firebaseUid || null,
     user.mustChangePassword ? 1 : null,
     user.avatarUrl || null,
+    tv,
   ];
   while (row.length > 5 && row[row.length - 1] === null) {
     row.pop();
@@ -606,6 +644,7 @@ export function unpackAuthTuple(raw: AuthTuple): StoredUser | null {
     ...(raw[10] ? { firebaseUid: raw[10] } : {}),
     ...(raw[11] === 1 ? { mustChangePassword: true } : {}),
     ...(raw[12] ? { avatarUrl: raw[12] } : {}),
+    ...(typeof raw[13] === 'number' && raw[13] > 0 ? { tokenVersion: raw[13] } : {}),
     createdAt: '',
   };
 }

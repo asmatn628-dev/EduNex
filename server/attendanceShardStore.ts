@@ -169,8 +169,70 @@ function addUniqueSorted(list: string[] | undefined, value: string): string[] {
 }
 
 const ATTENDANCE_MAX_CONCURRENCY = 8;
-const ATTENDANCE_INDEX_TTL_MS = 15_000;
+const ATTENDANCE_INDEX_TTL_MS = 30_000;
 const attendanceIndexCache = new Map<string, { index: AttendanceShardIndex; loadedAt: number }>();
+
+function sectionAttendanceListsEqual(a: AttendanceRecord[], b: AttendanceRecord[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (
+      x.studentId !== y.studentId ||
+      x.date !== y.date ||
+      x.status !== y.status ||
+      (x.note || '') !== (y.note || '') ||
+      (x.markedBy || '') !== (y.markedBy || '')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function teacherAttendanceListsEqual(a: TeacherAttendanceRecord[], b: TeacherAttendanceRecord[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (
+      x.teacherId !== y.teacherId ||
+      x.date !== y.date ||
+      x.status !== y.status ||
+      (x.checkInTime || '') !== (y.checkInTime || '') ||
+      (x.note || '') !== (y.note || '') ||
+      (x.markedBy || '') !== (y.markedBy || '')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function leaveListsEqual(a: LeaveRequest[], b: LeaveRequest[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (
+      x.id !== y.id ||
+      x.status !== y.status ||
+      x.startDate !== y.startDate ||
+      x.endDate !== y.endDate ||
+      (x.reviewedBy || '') !== (y.reviewedBy || '') ||
+      (x.reviewNote || '') !== (y.reviewNote || '')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -262,6 +324,10 @@ export async function syncPartitionedAttendanceShards(params: {
 
     let mergedRecords = nextEntry?.records || [];
     const existedInIndex = Boolean(existingIndex.sectionMonths?.[sectionId]?.includes(month));
+    if (prevEntry && existedInIndex && sectionAttendanceListsEqual(prevEntry.records, mergedRecords)) {
+      nextIndex.sectionMonths[sectionId] = addUniqueSorted(nextIndex.sectionMonths[sectionId], month);
+      continue;
+    }
     if (!prevEntry && existedInIndex) {
       const existingShard = await readDynamicShard<SectionMonthlyAttendanceShard>({
         instituteId,
@@ -336,6 +402,10 @@ export async function syncPartitionedAttendanceShards(params: {
   for (const month of allTeacherMonths) {
     let nextRecs = nextTeacherMonths.get(month) || [];
     const prevRecs = prevTeacherMonths?.get(month);
+    if (prevRecs && (existingIndex.teacherMonths || []).includes(month) && teacherAttendanceListsEqual(prevRecs, nextRecs)) {
+      nextIndex.teacherMonths = addUniqueSorted(nextIndex.teacherMonths, month);
+      continue;
+    }
     if (!prevRecs && (existingIndex.teacherMonths || []).includes(month)) {
       const existingShard = await readDynamicShard<TeacherMonthlyAttendanceShard>({
         instituteId,
@@ -379,6 +449,10 @@ export async function syncPartitionedAttendanceShards(params: {
   for (const month of allLeaveMonths) {
     let nextLeaves = nextLeaveMonths.get(month) || [];
     const prevLeaves = prevLeaveMonths?.get(month);
+    if (prevLeaves && (existingIndex.leaveMonths || []).includes(month) && leaveListsEqual(prevLeaves, nextLeaves)) {
+      nextIndex.leaveMonths = addUniqueSorted(nextIndex.leaveMonths, month);
+      continue;
+    }
     if (!prevLeaves && (existingIndex.leaveMonths || []).includes(month)) {
       const existingShard = await readDynamicShard<MonthlyLeaveShard>({
         instituteId,

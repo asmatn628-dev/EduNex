@@ -6,13 +6,16 @@ import multer from 'multer';
 import path from 'path';
 import {
   fetchInstituteObject,
+  isKeyOwnedByInstitute,
   isValidCategory,
+  sanitizeSegment,
   uploadInstituteObject,
 } from './R2/r2Client.ts';
 import { getR2Config } from './R2/r2Config.ts';
 import {
   resetAccountToTempPassword,
   syncInstituteAccounts,
+  type SyncAccountHints,
 } from './server/accountSync.ts';
 import {
   type CoreShardName,
@@ -42,7 +45,8 @@ import {
   buildRoleScopedBundle,
   toSessionUser,
 } from './server/mutations.ts';
-import type { PersistedStore, StoredUser } from './server/seedData.ts';
+import { sanitizeSafeMediaUrl } from './src/utils/compact.ts';
+import type { InstituteDataBucket, PersistedStore, StoredUser } from './server/seedData.ts';
 import { hashPassword, verifyPassword } from './server/store.ts';
 import {
   MarksheetVisionError,
@@ -254,10 +258,8 @@ interface TokenPayload {
   uid: string;
   instituteId: string;
   role: UserRole;
+  tv?: number;
   exp: number;
-  isFirebaseBridge?: boolean;
-  email?: string;
-  displayName?: string;
 }
 
 interface SelectionTokenPayload {
@@ -276,6 +278,19 @@ function signToken(payload: TokenPayload): string {
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
+
+function issueSessionToken(user: StoredUser): string {
+  return signToken({
+    uid: user.id,
+    instituteId: user.instituteId,
+    role: user.role,
+    tv: user.tokenVersion ?? 0,
+    exp: Date.now() + SESSION_TTL_MS,
+  });
+}
+
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const SAFE_SECTION_ID_RE = /^[a-zA-Z0-9._-]{1,80}$/;
 
 function matchesAnySecret(encoded: string, sig: string): boolean {
   const a = Buffer.from(sig);
@@ -436,7 +451,11 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   }
   try {
     const user = await findInstituteUserById(payload.instituteId, payload.uid);
-    if (user) {
+    if (
+      user &&
+      (payload.tv ?? 0) === (user.tokenVersion ?? 0) &&
+      payload.role === user.role
+    ) {
       if (user.role !== 'admin') {
         const inst = await getInstituteMetaOnly(user.instituteId);
         if (!isRoleLoginEnabled(inst, user.role)) {
@@ -449,31 +468,6 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
         }
       }
       req.authUser = user;
-      req.authTokenPayload = payload;
-      next();
-      return;
-    }
-    if (payload.isFirebaseBridge) {
-      if (payload.role !== 'admin') {
-        const inst = await getInstituteMetaOnly(payload.instituteId);
-        if (!isRoleLoginEnabled(inst, payload.role)) {
-          clearSessionCookie(req, res);
-          res.status(403).json({
-            error: getLoginDisabledMessage(payload.role),
-            code: 'PORTAL_LOGIN_DISABLED',
-          });
-          return;
-        }
-      }
-      req.authUser = {
-        id: payload.uid,
-        instituteId: payload.instituteId,
-        displayName: payload.displayName || 'Firebase User',
-        email: payload.email || '',
-        passwordHash: '',
-        role: payload.role,
-        linkedStudentIds: [],
-      };
       req.authTokenPayload = payload;
       next();
       return;
@@ -547,6 +541,51 @@ export function createApiApp() {
     next();
   });
 
+  // Cross-site request forgery guard on state-changing /api requests
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const secFetchSite =
+      typeof req.headers['sec-fetch-site'] === 'string'
+        ? req.headers['sec-fetch-site'].trim().toLowerCase()
+        : '';
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const hasBearerToken = authHeader.startsWith('Bearer ') && authHeader.length > 7;
+
+    if (secFetchSite === 'cross-site' && !hasBearerToken) {
+      res.status(403).json({ error: 'Cross-site request blocked.' });
+      return;
+    }
+
+    if (originHeader) {
+      let originHost = '';
+      try {
+        originHost = new URL(originHeader).host.toLowerCase();
+      } catch {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+      const allowedHosts = new Set<string>();
+      const xfHost = req.headers['x-forwarded-host'];
+      if (typeof xfHost === 'string') {
+        for (const h of xfHost.split(',')) {
+          if (h.trim()) allowedHosts.add(h.trim().toLowerCase());
+        }
+      }
+      if (typeof req.headers.host === 'string' && req.headers.host.trim()) {
+        allowedHosts.add(req.headers.host.trim().toLowerCase());
+      }
+      if (allowedHosts.size > 0 && !allowedHosts.has(originHost)) {
+        res.status(403).json({ error: 'Cross-origin request rejected.' });
+        return;
+      }
+    }
+    next();
+  });
+
   const loginLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 20,
@@ -561,6 +600,12 @@ export function createApiApp() {
     windowMs: 15 * 60 * 1000,
     max: 25,
     message: 'Too many Google sign-in attempts. Please wait a moment and try again.',
+  });
+  const passwordChangeLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    message: 'Too many password update attempts. Please try again later.',
+    keyFn: (req) => `pw:${req.authUser?.id || getClientIp(req)}`,
   });
   const adminResetLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -778,7 +823,9 @@ export function createApiApp() {
       passwordHash: hashPassword(password),
       role: 'admin',
       linkedStudentIds: [],
-      ...(verifiedGoogle?.photoUrl ? { avatarUrl: verifiedGoogle.photoUrl } : {}),
+      ...(sanitizeSafeMediaUrl(verifiedGoogle?.photoUrl)
+        ? { avatarUrl: sanitizeSafeMediaUrl(verifiedGoogle?.photoUrl) }
+        : {}),
       ...(verifiedGoogle?.uid ? { firebaseUid: verifiedGoogle.uid } : {}),
       mustChangePassword: false,
       createdAt: nowIso,
@@ -789,12 +836,7 @@ export function createApiApp() {
       adminUser: newUser,
     });
 
-    const token = signToken({
-      uid: newUser.id,
-      instituteId: newUser.instituteId,
-      role: newUser.role,
-      exp: Date.now() + SESSION_TTL_MS,
-    });
+    const token = issueSessionToken(newUser);
     setSessionCookie(req, res, token);
     res.json({ token, user: toSessionUser(newUser), institute: newInstitute });
   });
@@ -896,12 +938,7 @@ export function createApiApp() {
     }
 
     const chosen = enabledChoices[0];
-    const token = signToken({
-      uid: chosen.user.id,
-      instituteId: chosen.user.instituteId,
-      role: chosen.user.role,
-      exp: Date.now() + SESSION_TTL_MS,
-    });
+    const token = issueSessionToken(chosen.user);
     setSessionCookie(req, res, token);
     const parentFamilyInstitutes =
       chosen.user.role === 'parent' ? await listParentFamilyInstitutes(chosen.user) : undefined;
@@ -914,7 +951,7 @@ export function createApiApp() {
   });
 
   // Complete sign-in after selecting a campus for multi-institute accounts
-  app.post('/api/auth/select-institute', async (req, res) => {
+  app.post('/api/auth/select-institute', loginLimiter, async (req, res) => {
     const { selectionToken, instituteId } = req.body || {};
     if (
       typeof selectionToken !== 'string' ||
@@ -952,12 +989,7 @@ export function createApiApp() {
       return;
     }
 
-    const token = signToken({
-      uid: matchedUser.id,
-      instituteId: matchedUser.instituteId,
-      role: matchedUser.role,
-      exp: Date.now() + SESSION_TTL_MS,
-    });
+    const token = issueSessionToken(matchedUser);
     setSessionCookie(req, res, token);
     res.json({
       token,
@@ -967,7 +999,7 @@ export function createApiApp() {
   });
 
   // Mandatory password update after temporary password login (or voluntary password change)
-  app.post('/api/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/auth/change-password', requireAuth, passwordChangeLimiter, async (req: AuthedRequest, res) => {
     const sessionUser = req.authUser!;
     if (sessionUser.passwordHash === '') {
       res.status(400).json({ error: 'Password changes are managed by Firebase for this account.' });
@@ -1010,6 +1042,7 @@ export function createApiApp() {
 
       user.passwordHash = hashPassword(trimmedNew);
       user.mustChangePassword = false;
+      user.tokenVersion = (user.tokenVersion ?? 0) + 1;
 
       await saveInstituteSnapshot({
         instituteId: sessionUser.instituteId,
@@ -1030,7 +1063,9 @@ export function createApiApp() {
       res.status(outcome.status).json({ error: outcome.error });
       return;
     }
-    res.json({ user: toSessionUser(outcome.user) });
+    const refreshedToken = issueSessionToken(outcome.user);
+    setSessionCookie(req, res, refreshedToken);
+    res.json({ token: refreshedToken, user: toSessionUser(outcome.user) });
   });
 
   // Firebase Google Sign-In for Principals & Administrators
@@ -1078,7 +1113,8 @@ export function createApiApp() {
               const target = snap.users.find((u) => u.id === candidate.id);
               if (!target) return null;
               target.firebaseUid = target.firebaseUid || fb.uid;
-              if (!target.avatarUrl && fb.photoUrl) target.avatarUrl = fb.photoUrl;
+              const safeGooglePhoto = sanitizeSafeMediaUrl(fb.photoUrl);
+              if (!target.avatarUrl && safeGooglePhoto) target.avatarUrl = safeGooglePhoto;
               await saveInstituteSnapshot({
                 instituteId: candidate.instituteId,
                 nextBucket: snap.bucket,
@@ -1119,12 +1155,7 @@ export function createApiApp() {
 
         if (uniqueChoices.length >= 1) {
           const chosen = uniqueChoices[0];
-          const token = signToken({
-            uid: chosen.user.id,
-            instituteId: chosen.user.instituteId,
-            role: chosen.user.role,
-            exp: Date.now() + SESSION_TTL_MS,
-          });
+          const token = issueSessionToken(chosen.user);
           setSessionCookie(req, res, token);
           res.json({
             matched: true,
@@ -1154,61 +1185,56 @@ export function createApiApp() {
     }
   });
 
-  // Firebase ID token -> server storage bridge token (for R2 uploads/downloads)
-  app.post('/api/auth/firebase-bridge', async (req, res) => {
-    const { idToken, instituteId, role } = req.body || {};
-    if (
-      typeof idToken !== 'string' ||
-      typeof instituteId !== 'string' ||
-      !['admin', 'teacher', 'parent', 'student'].includes(role)
-    ) {
-      res.status(400).json({ error: 'idToken, instituteId, and valid role are required.' });
+  // Firebase ID token -> verified institute account session bridge (bound strictly to stored account membership/role)
+  app.post('/api/auth/firebase-bridge', googleAuthLimiter, async (req, res) => {
+    const { idToken, instituteId } = req.body || {};
+    if (typeof idToken !== 'string' || !idToken.trim() || typeof instituteId !== 'string' || !instituteId.trim()) {
+      res.status(400).json({ error: 'idToken and instituteId are required.' });
       return;
     }
-    const fbUser = await verifyFirebaseIdToken(idToken);
+    const fbUser = await verifyFirebaseIdToken(idToken.trim());
     if (!fbUser) {
       res.status(401).json({ error: 'Invalid Firebase ID token' });
       return;
     }
-    if (role !== 'admin') {
-      const inst = await getInstituteMetaOnly(instituteId);
-      if (!isRoleLoginEnabled(inst, role as UserRole)) {
-        res.status(403).json({
-          error: getLoginDisabledMessage(role as UserRole),
-          code: 'PORTAL_LOGIN_DISABLED',
-        });
-        return;
-      }
+    if (!fbUser.emailVerified) {
+      res.status(403).json({ error: 'Verified Google email is required.' });
+      return;
     }
-    const token = signToken({
-      uid: fbUser.uid,
-      instituteId,
-      role: role as UserRole,
-      exp: Date.now() + SESSION_TTL_MS,
-      isFirebaseBridge: true,
-      email: fbUser.email || '',
-      displayName: fbUser.displayName || fbUser.email || 'Campus User',
-    });
+    const snap = await loadInstituteSnapshot(instituteId.trim());
+    if (!snap) {
+      res.status(404).json({ error: 'Institute workspace not found.' });
+      return;
+    }
+    const matchedUser = snap.users.find(
+      (u) =>
+        (u.firebaseUid && u.firebaseUid === fbUser.uid) ||
+        (u.role === 'admin' && u.email && u.email.toLowerCase() === fbUser.email)
+    );
+    if (!matchedUser) {
+      res.status(403).json({ error: 'Account is not registered or authorized for this institute.' });
+      return;
+    }
+    if (matchedUser.role !== 'admin' && !isRoleLoginEnabled(snap.bucket.institute, matchedUser.role)) {
+      res.status(403).json({
+        error: getLoginDisabledMessage(matchedUser.role),
+        code: 'PORTAL_LOGIN_DISABLED',
+      });
+      return;
+    }
+    const token = issueSessionToken(matchedUser);
     setSessionCookie(req, res, token);
-    res.json({ token });
+    res.json({
+      token,
+      user: toSessionUser(matchedUser),
+      institute: snap.bucket.institute,
+    });
   });
 
   app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const institute = await getInstituteMetaOnly(user.instituteId);
-    const refreshedToken = signToken({
-      uid: user.id,
-      instituteId: user.instituteId,
-      role: user.role,
-      exp: Date.now() + SESSION_TTL_MS,
-      ...(req.authTokenPayload?.isFirebaseBridge
-        ? {
-            isFirebaseBridge: true,
-            email: req.authTokenPayload.email || user.email,
-            displayName: req.authTokenPayload.displayName || user.displayName,
-          }
-        : {}),
-    });
+    const refreshedToken = issueSessionToken(user);
     setSessionCookie(req, res, refreshedToken);
     res.json({ token: refreshedToken, user: toSessionUser(user), institute: institute || undefined });
   });
@@ -1228,19 +1254,13 @@ export function createApiApp() {
         res.json({ authenticated: false });
         return;
       }
-      let user = await findInstituteUserById(payload.instituteId, payload.uid);
-      if (!user && payload.isFirebaseBridge) {
-        user = {
-          id: payload.uid,
-          instituteId: payload.instituteId,
-          displayName: payload.displayName || 'Firebase User',
-          email: payload.email || '',
-          passwordHash: '',
-          role: payload.role,
-          linkedStudentIds: [],
-        } as StoredUser;
-      }
-      if (!user) {
+      const user = await findInstituteUserById(payload.instituteId, payload.uid);
+      if (
+        !user ||
+        (payload.tv ?? 0) !== (user.tokenVersion ?? 0) ||
+        payload.role !== user.role
+      ) {
+        clearSessionCookie(req, res);
         res.json({ authenticated: false });
         return;
       }
@@ -1254,19 +1274,7 @@ export function createApiApp() {
         });
         return;
       }
-      const refreshedToken = signToken({
-        uid: user.id,
-        instituteId: user.instituteId,
-        role: user.role,
-        exp: Date.now() + SESSION_TTL_MS,
-        ...(payload.isFirebaseBridge
-          ? {
-              isFirebaseBridge: true,
-              email: payload.email || user.email,
-              displayName: payload.displayName || user.displayName,
-            }
-          : {}),
-      });
+      const refreshedToken = issueSessionToken(user);
       setSessionCookie(req, res, refreshedToken);
       const parentFamilyInstitutes =
         user.role === 'parent' ? await listParentFamilyInstitutes(user) : undefined;
@@ -1405,12 +1413,7 @@ export function createApiApp() {
       });
       return;
     }
-    const token = signToken({
-      uid: targetUser.id,
-      instituteId: targetUser.instituteId,
-      role: targetUser.role,
-      exp: Date.now() + SESSION_TTL_MS,
-    });
+    const token = issueSessionToken(targetUser);
     setSessionCookie(req, res, token);
     res.json({
       token,
@@ -1429,6 +1432,10 @@ export function createApiApp() {
     const includeTeachersParam = req.query.includeTeachers === 'true' || req.query.includeTeachers === '1';
     const includeLeavesParam = req.query.includeLeaves === 'true' || req.query.includeLeaves === '1';
 
+    if (rawSectionId && rawSectionId !== 'all' && !SAFE_SECTION_ID_RE.test(rawSectionId)) {
+      res.status(400).json({ error: 'Invalid sectionId parameter.' });
+      return;
+    }
     if (rawDate && !isValidIsoDate(rawDate)) {
       res.status(400).json({ error: 'Invalid date parameter. Expected YYYY-MM-DD.' });
       return;
@@ -1538,6 +1545,99 @@ export function createApiApp() {
     }
   });
 
+  const ACCOUNT_AFFECTING_MUTATIONS = new Set<PendingSyncMutation['type']>([
+    'UPSERT_STUDENT',
+    'DELETE_STUDENT',
+    'UPSERT_TEACHER',
+    'DELETE_TEACHER',
+    'UPSERT_CLASS',
+    'DELETE_CLASS',
+  ]);
+
+  function cloneBucketForSync(
+    bucket: InstituteDataBucket,
+    batch: PendingSyncMutation[]
+  ): InstituteDataBucket {
+    const shards = new Set<CoreShardName>();
+    let cloneStudents = false;
+    let cloneFees = false;
+    let cloneAttendance = false;
+    let cloneGrades = false;
+    let cloneRosterMeta = false;
+    for (const m of batch) {
+      if (!m) continue;
+      shards.add(mapMutationToShard(m.type));
+      if (m.type === 'UPSERT_STUDENT' || m.type === 'DELETE_STUDENT') {
+        cloneStudents = true;
+        cloneFees = true;
+        if (m.type === 'DELETE_STUDENT') {
+          cloneAttendance = true;
+          cloneGrades = true;
+        }
+      } else if (
+        m.type === 'UPSERT_TEACHER' ||
+        m.type === 'DELETE_TEACHER' ||
+        m.type === 'UPSERT_CLASS' ||
+        m.type === 'DELETE_CLASS' ||
+        m.type === 'UPSERT_SUBJECT' ||
+        m.type === 'DELETE_SUBJECT' ||
+        m.type === 'UPSERT_TIMETABLE_SLOT' ||
+        m.type === 'DELETE_TIMETABLE_SLOT' ||
+        m.type === 'UPDATE_INSTITUTE'
+      ) {
+        cloneRosterMeta = true;
+        if (m.type === 'DELETE_CLASS') cloneGrades = true;
+      }
+    }
+
+    const next: InstituteDataBucket = {
+      ...bucket,
+      processedMutationIds: [...(bucket.processedMutationIds || [])],
+    };
+
+    if (cloneRosterMeta) {
+      next.institute = structuredClone(bucket.institute);
+      next.classes = structuredClone(bucket.classes);
+      next.subjects = structuredClone(bucket.subjects || []);
+      next.teachers = structuredClone(bucket.teachers);
+      next.timetable = structuredClone(bucket.timetable || []);
+    }
+    if (cloneStudents) {
+      next.students = bucket.students.map((s) =>
+        s.sectionHistory
+          ? { ...s, sectionHistory: s.sectionHistory.map((h) => ({ ...h })) }
+          : { ...s }
+      );
+    }
+    if (shards.has('attendance') || cloneAttendance) {
+      next.attendance = bucket.attendance.map((a) => ({ ...a }));
+      next.leaveRequests = (bucket.leaveRequests || []).map((l) => ({ ...l }));
+      next.teacherAttendance = bucket.teacherAttendance.map((t) => ({ ...t }));
+    }
+    if (shards.has('grades') || cloneGrades) {
+      next.grades = bucket.grades.map((g) => ({ ...g }));
+      next.classTests = (bucket.classTests || []).map((t) => ({
+        ...t,
+        subjects: t.subjects.map((sub) => ({ ...sub })),
+        ...(t.seenBy ? { seenBy: { ...t.seenBy } } : {}),
+      }));
+      next.homework = bucket.homework.map((h) => ({
+        ...h,
+        submissions: { ...h.submissions },
+        ...(h.seenBy ? { seenBy: { ...h.seenBy } } : {}),
+      }));
+    }
+    if (shards.has('finance') || cloneFees) {
+      next.fees = bucket.fees.map((f) => ({ ...f }));
+      next.payroll = bucket.payroll.map((p) => ({ ...p }));
+    }
+    if (shards.has('notices')) {
+      next.calendarEvents = bucket.calendarEvents.map((e) => ({ ...e }));
+      next.announcements = bucket.announcements.map((a) => ({ ...a }));
+    }
+    return next;
+  }
+
   // Offline-first mutation sync batch endpoint (updates ONLY changed R2/Firestore shards)
   app.post('/api/institute/sync', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
@@ -1554,21 +1654,32 @@ export function createApiApp() {
           return { status: 404 as const, error: 'Institute workspace not found' };
         }
 
-        const nextBucket = structuredClone(snap.bucket);
-        const prevUsers = structuredClone(snap.users);
-        const nextUsers = structuredClone(snap.users);
-        const scopedStore: PersistedStore = {
-          schemaVersion: 3,
-          institutes: { [user.instituteId]: nextBucket },
-          users: nextUsers,
-        };
+        const batch = mutations.slice(0, 100);
+        const nextBucket = cloneBucketForSync(snap.bucket, batch);
+        const prevUsers = snap.users;
+        let nextUsers = snap.users;
 
         const ackedIds: string[] = [];
         const appliedMutations: PendingSyncMutation[] = [];
         const touchedShards = new Set<CoreShardName>();
         let mutated = false;
 
-        for (const m of mutations.slice(0, 100)) {
+        const prevAttendanceLen = nextBucket.attendance.length;
+        const prevLeaveLen = (nextBucket.leaveRequests || []).length;
+        const prevGradesLen = nextBucket.grades.length;
+        const prevClassTestsLen = (nextBucket.classTests || []).length;
+        const prevStudentsLen = nextBucket.students.length;
+        const prevTeachersLen = nextBucket.teachers.length;
+        const prevClassesLen = nextBucket.classes.length;
+
+        const touchedStudentIds = new Set<string>();
+        const touchedTeacherIds = new Set<string>();
+        const touchedClassIds = new Set<string>();
+        let scanNewStudents = false;
+        let scanNewTeachers = false;
+        let scanNewClasses = false;
+
+        for (const m of batch) {
           if (!m || typeof m.mutationId !== 'string') continue;
           if (nextBucket.processedMutationIds.includes(m.mutationId)) {
             ackedIds.push(m.mutationId);
@@ -1579,6 +1690,17 @@ export function createApiApp() {
           touchedShards.add(mapMutationToShard(m.type));
           if (nextBucket.fees.length !== feeCountBefore) {
             touchedShards.add('finance');
+          }
+          const mp = (m.payload || {}) as Record<string, unknown>;
+          if (m.type === 'UPSERT_STUDENT' || m.type === 'DELETE_STUDENT') {
+            if (typeof mp.id === 'string' && mp.id.trim()) touchedStudentIds.add(mp.id.trim());
+            else scanNewStudents = true;
+          } else if (m.type === 'UPSERT_TEACHER' || m.type === 'DELETE_TEACHER') {
+            if (typeof mp.id === 'string' && mp.id.trim()) touchedTeacherIds.add(mp.id.trim());
+            else scanNewTeachers = true;
+          } else if (m.type === 'UPSERT_CLASS' || m.type === 'DELETE_CLASS') {
+            if (typeof mp.id === 'string' && mp.id.trim()) touchedClassIds.add(mp.id.trim());
+            else scanNewClasses = true;
           }
           nextBucket.processedMutationIds.push(m.mutationId);
           if (nextBucket.processedMutationIds.length > 128) {
@@ -1600,9 +1722,52 @@ export function createApiApp() {
           };
         }
 
+        if (
+          nextBucket.attendance.length !== prevAttendanceLen ||
+          (nextBucket.leaveRequests || []).length !== prevLeaveLen
+        ) {
+          touchedShards.add('attendance');
+        }
+        if (
+          nextBucket.grades.length !== prevGradesLen ||
+          (nextBucket.classTests || []).length !== prevClassTestsLen
+        ) {
+          touchedShards.add('grades');
+        }
+
+        const hasAccountAffectingRosterOps = appliedMutations.some((m) =>
+          ACCOUNT_AFFECTING_MUTATIONS.has(m.type)
+        );
+        if (hasAccountAffectingRosterOps) {
+          if (scanNewStudents && nextBucket.students.length > prevStudentsLen) {
+            for (const s of nextBucket.students.slice(prevStudentsLen)) touchedStudentIds.add(s.id);
+          }
+          if (scanNewTeachers && nextBucket.teachers.length > prevTeachersLen) {
+            for (const t of nextBucket.teachers.slice(prevTeachersLen)) touchedTeacherIds.add(t.id);
+          }
+          if (scanNewClasses && nextBucket.classes.length > prevClassesLen) {
+            for (const c of nextBucket.classes.slice(prevClassesLen)) touchedClassIds.add(c.id);
+          }
+          nextUsers = snap.users.map((u) => ({
+            ...u,
+            linkedStudentIds: [...u.linkedStudentIds],
+          }));
+        }
+
+        const scopedStore: PersistedStore = {
+          schemaVersion: 3,
+          institutes: { [user.instituteId]: nextBucket },
+          users: nextUsers,
+        };
+
         // Only reconcile user accounts when teachers/students/classes changed
-        if (touchedShards.has('roster')) {
-          syncInstituteAccounts(scopedStore, nextBucket, hashPassword);
+        if (hasAccountAffectingRosterOps) {
+          const hints: SyncAccountHints = {
+            touchedStudentIds,
+            touchedTeacherIds,
+            touchedClassIds,
+          };
+          syncInstituteAccounts(scopedStore, nextBucket, hashPassword, hints);
         }
 
         const appliedTypes = mutations
@@ -1757,6 +1922,10 @@ export function createApiApp() {
       res.status(400).json({ error: 'Admin name is required.' });
       return;
     }
+    if (typeof id === 'string' && id.trim() && !SAFE_ID_RE.test(id.trim())) {
+      res.status(400).json({ error: 'Invalid administrator ID.' });
+      return;
+    }
     const normEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const normPhone = typeof phone === 'string' ? phone.trim() : '';
     if (!normPhone) {
@@ -1768,8 +1937,11 @@ export function createApiApp() {
       const snap = await loadInstituteSnapshot(actor.instituteId);
       if (!snap) return { status: 404 as const, error: 'Institute workspace not found.' };
 
-      const prevUsers = structuredClone(snap.users);
-      const nextUsers = structuredClone(snap.users);
+      const prevUsers = snap.users;
+      const nextUsers = snap.users.map((u) => ({
+        ...u,
+        linkedStudentIds: [...u.linkedStudentIds],
+      }));
 
       if (typeof id === 'string' && id.trim()) {
         const existing = nextUsers.find(
@@ -1782,9 +1954,14 @@ export function createApiApp() {
           typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : existing.title;
         if (normEmail) existing.email = normEmail;
         if (normPhone !== undefined) existing.phone = normPhone;
+        let rotatedActorToken: string | undefined;
         if (typeof password === 'string' && password.trim().length >= 6) {
           existing.passwordHash = hashPassword(password.trim());
           existing.mustChangePassword = existing.id !== actor.id;
+          existing.tokenVersion = (existing.tokenVersion ?? 0) + 1;
+          if (existing.id === actor.id) {
+            rotatedActorToken = issueSessionToken(existing);
+          }
         }
 
         await saveInstituteSnapshot({
@@ -1802,6 +1979,7 @@ export function createApiApp() {
         };
         return {
           status: 200 as const,
+          ...(rotatedActorToken ? { token: rotatedActorToken } : {}),
           bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
         };
       }
@@ -1868,6 +2046,11 @@ export function createApiApp() {
       res.status(outcome.status).json({ error: outcome.error });
       return;
     }
+    if ('token' in outcome && outcome.token) {
+      setSessionCookie(req, res, outcome.token);
+      res.json({ token: outcome.token, bundle: outcome.bundle });
+      return;
+    }
     res.json({ bundle: outcome.bundle });
   });
 
@@ -1878,7 +2061,11 @@ export function createApiApp() {
       res.status(403).json({ error: 'Administrator privileges required.' });
       return;
     }
-    const adminId = String(req.params.adminId || '');
+    const adminId = String(req.params.adminId || '').trim();
+    if (!SAFE_ID_RE.test(adminId)) {
+      res.status(400).json({ error: 'Invalid administrator ID.' });
+      return;
+    }
     if (adminId === actor.id) {
       res.status(400).json({ error: 'You cannot remove your own currently signed-in admin account.' });
       return;
@@ -1888,7 +2075,7 @@ export function createApiApp() {
       const snap = await loadInstituteSnapshot(actor.instituteId);
       if (!snap) return { status: 404 as const, error: 'Institute workspace not found.' };
 
-      const prevUsers = structuredClone(snap.users);
+      const prevUsers = snap.users;
       const instituteAdmins = prevUsers.filter(
         (u) => u.instituteId === actor.instituteId && u.role === 'admin'
       );
@@ -1939,7 +2126,11 @@ export function createApiApp() {
       return;
     }
     const { targetRole, targetId } = req.body || {};
-    if (!['student', 'parent', 'teacher'].includes(targetRole) || typeof targetId !== 'string') {
+    if (
+      !['student', 'parent', 'teacher'].includes(targetRole) ||
+      typeof targetId !== 'string' ||
+      !SAFE_ID_RE.test(targetId.trim())
+    ) {
       res.status(400).json({ error: 'Valid targetRole and targetId are required.' });
       return;
     }
@@ -1948,8 +2139,11 @@ export function createApiApp() {
       const snap = await loadInstituteSnapshot(actor.instituteId);
       if (!snap) return { status: 404 as const, error: 'Institute workspace not found.' };
 
-      const prevUsers = structuredClone(snap.users);
-      const nextUsers = structuredClone(snap.users);
+      const prevUsers = snap.users;
+      const nextUsers = snap.users.map((u) => ({
+        ...u,
+        linkedStudentIds: [...u.linkedStudentIds],
+      }));
       const scopedStore: PersistedStore = {
         schemaVersion: 3,
         institutes: { [actor.instituteId]: snap.bucket },
@@ -2120,7 +2314,7 @@ export function createApiApp() {
     res.json({
       r2Configured: cfg.isConfigured,
       bucket: cfg.isConfigured ? 'Cloudflare Worker R2 Gateway' : null,
-      endpoint: cfg.isConfigured ? cfg.r2Url : null,
+      endpointConfigured: Boolean(cfg.r2Url),
       fallbackMode: cfg.isConfigured ? 'cloudflare_r2_worker' : 'local_disk_fallback',
       persistenceMode: status.persistenceMode,
       firestoreReachable: status.firestoreReachable,
@@ -2162,11 +2356,68 @@ export function createApiApp() {
   app.get('/api/storage/file', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const user = req.authUser!;
-      const key = String(req.query.key || '');
+      const key = String(req.query.key || '').trim();
       if (!key) {
         res.status(400).json({ error: 'Missing key query parameter' });
         return;
       }
+      const parts = key.split('/');
+      if (
+        !isKeyOwnedByInstitute(key, user.instituteId) ||
+        parts.length !== 3 ||
+        !isValidCategory(parts[1]) ||
+        !parts[2] ||
+        parts[2].startsWith('.')
+      ) {
+        res.status(403).json({ error: 'Access denied for requested object key.' });
+        return;
+      }
+
+      const category = parts[1];
+      if (user.role === 'student' || user.role === 'parent') {
+        if (category === 'receipts' || category === 'reports') {
+          res.status(403).json({ error: 'Access denied for this file category.' });
+          return;
+        }
+        if (category === 'students' || category === 'homework') {
+          const snap = await loadInstituteSnapshot(user.instituteId);
+          if (!snap) {
+            res.status(404).json({ error: 'Institute workspace not found.' });
+            return;
+          }
+          const allowedIds = new Set(
+            user.role === 'student' && user.studentId ? [user.studentId] : user.linkedStudentIds
+          );
+          if (user.role === 'parent' && user.phone) {
+            for (const s of snap.bucket.students) {
+              if (s.guardianPhone && phonesMatch(user.phone, s.guardianPhone)) {
+                allowedIds.add(s.id);
+              }
+            }
+          }
+          if (category === 'students') {
+            const matchesStudentPhoto = snap.bucket.students.some(
+              (s) => allowedIds.has(s.id) && s.photoKey === key
+            );
+            if (!matchesStudentPhoto) {
+              res.status(403).json({ error: 'Access denied for requested student photo.' });
+              return;
+            }
+          } else {
+            const myClassIds = new Set(
+              snap.bucket.students.filter((s) => allowedIds.has(s.id)).map((s) => s.classId)
+            );
+            const matchesHomeworkAttachment = snap.bucket.homework.some(
+              (h) => myClassIds.has(h.classId) && h.attachmentKey === key
+            );
+            if (!matchesHomeworkAttachment) {
+              res.status(403).json({ error: 'Access denied for requested homework attachment.' });
+              return;
+            }
+          }
+        }
+      }
+
       const obj = await fetchInstituteObject({
         instituteId: user.instituteId,
         userRole: user.role,
@@ -2176,13 +2427,20 @@ export function createApiApp() {
         res.status(404).json({ error: 'File not found' });
         return;
       }
+      const safeFileName = sanitizeSegment(parts[2] || 'file');
       res.setHeader('Content-Type', obj.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', 'sandbox');
+      res.setHeader('Content-Disposition', `inline; filename="${safeFileName}"`);
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.send(obj.buffer);
     } catch (err) {
-      res.status(403).json({
-        error: err instanceof Error ? err.message : 'Access denied',
-      });
+      const msg = err instanceof Error ? err.message : '';
+      if (/Forbidden|Invalid storage path/i.test(msg)) {
+        res.status(403).json({ error: 'Access denied' });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to retrieve file.' });
     }
   });
 

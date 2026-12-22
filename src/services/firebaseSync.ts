@@ -351,13 +351,15 @@ export async function loadBundleFromFirestore(
     const studentsQuery = isAdmin || viewAllForGrading
       ? getDocs(query(collection(db, `${base}/students`), limit(100)))
       : isTeacher
-      ? getDocs(
-          query(
-            collection(db, `${base}/students`),
-            where('classId', 'in', teacherAssignedClassList),
-            limit(100)
+      ? teacherAssignedClassList.length > 0
+        ? getDocs(
+            query(
+              collection(db, `${base}/students`),
+              where('classId', 'in', teacherAssignedClassList),
+              limit(100)
+            )
           )
-        )
+        : emptySnap()
       : allowedList.length > 0
       ? getDocs(query(collection(db, `${base}/students`), where('id', 'in', allowedList), limit(10)))
       : emptySnap();
@@ -387,13 +389,15 @@ export async function loadBundleFromFirestore(
     const gradesQuery = isAdmin || viewAllForGrading
       ? getDocs(query(collection(db, `${base}/grades`), limit(150)))
       : isTeacher
-      ? getDocs(
-          query(
-            collection(db, `${base}/grades`),
-            where('classId', 'in', teacherAssignedClassList),
-            limit(150)
+      ? teacherAssignedClassList.length > 0
+        ? getDocs(
+            query(
+              collection(db, `${base}/grades`),
+              where('classId', 'in', teacherAssignedClassList),
+              limit(150)
+            )
           )
-        )
+        : emptySnap()
       : allowedList.length > 0
       ? getDocs(
           query(

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { sanitizeSafeMediaUrl } from '../utils/compact';
 
 interface AvatarBoxProps {
   name: string;
@@ -17,13 +18,14 @@ export const AvatarBox: React.FC<AvatarBoxProps> = ({
   sizeClass = 'w-10 h-10',
   roundedClass = 'rounded-xl',
 }) => {
-  const [resolvedUrl, setResolvedUrl] = useState<string | undefined>(src);
+  const safeSrc = sanitizeSafeMediaUrl(src);
+  const [resolvedUrl, setResolvedUrl] = useState<string | undefined>(safeSrc);
   const [errored, setErrored] = useState(false);
 
   useEffect(() => {
     setErrored(false);
-    if (src) {
-      setResolvedUrl(src);
+    if (safeSrc) {
+      setResolvedUrl(safeSrc);
       return;
     }
     if (!r2Key || !token) {
@@ -51,7 +53,7 @@ export const AvatarBox: React.FC<AvatarBoxProps> = ({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [src, r2Key, token]);
+  }, [safeSrc, r2Key, token]);
 
   const initials = name
     .split(' ')

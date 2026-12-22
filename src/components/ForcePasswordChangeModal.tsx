@@ -8,7 +8,7 @@ interface ForcePasswordChangeModalProps {
   user: SessionUser;
   token: string;
   mandatory: boolean;
-  onPasswordUpdated: (updatedUser: SessionUser) => void;
+  onPasswordUpdated: (updatedUser: SessionUser, newToken?: string) => void;
   onCancelOrLogout: () => void;
 }
 
@@ -71,7 +71,7 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
       if (!res.ok) {
         throw new Error(data.error || 'Could not update password');
       }
-      onPasswordUpdated(data.user);
+      onPasswordUpdated(data.user, typeof data.token === 'string' ? data.token : undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Password update failed');
     } finally {

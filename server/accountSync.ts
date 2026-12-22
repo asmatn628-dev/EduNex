@@ -1,48 +1,92 @@
-import type { CredentialStatusSummary } from '../src/types/school.ts';
+import type { ClassSection, CredentialStatusSummary } from '../src/types/school.ts';
 import {
   buildParentTempPassword,
   buildStudentTempPassword,
   buildTeacherTempPassword,
+  normalizePhone,
   phonesMatch,
 } from '../src/utils/credentials.ts';
 import { getGuardianRelationLabel } from '../src/utils/studentIdentity.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 
+function normalizePhoneIndexKey(phone?: string): string {
+  const digits = normalizePhone(phone || '');
+  if (!digits) return '';
+  const localTrimmed = digits.length === 11 && digits.startsWith('0') ? digits.slice(1) : digits;
+  return localTrimmed.length >= 10 ? localTrimmed.slice(-10) : localTrimmed;
+}
+
+export interface SyncAccountHints {
+  touchedStudentIds?: ReadonlySet<string>;
+  touchedTeacherIds?: ReadonlySet<string>;
+  touchedClassIds?: ReadonlySet<string>;
+}
+
 export function syncInstituteAccounts(
   store: PersistedStore,
   bucket: InstituteDataBucket,
-  hashPassword: (pw: string) => string
+  hashPassword: (pw: string) => string,
+  hints?: SyncAccountHints
 ): void {
   const instId = bucket.institute.id;
   const teacherIds = new Set(bucket.teachers.map((t) => t.id));
   const studentIds = new Set(bucket.students.map((s) => s.id));
 
-  // Remove orphaned teacher & student accounts, and unlink deleted students from parents
-  store.users = store.users.filter((u) => {
-    if (u.instituteId !== instId) return true;
+  const classById = new Map<string, ClassSection>();
+  for (const c of bucket.classes) {
+    classById.set(c.id, c);
+  }
+
+  const teacherUserByTeacherId = new Map<string, StoredUser>();
+  const studentUserByStudentId = new Map<string, StoredUser>();
+  const parentByStudentId = new Map<string, StoredUser>();
+  const parentByPhoneKey = new Map<string, StoredUser>();
+
+  // Remove orphaned teacher & student accounts, unlink deleted students from parents,
+  // and build O(1) indexes in a single linear pass over store.users.
+  const retainedUsers: StoredUser[] = [];
+  for (const u of store.users) {
+    if (u.instituteId !== instId) {
+      retainedUsers.push(u);
+      continue;
+    }
     if (u.role === 'teacher') {
-      return Boolean(u.teacherId && teacherIds.has(u.teacherId));
+      if (!u.teacherId || !teacherIds.has(u.teacherId)) continue;
+      teacherUserByTeacherId.set(u.teacherId, u);
+      retainedUsers.push(u);
+      continue;
     }
     if (u.role === 'student') {
-      return Boolean(u.studentId && studentIds.has(u.studentId));
+      if (!u.studentId || !studentIds.has(u.studentId)) continue;
+      studentUserByStudentId.set(u.studentId, u);
+      retainedUsers.push(u);
+      continue;
     }
     if (u.role === 'parent') {
       u.linkedStudentIds = u.linkedStudentIds.filter((sid) => studentIds.has(sid));
-      return u.linkedStudentIds.length > 0;
+      if (u.linkedStudentIds.length === 0) continue;
+      retainedUsers.push(u);
+      for (const sid of u.linkedStudentIds) {
+        if (!parentByStudentId.has(sid)) parentByStudentId.set(sid, u);
+      }
+      const pk = normalizePhoneIndexKey(u.phone);
+      if (pk && !parentByPhoneKey.has(pk)) parentByPhoneKey.set(pk, u);
+      continue;
     }
-    return true;
-  });
+    retainedUsers.push(u);
+  }
+  store.users = retainedUsers;
+
+  const hasTeacherHints = Boolean(hints?.touchedTeacherIds);
+  const hasStudentHints = Boolean(hints?.touchedStudentIds || hints?.touchedClassIds);
 
   // Sync Teacher accounts (Temp password: AmountofpayrollFirstname)
   for (const t of bucket.teachers) {
-    const netPay = Math.max(0, t.baseSalary + t.allowances - t.deductions);
-    const tempPw = buildTeacherTempPassword(netPay, t.fullName);
-    const existing = store.users.find(
-      (u) => u.instituteId === instId && u.role === 'teacher' && u.teacherId === t.id
-    );
-
+    const existing = teacherUserByTeacherId.get(t.id);
     if (!existing) {
-      store.users.push({
+      const netPay = Math.max(0, t.baseSalary + t.allowances - t.deductions);
+      const tempPw = buildTeacherTempPassword(netPay, t.fullName);
+      const created: StoredUser = {
         id: `usr-tch-${t.id}`,
         instituteId: instId,
         displayName: t.fullName,
@@ -55,31 +99,39 @@ export function syncInstituteAccounts(
         avatarUrl: t.avatarUrl,
         mustChangePassword: true,
         createdAt: new Date().toISOString(),
-      });
+      };
+      store.users.push(created);
+      teacherUserByTeacherId.set(t.id, created);
     } else {
       existing.displayName = t.fullName;
       if (t.email) existing.email = t.email.trim().toLowerCase();
       if (t.phone) existing.phone = t.phone.trim();
       if (t.avatarUrl) existing.avatarUrl = t.avatarUrl;
-      if (existing.mustChangePassword) {
-        existing.passwordHash = hashPassword(tempPw);
+      const shouldRefreshTempPw =
+        existing.mustChangePassword &&
+        (!hasTeacherHints || Boolean(hints?.touchedTeacherIds?.has(t.id)));
+      if (shouldRefreshTempPw) {
+        const netPay = Math.max(0, t.baseSalary + t.allowances - t.deductions);
+        existing.passwordHash = hashPassword(buildTeacherTempPassword(netPay, t.fullName));
       }
     }
   }
 
+  const removedParentIds = new Set<string>();
+
   // Sync Student & Parent accounts
   for (const s of bucket.students) {
-    const cls = bucket.classes.find((c) => c.id === s.classId);
+    const cls = classById.get(s.classId);
     const classLabel = cls?.gradeLevel || cls?.name || s.section || 'Class';
     const stuPhone = (s.phone || '').trim() || (s.guardianPhone || '').trim();
-    const stuTempPw = buildStudentTempPassword(classLabel, s.rollNo, s.fullName);
+    const stuTouched =
+      !hasStudentHints ||
+      Boolean(hints?.touchedStudentIds?.has(s.id) || hints?.touchedClassIds?.has(s.classId));
 
-    const existingStu = store.users.find(
-      (u) => u.instituteId === instId && u.role === 'student' && u.studentId === s.id
-    );
-
+    const existingStu = studentUserByStudentId.get(s.id);
     if (!existingStu) {
-      store.users.push({
+      const stuTempPw = buildStudentTempPassword(classLabel, s.rollNo, s.fullName);
+      const createdStu: StoredUser = {
         id: `usr-stu-${s.id}`,
         instituteId: instId,
         displayName: s.fullName,
@@ -92,14 +144,20 @@ export function syncInstituteAccounts(
         avatarUrl: s.photoUrl,
         mustChangePassword: true,
         createdAt: new Date().toISOString(),
-      });
+      };
+      store.users.push(createdStu);
+      studentUserByStudentId.set(s.id, createdStu);
     } else {
       existingStu.displayName = s.fullName;
       existingStu.phone = stuPhone;
       if (s.photoUrl) existingStu.avatarUrl = s.photoUrl;
-      existingStu.linkedStudentIds = [s.id];
-      if (existingStu.mustChangePassword) {
-        existingStu.passwordHash = hashPassword(stuTempPw);
+      if (existingStu.linkedStudentIds.length !== 1 || existingStu.linkedStudentIds[0] !== s.id) {
+        existingStu.linkedStudentIds = [s.id];
+      }
+      if (existingStu.mustChangePassword && stuTouched) {
+        existingStu.passwordHash = hashPassword(
+          buildStudentTempPassword(classLabel, s.rollNo, s.fullName)
+        );
       }
     }
 
@@ -108,15 +166,9 @@ export function syncInstituteAccounts(
     const parentPhone = (s.guardianPhone || '').trim();
     const parentEmail = (s.guardianEmail || '').trim().toLowerCase();
     if (parentPhone || parentEmail || s.guardianName) {
-      const parentTempPw = buildParentTempPassword(classLabel, s.rollNo, parentName);
-      const linkedParent = store.users.find(
-        (u) => u.instituteId === instId && u.role === 'parent' && u.linkedStudentIds.includes(s.id)
-      );
-      const phoneMatchedParent = parentPhone
-        ? store.users.find(
-            (u) => u.instituteId === instId && u.role === 'parent' && phonesMatch(u.phone, parentPhone)
-          )
-        : undefined;
+      const linkedParent = parentByStudentId.get(s.id);
+      const parentPhoneKey = normalizePhoneIndexKey(parentPhone);
+      const phoneMatchedParent = parentPhoneKey ? parentByPhoneKey.get(parentPhoneKey) : undefined;
 
       if (linkedParent) {
         const phoneChanged = Boolean(parentPhone && !phonesMatch(linkedParent.phone, parentPhone));
@@ -127,8 +179,10 @@ export function syncInstituteAccounts(
             if (!phoneMatchedParent.linkedStudentIds.includes(s.id)) {
               phoneMatchedParent.linkedStudentIds.push(s.id);
             }
+            parentByStudentId.set(s.id, phoneMatchedParent);
           } else {
-            store.users.push({
+            const parentTempPw = buildParentTempPassword(classLabel, s.rollNo, parentName);
+            const createdParent: StoredUser = {
               id: `usr-par-${s.id}-${Date.now().toString(36)}`,
               instituteId: instId,
               displayName: parentName,
@@ -139,7 +193,10 @@ export function syncInstituteAccounts(
               linkedStudentIds: [s.id],
               mustChangePassword: true,
               createdAt: new Date().toISOString(),
-            });
+            };
+            store.users.push(createdParent);
+            parentByStudentId.set(s.id, createdParent);
+            if (parentPhoneKey) parentByPhoneKey.set(parentPhoneKey, createdParent);
           }
         } else if (linkedParent.linkedStudentIds.length <= 1) {
           if (phoneChanged && phoneMatchedParent && phoneMatchedParent.id !== linkedParent.id) {
@@ -147,13 +204,27 @@ export function syncInstituteAccounts(
             if (!phoneMatchedParent.linkedStudentIds.includes(s.id)) {
               phoneMatchedParent.linkedStudentIds.push(s.id);
             }
-            store.users = store.users.filter((u) => u.id !== linkedParent.id);
+            parentByStudentId.set(s.id, phoneMatchedParent);
+            const oldPhoneKey = normalizePhoneIndexKey(linkedParent.phone);
+            if (oldPhoneKey && parentByPhoneKey.get(oldPhoneKey)?.id === linkedParent.id) {
+              parentByPhoneKey.delete(oldPhoneKey);
+            }
+            removedParentIds.add(linkedParent.id);
           } else {
+            if (phoneChanged) {
+              const oldPhoneKey = normalizePhoneIndexKey(linkedParent.phone);
+              if (oldPhoneKey && parentByPhoneKey.get(oldPhoneKey)?.id === linkedParent.id) {
+                parentByPhoneKey.delete(oldPhoneKey);
+              }
+              if (parentPhoneKey) parentByPhoneKey.set(parentPhoneKey, linkedParent);
+            }
             linkedParent.displayName = parentName;
             if (parentEmail) linkedParent.email = parentEmail;
             linkedParent.phone = parentPhone;
-            if (linkedParent.mustChangePassword) {
-              linkedParent.passwordHash = hashPassword(parentTempPw);
+            if (linkedParent.mustChangePassword && stuTouched) {
+              linkedParent.passwordHash = hashPassword(
+                buildParentTempPassword(classLabel, s.rollNo, parentName)
+              );
             }
           }
         }
@@ -161,8 +232,10 @@ export function syncInstituteAccounts(
         if (!phoneMatchedParent.linkedStudentIds.includes(s.id)) {
           phoneMatchedParent.linkedStudentIds.push(s.id);
         }
+        parentByStudentId.set(s.id, phoneMatchedParent);
       } else {
-        store.users.push({
+        const parentTempPw = buildParentTempPassword(classLabel, s.rollNo, parentName);
+        const createdParent: StoredUser = {
           id: `usr-par-${s.id}`,
           instituteId: instId,
           displayName: parentName,
@@ -173,9 +246,16 @@ export function syncInstituteAccounts(
           linkedStudentIds: [s.id],
           mustChangePassword: true,
           createdAt: new Date().toISOString(),
-        });
+        };
+        store.users.push(createdParent);
+        parentByStudentId.set(s.id, createdParent);
+        if (parentPhoneKey) parentByPhoneKey.set(parentPhoneKey, createdParent);
       }
     }
+  }
+
+  if (removedParentIds.size > 0) {
+    store.users = store.users.filter((u) => !removedParentIds.has(u.id));
   }
 }
 
@@ -191,7 +271,11 @@ export function resetAccountToTempPassword(
   if (targetRole === 'teacher') {
     const t = bucket.teachers.find((item) => item.id === targetId);
     if (!t) return null;
-    syncInstituteAccounts(store, bucket, hashPassword);
+    syncInstituteAccounts(store, bucket, hashPassword, {
+      touchedTeacherIds: new Set([t.id]),
+      touchedStudentIds: new Set(),
+      touchedClassIds: new Set(),
+    });
     const user = store.users.find(
       (u) => u.instituteId === instId && u.role === 'teacher' && u.teacherId === t.id
     );
@@ -200,12 +284,17 @@ export function resetAccountToTempPassword(
     const tempPassword = buildTeacherTempPassword(netPay, t.fullName);
     user.passwordHash = hashPassword(tempPassword);
     user.mustChangePassword = true;
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     return { tempPassword, user };
   }
 
   const s = bucket.students.find((item) => item.id === targetId);
   if (!s) return null;
-  syncInstituteAccounts(store, bucket, hashPassword);
+  syncInstituteAccounts(store, bucket, hashPassword, {
+    touchedStudentIds: new Set([s.id]),
+    touchedTeacherIds: new Set(),
+    touchedClassIds: new Set(),
+  });
   const cls = bucket.classes.find((c) => c.id === s.classId);
   const classLabel = cls?.gradeLevel || cls?.name || s.section || 'Class';
 
@@ -217,6 +306,7 @@ export function resetAccountToTempPassword(
     const tempPassword = buildStudentTempPassword(classLabel, s.rollNo, s.fullName);
     user.passwordHash = hashPassword(tempPassword);
     user.mustChangePassword = true;
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     return { tempPassword, user };
   }
 
@@ -231,6 +321,7 @@ export function resetAccountToTempPassword(
   );
   user.passwordHash = hashPassword(tempPassword);
   user.mustChangePassword = true;
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
   return { tempPassword, user };
 }
 

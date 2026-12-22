@@ -20,7 +20,7 @@ import type {
   TimetableSlot,
 } from '../types/school';
 import { appendStudentSectionHistory } from '../utils/attendanceShards';
-import { coalesceMutationQueue, compactRecord } from '../utils/compact';
+import { coalesceMutationQueue, compactRecord, sanitizeSafeMediaUrl } from '../utils/compact';
 import { computeLetterAndGpa } from '../utils/grading';
 import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { normalizeSubjectList } from '../utils/sectionSubjects';
@@ -983,7 +983,8 @@ export function applyOptimisticMutation(
         subjects: Array.isArray(rec.subjects)
           ? normalizeSubjectList(rec.subjects.map(String))
           : existing?.subjects || [],
-        avatarUrl: rec.avatarUrl ?? existing?.avatarUrl,
+        avatarUrl:
+          rec.avatarUrl !== undefined ? sanitizeSafeMediaUrl(rec.avatarUrl) : existing?.avatarUrl,
         baseSalary: Number(rec.baseSalary ?? existing?.baseSalary ?? 50000),
         allowances: Number(rec.allowances ?? existing?.allowances ?? 0),
         deductions: Number(rec.deductions ?? existing?.deductions ?? 0),
@@ -1060,7 +1061,7 @@ export function applyOptimisticMutation(
         });
       }
       const nextPhotoUrl =
-        rec.photoUrl !== undefined ? String(rec.photoUrl).trim() || undefined : undefined;
+        rec.photoUrl !== undefined ? sanitizeSafeMediaUrl(rec.photoUrl) : undefined;
       const nextPhotoKey =
         rec.photoKey !== undefined ? String(rec.photoKey).trim() || undefined : undefined;
       const nextMonthlyFee =
@@ -1140,9 +1141,14 @@ export function applyOptimisticMutation(
     }
     case 'UPDATE_INSTITUTE': {
       const patch = p as Partial<Institute>;
+      const safePatchLogoUrl =
+        patch.logoUrl !== undefined ? sanitizeSafeMediaUrl(patch.logoUrl) : undefined;
       next.institute = {
         ...next.institute,
         ...patch,
+        ...(patch.logoUrl !== undefined
+          ? { logoUrl: safePatchLogoUrl ?? next.institute.logoUrl }
+          : {}),
         ...(Array.isArray(patch.classCatalog)
           ? { classCatalog: normalizeClassCatalog(patch.classCatalog) }
           : {}),
