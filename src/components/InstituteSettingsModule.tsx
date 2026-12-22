@@ -39,6 +39,7 @@ import type {
   ServerPushStatus,
 } from '../services/notifications';
 import { FormModal } from './FormModal';
+import { BillingAndPlansPanel } from './BillingAndPlansPanel';
 import { normalizePortalLoginAccess, type NonAdminRole } from '../utils/portalAccess';
 
 interface AuditLogEntry {
@@ -65,6 +66,9 @@ interface InstituteSettingsModuleProps {
   onUpdateInstitute: (patch: Partial<Institute>) => void;
   onUserUpdated?: (updatedUser: SessionUser, newToken?: string) => void;
   onForceSync: () => void;
+  initialSection?: 'general' | 'billing';
+  onSubscriptionSync?: (subscription: NonNullable<Institute['subscription']>) => void;
+  onOpenSuperAdmin?: () => void;
 }
 
 export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = ({
@@ -80,7 +84,14 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   onUpdateInstitute,
   onUserUpdated,
   onForceSync,
+  initialSection = 'general',
+  onSubscriptionSync,
+  onOpenSuperAdmin,
 }) => {
+  const [settingsSection, setSettingsSection] = useState<'general' | 'billing'>(initialSection);
+  useEffect(() => {
+    setSettingsSection(initialSection);
+  }, [initialSection]);
   const [showEditModal, setShowEditModal] = useState(false);
   const [name, setName] = useState(bundle.institute.name);
   const [instituteType, setInstituteType] = useState(bundle.institute.instituteType || 'School');
@@ -385,14 +396,54 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-[#E5DFD3] pb-5">
-        <p className="text-xs text-[#526071]">
-          Institution Profile · Branding & Media · Offline Sync
-        </p>
-        <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-          Institute Settings
-        </h1>
+      <div className="border-b border-[#E5DFD3] pb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#526071]">
+            Institution Profile · Branding &amp; Media · Plan &amp; Billing
+          </p>
+          <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
+            Institute Settings
+          </h1>
+        </div>
+        {isAdmin && (
+          <div className="inline-flex rounded-xl bg-[#F3EFE6] p-1">
+            <button
+              type="button"
+              onClick={() => setSettingsSection('general')}
+              className={`whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
+                settingsSection === 'general'
+                  ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
+                  : 'text-[#526071] hover:text-[#1E293B]'
+              }`}
+            >
+              General Settings
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsSection('billing')}
+              className={`whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
+                settingsSection === 'billing'
+                  ? 'bg-[#1B4332] text-[#FAF8F4]'
+                  : 'text-[#526071] hover:text-[#1E293B]'
+              }`}
+            >
+              Plan &amp; Billing
+            </button>
+          </div>
+        )}
       </div>
+
+      {isAdmin && settingsSection === 'billing' ? (
+        <BillingAndPlansPanel
+          token={token}
+          instituteName={bundle.institute.name}
+          currentStudentCount={bundle.students.length}
+          initialSubscription={bundle.institute.subscription}
+          onSubscriptionSync={onSubscriptionSync}
+          onOpenSuperAdmin={onOpenSuperAdmin}
+        />
+      ) : (
+      <>
 
       <FormModal
         open={showEditModal}
@@ -1178,6 +1229,8 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
             </div>
           </section>
         </div>
+      )}
+      </>
       )}
     </div>
   );

@@ -126,6 +126,8 @@ interface GradesAndHomeworkModuleProps {
     }
   ) => void;
   onAddSubjectToSection?: (classId: string, subjectName: string) => void;
+  onAiScanCreditsChange?: (remaining: number) => void;
+  onOpenBilling?: () => void;
 }
 
 export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = ({
@@ -146,6 +148,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   onOpenStudent,
   onQuickAdd,
   onAddSubjectToSection,
+  onAiScanCreditsChange,
+  onOpenBilling,
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const isStudent = effectiveRole === 'student';
@@ -1656,6 +1660,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           onSaveBatchGrades={onSaveBatchGrades}
           onSaveClassTestAndGrades={onSaveClassTestAndGrades}
           onNotify={(msg) => setTestNotice(msg)}
+          onAiScanCreditsChange={onAiScanCreditsChange}
+          onOpenBilling={onOpenBilling}
         />
       )}
 

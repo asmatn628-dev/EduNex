@@ -61,6 +61,8 @@ interface MarkSheetsTabProps {
     notice: string
   ) => void;
   onNotify?: (message: string) => void;
+  onAiScanCreditsChange?: (remaining: number) => void;
+  onOpenBilling?: () => void;
 }
 
 const TERM_OPTIONS = ['Term 1', 'Term 2', 'Term 3', 'Final Term'] as const;
@@ -159,9 +161,18 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
   onSaveBatchGrades,
   onSaveClassTestAndGrades,
   onNotify,
+  onAiScanCreditsChange,
+  onOpenBilling,
 }) => {
   const { settings: pdfSettings, openPdfDesigner } = usePdfDesign();
   const [mode, setMode] = useState<'print' | 'scan'>('print');
+  const [aiCreditsOverride, setAiCreditsOverride] = useState<number | null>(null);
+  const aiScanCredits =
+    aiCreditsOverride ?? Math.max(0, Math.floor(bundle.institute.subscription?.aiScanCredits ?? 0));
+
+  React.useEffect(() => {
+    setAiCreditsOverride(null);
+  }, [bundle.institute.subscription?.aiScanCredits]);
 
   const { classOptions, sectionOptions } = useMemo(
     () => buildMarksheetScopeOptions(bundle.classes, bundle.institute.classCatalog),
@@ -547,10 +558,21 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
+        code?: string;
+        remainingAiScanCredits?: number;
         detected?: DetectedMarksheetPayload;
       };
 
+      if (typeof data.remainingAiScanCredits === 'number') {
+        setAiCreditsOverride(data.remainingAiScanCredits);
+        onAiScanCreditsChange?.(data.remainingAiScanCredits);
+      }
+
       if (!res.ok || !data.detected) {
+        if (res.status === 402 || data.code === 'NO_AI_SCAN_CREDITS') {
+          setAiCreditsOverride(0);
+          onAiScanCreditsChange?.(0);
+        }
         throw new Error(data.error || `Scan failed (${res.status}). Please try again.`);
       }
 
@@ -1855,24 +1877,37 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={isDetecting || !scope || selectedSubjects.length === 0}
-                  onClick={() => void handleDetectMarks()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
-                >
-                  {isDetecting ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Reading Marks...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ScanLine className="w-3.5 h-3.5" />
-                      <span>Detect Handwritten Marks</span>
-                    </>
-                  )}
-                </button>
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-[#526071] px-2.5 py-2 rounded-lg border border-[#E5DFD3] bg-white">
+                  {aiScanCredits} {aiScanCredits === 1 ? 'credit' : 'credits'} left
+                </span>
+                {aiScanCredits <= 0 && onOpenBilling ? (
+                  <button
+                    type="button"
+                    onClick={onOpenBilling}
+                    className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    <span>Buy AI Scan Pack</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isDetecting || !scope || selectedSubjects.length === 0 || aiScanCredits <= 0}
+                    onClick={() => void handleDetectMarks()}
+                    className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
+                  >
+                    {isDetecting ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Reading Marks...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ScanLine className="w-3.5 h-3.5" />
+                        <span>Detect Handwritten Marks</span>
+                      </>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={isDetecting}
@@ -1883,6 +1918,23 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                   <span>Remove</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {aiScanCredits <= 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+              <span>
+                <strong>0 AI Scan credits remaining.</strong> Manual mark sheets and printed templates stay free. Purchase an AI Scan Pack to scan handwritten sheets.
+              </span>
+              {onOpenBilling && (
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="whitespace-nowrap shrink-0 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                >
+                  Buy AI Scan Pack
+                </button>
+              )}
             </div>
           )}
 

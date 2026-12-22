@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Users,
   Wallet,
   WifiOff,
@@ -59,6 +60,7 @@ import {
   savePendingQueue,
   saveSavedSession,
 } from './services/offlineSync';
+import { isProDesignActive, normalizeSubscription } from './utils/billing';
 import type {
   Institute,
   InstituteBundle,
@@ -147,6 +149,11 @@ const PayrollModule = React.lazy(() =>
 const StudentCardsModule = React.lazy(() =>
   import('./components/StudentCardsModule').then((m) => ({ default: m.StudentCardsModule }))
 );
+const SuperAdminBillingPanel = React.lazy(() =>
+  import('./components/SuperAdminBillingPanel').then((m) => ({
+    default: m.SuperAdminBillingPanel,
+  }))
+);
 
 function ModuleLoadingFallback() {
   return (
@@ -174,7 +181,8 @@ type NavTab =
   | 'fees'
   | 'payroll'
   | 'calendar'
-  | 'settings';
+  | 'settings'
+  | 'super_admin';
 
 const VALID_TABS: NavTab[] = [
   'overview',
@@ -190,6 +198,7 @@ const VALID_TABS: NavTab[] = [
   'payroll',
   'calendar',
   'settings',
+  'super_admin',
 ];
 
 export default function App() {
@@ -209,6 +218,8 @@ export default function App() {
       ? loadPendingQueue(initialSession.user.instituteId, initialSession.user.id)
       : []
   );
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'general' | 'billing'>('general');
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     if (typeof window !== 'undefined') {
       const urlTab = new URLSearchParams(window.location.search).get('tab') as NavTab | null;
@@ -892,9 +903,15 @@ export default function App() {
             token?: string;
             user?: SessionUser;
             institute?: Institute;
+            isSuperAdmin?: boolean;
+            isOwnerSession?: boolean;
             parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
           } | null;
           if (!data?.user) return;
+          setIsSuperAdmin(Boolean(data.isSuperAdmin));
+          if (data.isOwnerSession) {
+            setActiveTab('super_admin');
+          }
           restoreSessionPayload({
             token: data.token || restored.token,
             user: data.user,
@@ -923,6 +940,8 @@ export default function App() {
               token?: string;
               user?: SessionUser;
               institute?: Institute;
+              isSuperAdmin?: boolean;
+              isOwnerSession?: boolean;
               parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
             } | null;
             if (
@@ -931,6 +950,10 @@ export default function App() {
               cookieData?.token &&
               !explicitLogoutRef.current
             ) {
+              setIsSuperAdmin(Boolean(cookieData.isSuperAdmin));
+              if (cookieData.isOwnerSession) {
+                setActiveTab('super_admin');
+              }
               restoreSessionPayload({
                 token: cookieData.token,
                 user: cookieData.user,
@@ -1453,6 +1476,8 @@ export default function App() {
     user: SessionUser;
     institute: Institute;
     authMode?: 'firebase' | 'server';
+    isSuperAdmin?: boolean;
+    isOwnerSession?: boolean;
     parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
   }) => {
     explicitLogoutRef.current = false;
@@ -1464,6 +1489,7 @@ export default function App() {
     setToken(payload.token);
     tokenRef.current = payload.token;
     setUser(payload.user);
+    setIsSuperAdmin(Boolean(payload.isSuperAdmin));
     if (Array.isArray(payload.parentFamilyInstitutes)) {
       setParentFamilyInstitutes(payload.parentFamilyInstitutes);
       parentFamilyLoadedKeyRef.current = `${payload.user.instituteId}:${payload.user.id}`;
@@ -1474,13 +1500,14 @@ export default function App() {
       parentFamilyLoadedKeyRef.current = null;
     }
     setPreviewRole(null);
-    navigateToTab('overview', { resetHistory: true });
+    const targetTab: NavTab = payload.isOwnerSession ? 'super_admin' : 'overview';
+    navigateToTab(targetTab, { resetHistory: true });
     saveSavedSession({
       token: payload.token,
       user: payload.user,
       institute: payload.institute,
       authMode: nextMode,
-      activeTab: 'overview',
+      activeTab: targetTab,
       savedAt: new Date().toISOString(),
     });
 
@@ -2390,9 +2417,44 @@ export default function App() {
       icon: Settings,
       roles: ['admin'],
     },
+    ...(isSuperAdmin
+      ? [
+          {
+            id: 'super_admin' as NavTab,
+            label: 'Platform Billing',
+            group: 'Administration' as const,
+            icon: ShieldCheck,
+            roles: ['admin', 'teacher', 'parent', 'student'] as UserRole[],
+          },
+        ]
+      : []),
   ];
 
-  const visibleNav = navItems.filter((n) => n.roles.includes(effectiveRole));
+  const openBillingSettings = () => {
+    setSettingsSection('billing');
+    setActiveTab('settings');
+  };
+
+  const applySubscriptionToBundle = (nextSub: NonNullable<Institute['subscription']>) => {
+    setBundle((prev) => {
+      if (!prev) return prev;
+      const updated: InstituteBundle = {
+        ...prev,
+        institute: {
+          ...prev.institute,
+          subscription: nextSub,
+        },
+      };
+      bundleRef.current = updated;
+      saveCachedBundle(updated.institute.id, user.id, updated);
+      return updated;
+    });
+  };
+
+  const isOwnerOnlySession = user.instituteId === '__platform_owner__';
+  const visibleNav = isOwnerOnlySession
+    ? navItems.filter((n) => n.id === 'super_admin')
+    : navItems.filter((n) => n.roles.includes(effectiveRole));
   const navGroups: Array<'Daily Workspace' | 'Records & Academics' | 'Administration'> = [
     'Daily Workspace',
     'Records & Academics',
@@ -2404,7 +2466,11 @@ export default function App() {
   const roleLabel = `${effectiveRole.charAt(0).toUpperCase()}${effectiveRole.slice(1)}`;
 
   return (
-    <PdfDesignProvider instituteName={bundle.institute.name}>
+    <PdfDesignProvider
+      instituteName={bundle.institute.name}
+      proDesignActive={isProDesignActive(bundle.institute.subscription)}
+      onOpenBilling={effectiveRole === 'admin' ? openBillingSettings : undefined}
+    >
     <div
       key={`workspace-${user.id}`}
       className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col lg:flex-row animate-fade-in"
@@ -3071,6 +3137,11 @@ export default function App() {
                 effectiveRole={effectiveRole}
                 token={token}
                 focusedStudentId={focusedStudentId}
+                onOpenBilling={effectiveRole === 'admin' ? openBillingSettings : undefined}
+                onAiScanCreditsChange={(remaining) => {
+                  const baseSub = normalizeSubscription(bundle.institute.subscription);
+                  applySubscriptionToBundle({ ...baseSub, aiScanCredits: remaining });
+                }}
                 onSaveGrade={(g) => enqueueMutation('UPSERT_GRADE', g, 'Grade recorded.')}
                 onSaveBatchGrades={(entries) =>
                   enqueueMutation(
@@ -3353,6 +3424,16 @@ export default function App() {
                   showToast('Password updated successfully.');
                 }}
                 onForceSync={() => flushSyncQueue(token, user, undefined, undefined, true)}
+                initialSection={settingsSection}
+                onSubscriptionSync={applySubscriptionToBundle}
+                onOpenSuperAdmin={isSuperAdmin ? () => setActiveTab('super_admin') : undefined}
+              />
+            )}
+
+            {activeTab === 'super_admin' && isSuperAdmin && (
+              <SuperAdminBillingPanel
+                token={token}
+                onSubscriptionChanged={() => flushSyncQueue(token, user, undefined, undefined, true)}
               />
             )}
             </Suspense>
@@ -3461,6 +3542,7 @@ export default function App() {
         onClose={() => setQuickAddState(null)}
         onEnqueueMutation={enqueueMutation}
         onCreated={(result) => quickAddState?.onCreated(result)}
+        onOpenBilling={effectiveRole === 'admin' ? openBillingSettings : undefined}
       />
 
       {/* Global Save / Delete Confirmation Modal */}

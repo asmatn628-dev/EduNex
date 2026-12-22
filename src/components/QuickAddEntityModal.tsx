@@ -47,6 +47,7 @@ import {
   getGuardianRelationLabel,
   type GuardianRelation,
 } from '../utils/studentIdentity';
+import { canAddNewStudents } from '../utils/billing';
 
 export type QuickAddEntityMode = 'class' | 'section' | 'teacher' | 'student';
 
@@ -73,6 +74,7 @@ export interface QuickAddEntityModalProps {
     onConfirmed?: () => void
   ) => void;
   onCreated: (result: QuickAddCreatedResult) => void;
+  onOpenBilling?: () => void;
 }
 
 export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
@@ -85,6 +87,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   onClose,
   onEnqueueMutation,
   onCreated,
+  onOpenBilling,
 }) => {
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
   useBodyScrollLock(mounted);
@@ -105,6 +108,11 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const orderedClasses = useMemo(
     () => getOrderedClassLabels(bundle.institute.classCatalog, bundle.classes),
     [bundle.institute.classCatalog, bundle.classes]
+  );
+
+  const studentLimitCheck = useMemo(
+    () => canAddNewStudents(bundle.institute.subscription, bundle.students.length, 1),
+    [bundle.institute.subscription, bundle.students.length]
   );
 
   // Class mode state
@@ -401,6 +409,9 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
     }
 
     if (mode === 'student') {
+      if (!studentLimitCheck.allowed) {
+        return;
+      }
       const fullName = stuFullName.trim();
       const pickedClass = bundle.classes.find((c) => c.id === stuClassId);
       if (!fullName || !pickedClass || !stuRollValidation.valid) return;
@@ -1048,6 +1059,32 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
           {activeMode === 'student' && (
             <div className="space-y-3">
+              {!studentLimitCheck.allowed && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-amber-950">
+                      Student Limit Reached ({studentLimitCheck.currentCount}/{studentLimitCheck.limit})
+                    </div>
+                    <div className="text-[11px] text-amber-900 mt-0.5">
+                      {studentLimitCheck.isExpiredPaidPlan
+                        ? 'Your paid plan has expired and reverted to the 50-student limit. Existing records stay readable and editable.'
+                        : 'Your Free plan includes up to 50 students. Existing records stay readable and editable.'}
+                    </div>
+                  </div>
+                  {onOpenBilling && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenBilling();
+                      }}
+                      className="whitespace-nowrap shrink-0 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4]"
+                    >
+                      Upgrade Plan
+                    </button>
+                  )}
+                </div>
+              )}
               {bundle.classes.length === 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                   No classes or sections yet — use <strong>+ Add Class...</strong> and{' '}
@@ -1446,7 +1483,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                 (activeMode === 'section' && (!secGradeLevel.trim() || !secSection.trim())) ||
                 (activeMode === 'teacher' && (!tchFullName.trim() || !tchPhone.trim())) ||
                 (activeMode === 'student' &&
-                  (!stuFullName.trim() ||
+                  (!studentLimitCheck.allowed ||
+                    !stuFullName.trim() ||
                     !stuClassId ||
                     Boolean(stuRollNo.trim() && !stuRollValidation.valid)))
               }

@@ -42,6 +42,7 @@ import { buildCredentialStatuses } from './accountSync.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData.ts';
 import { applyApprovedLeaveToAttendance } from '../src/utils/leaveAttendance.ts';
 import { getCanonicalPhoneKey, phonesMatch } from '../src/utils/credentials.ts';
+import { canAddNewStudents } from '../src/utils/billing.ts';
 import { isKeyOwnedByInstitute } from '../R2/r2Client.ts';
 import {
   allocateFamilyPayment,
@@ -1085,6 +1086,19 @@ export function applyInstituteMutation(
         if (!rec.fullName || !rec.classId) return;
         const id = resolveMutationEntityId(rec.id, 'stu');
         const existing = bucket.students.find((s) => s.id === id);
+        if (!existing) {
+          const limitCheck = canAddNewStudents(
+            bucket.institute.subscription,
+            bucket.students.length,
+            1
+          );
+          if (!limitCheck.allowed) {
+            throw new Error(
+              limitCheck.reason ||
+                'Student limit reached. Upgrade your plan in Settings -> Plan & Billing to add more students.'
+            );
+          }
+        }
         const nextPhotoKey =
           rec.photoKey !== undefined
             ? assertOwnedR2Key(rec.photoKey, bucket.institute.id, 'student photo')

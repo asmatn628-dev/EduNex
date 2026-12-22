@@ -1,0 +1,237 @@
+export type PlanId = 'free' | 'standard' | 'growth' | 'unlimited';
+
+export type BillingCycle = 'none' | '3m' | '6m' | '12m';
+
+export type PaymentMethod = 'jazzcash' | 'easypaisa' | 'bank';
+
+export type BillingRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PlanPricing {
+  '3m': number;
+  '6m': number;
+  '12m': number;
+}
+
+export interface BasePlanConfig {
+  id: PlanId;
+  name: string;
+  tagline: string;
+  /** Maximum active students allowed; null means unlimited. */
+  studentLimit: number | null;
+  pricing: PlanPricing;
+  features: string[];
+}
+
+export interface SmsPackConfig {
+  id: string;
+  label: string;
+  credits: number;
+  pricePkr: number;
+}
+
+export interface AiScanPackConfig {
+  id: string;
+  label: string;
+  credits: number;
+  pricePkr: number;
+}
+
+export interface ProDesignPricing {
+  name: string;
+  tagline: string;
+  pricing: PlanPricing;
+  features: string[];
+}
+
+export interface PaymentAccountConfig {
+  method: PaymentMethod;
+  label: string;
+  accountTitle: string;
+  accountNumber: string;
+  bankName?: string;
+  iban?: string;
+  instructions?: string;
+}
+
+export interface PlatformBillingConfig {
+  currency: 'PKR';
+  freeStudentLimit: number;
+  plans: BasePlanConfig[];
+  smsPacks: SmsPackConfig[];
+  aiScanPacks: AiScanPackConfig[];
+  proDesign: ProDesignPricing;
+  paymentAccounts: PaymentAccountConfig[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface InstituteSubscription {
+  planId: PlanId;
+  /** Active student limit snapshot for the active plan; null = unlimited. */
+  studentLimit: number | null;
+  /** ISO date string when the paid base plan expires; null for free/never. */
+  expiresAt: string | null;
+  /** ISO date string when Pro Design add-on expires; null if inactive. */
+  proDesignExpiresAt: string | null;
+  /** Prepaid SMS alert credits (never expire). */
+  smsCredits: number;
+  /** Prepaid AI mark sheet scan credits (never expire). */
+  aiScanCredits: number;
+  /** Cumulative SMS credits issued across approved orders/overrides. */
+  totalSmsCreditsIssued?: number;
+  /** Cumulative AI scan credits issued across approved orders/overrides. */
+  totalAiScanCreditsIssued?: number;
+  /** Optional last approved billing cycle metadata. */
+  lastBillingCycle?: BillingCycle;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface BillingQuoteInput {
+  /** Base plan to purchase/renew, or null for add-on-only order. */
+  planId: Exclude<PlanId, 'free'> | null;
+  /** Billing cycle for base plan and/or Pro Design add-on. */
+  billingCycle: BillingCycle;
+  /** Optional prepaid SMS pack ID. */
+  smsPackId: string | null;
+  /** Whether to purchase/renew Pro Design add-on for `billingCycle`. */
+  includeProDesign: boolean;
+  /** Optional prepaid AI mark sheet scan pack ID. */
+  aiScanPackId: string | null;
+}
+
+export interface BillingQuoteSummary {
+  planId: Exclude<PlanId, 'free'> | null;
+  planName: string | null;
+  billingCycle: BillingCycle;
+  months: number;
+  baseAmountPkr: number;
+  smsPackId: string | null;
+  smsCreditsAdded: number;
+  smsAmountPkr: number;
+  includeProDesign: boolean;
+  proDesignMonths: number;
+  proDesignAmountPkr: number;
+  aiScanPackId: string | null;
+  aiScanCreditsAdded: number;
+  aiScanAmountPkr: number;
+  totalAmountPkr: number;
+  isEmpty: boolean;
+}
+
+export interface BillingPaymentRequest {
+  id: string;
+  instituteId: string;
+  instituteName: string;
+  instituteCode: string;
+  submittedByUserId: string;
+  submittedByName: string;
+  submittedByEmail?: string;
+  quote: BillingQuoteSummary;
+  paymentMethod: PaymentMethod;
+  transactionRef: string;
+  senderName: string;
+  senderPhone?: string;
+  note?: string;
+  proofKey?: string;
+  proofMimeType?: string;
+  proofFileName?: string;
+  status: BillingRequestStatus;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedByEmail?: string;
+  rejectionReason?: string;
+  appliedSubscription?: InstituteSubscription;
+}
+
+export interface StudentLimitCheck {
+  allowed: boolean;
+  limit: number | null;
+  currentCount: number;
+  remaining: number | null;
+  isExpiredPaidPlan: boolean;
+  effectivePlanId: PlanId;
+  reason?: string;
+}
+
+export interface BillingInstituteSummary {
+  instituteId: string;
+  name: string;
+  code: string;
+  instituteType?: string;
+  academicYear?: string;
+  email?: string;
+  phone?: string;
+  createdAt?: string;
+  studentCount: number;
+  teacherCount: number;
+  classCount: number;
+  effectiveStudentLimit: number | null;
+  proDesignActive: boolean;
+  isExpiredPaidPlan: boolean;
+  subscription: InstituteSubscription;
+  pendingRequestCount: number;
+  lastUpdatedAt?: string;
+}
+
+export interface BillingOverviewStats {
+  pendingRequests: number;
+  approvedRequests: number;
+  rejectedRequests: number;
+  activePaidInstitutes: number;
+  totalInstitutes: number;
+  totalStudents: number;
+  totalTeachers: number;
+  totalClasses: number;
+  estimatedMrrPkr: number;
+  totalApprovedRevenuePkr: number;
+  totalSmsCreditsIssued: number;
+  totalAiScanCreditsIssued: number;
+}
+
+export interface OwnerInstituteDetails {
+  instituteId: string;
+  name: string;
+  code: string;
+  instituteType: string;
+  academicYear?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  createdAt?: string;
+  counts: {
+    students: number;
+    teachers: number;
+    classes: number;
+    subjects: number;
+    attendanceRecords: number;
+    classTests: number;
+    grades: number;
+    announcements: number;
+    calendarEvents: number;
+    feeInvoices: number;
+    payrollRecords: number;
+  };
+  fees: {
+    totalBilledPkr: number;
+    totalCollectedPkr: number;
+    totalPendingPkr: number;
+    paidCount: number;
+    unpaidOrPartialCount: number;
+  };
+  classes: Array<{
+    id: string;
+    name: string;
+    gradeLevel: string;
+    section: string;
+    studentCount: number;
+  }>;
+  teachers: Array<{
+    id: string;
+    fullName: string;
+    phone?: string;
+    email?: string;
+    subjectFocus?: string;
+  }>;
+  subscription: InstituteSubscription;
+}

@@ -63,6 +63,8 @@ interface AuthGateProps {
     user: SessionUser;
     institute: Institute;
     authMode?: 'firebase' | 'server';
+    isSuperAdmin?: boolean;
+    isOwnerSession?: boolean;
     parentFamilyInstitutes?: ParentFamilyInstituteSummary[];
   }) => void;
 }
@@ -454,6 +456,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           user: data.user,
           institute: data.institute,
           authMode: 'server',
+          isSuperAdmin: Boolean(data.isSuperAdmin),
+          isOwnerSession: Boolean(data.isOwnerSession),
         });
         return;
       }

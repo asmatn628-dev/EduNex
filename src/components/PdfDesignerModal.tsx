@@ -21,6 +21,8 @@ interface PdfDesignerModalProps {
   onSaveSettings: (next: PdfDesignSettings) => void;
   contextTitle?: string;
   instituteName?: string;
+  proDesignActive?: boolean;
+  onOpenBilling?: () => void;
   onExportNow?: (activeSettings: PdfDesignSettings) => void;
 }
 
@@ -42,6 +44,8 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
   onSaveSettings,
   contextTitle,
   instituteName = 'EduNex Campus',
+  proDesignActive = false,
+  onOpenBilling,
   onExportNow,
 }) => {
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(isOpen, 180);
@@ -96,12 +100,27 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
     }));
   };
 
+  const isProLocked = draft.mode === 'pro' && !proDesignActive;
+
+  const handleUnlockClick = () => {
+    onClose();
+    onOpenBilling?.();
+  };
+
   const handleSave = () => {
+    if (isProLocked) {
+      handleUnlockClick();
+      return;
+    }
     onSaveSettings(draft);
     onClose();
   };
 
   const handleExport = () => {
+    if (isProLocked) {
+      handleUnlockClick();
+      return;
+    }
     onSaveSettings(draft);
     onExportNow?.(draft);
     onClose();
@@ -191,6 +210,28 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                 </button>
               </div>
             </div>
+
+            {isProLocked && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-amber-950">
+                    Pro Design Add-On Required
+                  </div>
+                  <div className="text-[11px] text-amber-900 mt-0.5">
+                    You can preview custom palettes and layouts freely. Unlock Pro Design in Plan &amp; Billing to save or export Pro PDFs.
+                  </div>
+                </div>
+                {onOpenBilling && (
+                  <button
+                    type="button"
+                    onClick={handleUnlockClick}
+                    className="whitespace-nowrap shrink-0 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    Unlock Pro Design
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Multi-Color Palettes */}
             <div className="space-y-2.5">
@@ -1028,22 +1069,46 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleSave}
-              className="rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B]"
-            >
-              Save Default
-            </button>
-            {onExportNow && (
-              <button
-                type="button"
-                onClick={handleExport}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                <span>{draft.mode === 'pro' ? 'Export Pro PDF' : 'Export Standard PDF'}</span>
-              </button>
+            {isProLocked ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, mode: 'standard' }))}
+                  className="whitespace-nowrap shrink-0 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B]"
+                >
+                  Use Free Standard
+                </button>
+                {onOpenBilling && (
+                  <button
+                    type="button"
+                    onClick={handleUnlockClick}
+                    className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Unlock Pro Design</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  className="whitespace-nowrap shrink-0 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2 text-xs font-semibold text-[#1E293B]"
+                >
+                  Save Default
+                </button>
+                {onExportNow && (
+                  <button
+                    type="button"
+                    onClick={handleExport}
+                    className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4]"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>{draft.mode === 'pro' ? 'Export Pro PDF' : 'Export Standard PDF'}</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

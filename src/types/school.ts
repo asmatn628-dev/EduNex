@@ -44,6 +44,8 @@ export interface PortalLoginAccess {
   student?: boolean;
 }
 
+import type { InstituteSubscription } from './billing';
+
 export interface Institute {
   id: string;
   name: string;
@@ -59,6 +61,7 @@ export interface Institute {
   classCatalog?: string[];
   classDefaultFees?: Record<string, number>;
   portalLoginAccess?: PortalLoginAccess;
+  subscription?: InstituteSubscription;
   createdAt: string;
 }
 

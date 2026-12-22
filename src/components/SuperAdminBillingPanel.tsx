@@ -1,0 +1,1525 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  Edit3,
+  Eye,
+  Loader2,
+  RefreshCw,
+  Save,
+  Search,
+  ShieldCheck,
+  X,
+  XCircle,
+} from 'lucide-react';
+import type {
+  BillingInstituteSummary,
+  BillingOverviewStats,
+  BillingPaymentRequest,
+  BillingRequestStatus,
+  InstituteSubscription,
+  OwnerInstituteDetails,
+  PlanId,
+  PlatformBillingConfig,
+} from '../types/billing';
+import {
+  DEFAULT_PLATFORM_BILLING_CONFIG,
+  formatCycleLabel,
+  formatPkr,
+} from '../utils/billing';
+
+interface OverviewResponse {
+  stats: BillingOverviewStats;
+  config: PlatformBillingConfig;
+  requests: BillingPaymentRequest[];
+  institutes: BillingInstituteSummary[];
+}
+
+interface SuperAdminBillingPanelProps {
+  token: string | null;
+  onSubscriptionChanged?: () => void;
+}
+
+type AdminSubTab = 'requests' | 'institutes' | 'config';
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-PK', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatOrderLabel(req: BillingPaymentRequest): string {
+  const parts: string[] = [];
+  if (req.quote.planName) {
+    parts.push(`${req.quote.planName} (${formatCycleLabel(req.quote.billingCycle)})`);
+  }
+  if (req.quote.includeProDesign) {
+    parts.push(`Pro Design (${req.quote.proDesignMonths} mo)`);
+  }
+  if (req.quote.smsCreditsAdded > 0) {
+    parts.push(`${req.quote.smsCreditsAdded.toLocaleString('en-PK')} SMS`);
+  }
+  if (req.quote.aiScanCreditsAdded > 0) {
+    parts.push(`${req.quote.aiScanCreditsAdded.toLocaleString('en-PK')} AI Scans`);
+  }
+  return parts.join(' + ') || 'Add-On Order';
+}
+
+function toDateInputValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+}
+
+export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
+  token,
+  onSubscriptionChanged,
+}) => {
+  const [subTab, setSubTab] = useState<AdminSubTab>('institutes');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [stats, setStats] = useState<BillingOverviewStats>({
+    pendingRequests: 0,
+    approvedRequests: 0,
+    rejectedRequests: 0,
+    activePaidInstitutes: 0,
+    totalInstitutes: 0,
+    totalStudents: 0,
+    totalTeachers: 0,
+    totalClasses: 0,
+    estimatedMrrPkr: 0,
+    totalApprovedRevenuePkr: 0,
+    totalSmsCreditsIssued: 0,
+    totalAiScanCreditsIssued: 0,
+  });
+  const [requests, setRequests] = useState<BillingPaymentRequest[]>([]);
+  const [institutes, setInstitutes] = useState<BillingInstituteSummary[]>([]);
+  const [configDraft, setConfigDraft] = useState<PlatformBillingConfig>(
+    DEFAULT_PLATFORM_BILLING_CONFIG,
+  );
+
+  // Filters
+  const [statusFilter, setStatusFilter] = useState<'all' | BillingRequestStatus>('pending');
+  const [search, setSearch] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Proof modal
+  const [proofRequest, setProofRequest] = useState<BillingPaymentRequest | null>(null);
+  const [proofBlobUrl, setProofBlobUrl] = useState<string | null>(null);
+  const [proofMime, setProofMime] = useState<string>('');
+  const [loadingProof, setLoadingProof] = useState(false);
+  const [proofError, setProofError] = useState<string | null>(null);
+
+  // Reject modal
+  const [rejectTarget, setRejectTarget] = useState<BillingPaymentRequest | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  // Institute override modal
+  const [overrideTarget, setOverrideTarget] = useState<BillingInstituteSummary | null>(null);
+  const [overridePlanId, setOverridePlanId] = useState<PlanId>('free');
+  const [overrideLimit, setOverrideLimit] = useState<string>('50');
+  const [overrideUnlimited, setOverrideUnlimited] = useState(false);
+  const [overrideExpiry, setOverrideExpiry] = useState('');
+  const [overrideProExpiry, setOverrideProExpiry] = useState('');
+  const [overrideSmsDelta, setOverrideSmsDelta] = useState('0');
+  const [overrideAiDelta, setOverrideAiDelta] = useState('0');
+  const [savingOverride, setSavingOverride] = useState(false);
+
+  // Config save state
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  // Major data details modal
+  const [detailsTarget, setDetailsTarget] = useState<BillingInstituteSummary | null>(null);
+  const [detailsData, setDetailsData] = useState<OwnerInstituteDetails | null>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+
+  const openDetailsModal = async (inst: BillingInstituteSummary) => {
+    setDetailsTarget(inst);
+    setDetailsData(null);
+    setDetailsError(null);
+    setLoadingDetails(true);
+    try {
+      const res = await fetch(
+        `/api/super-admin/institutes/${encodeURIComponent(inst.instituteId)}/details`,
+        { headers: authHeaders },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        details?: OwnerInstituteDetails;
+        error?: string;
+      };
+      if (!res.ok || !data.details) {
+        throw new Error(data.error || 'Could not load institute details.');
+      }
+      setDetailsData(data.details);
+    } catch (err) {
+      setDetailsError(err instanceof Error ? err.message : 'Unable to load institute details.');
+    } finally {
+      setLoadingDetails(false);
+    }
+  };
+
+  const authHeaders = useMemo<Record<string, string>>(() => {
+    const h: Record<string, string> = {};
+    if (token) h.Authorization = `Bearer ${token}`;
+    return h;
+  }, [token]);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/super-admin/billing/overview', { headers: authHeaders });
+      const data = (await res.json().catch(() => ({}))) as Partial<OverviewResponse> & {
+        error?: string;
+      };
+      if (!res.ok || !data.stats || !data.config) {
+        throw new Error(data.error || 'Unable to load Super Admin billing overview.');
+      }
+      setStats(data.stats);
+      setRequests(Array.isArray(data.requests) ? data.requests : []);
+      setInstitutes(Array.isArray(data.institutes) ? data.institutes : []);
+      setConfigDraft(data.config);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load billing overview.');
+    } finally {
+      setLoading(false);
+    }
+  }, [authHeaders]);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  useEffect(() => {
+    return () => {
+      if (proofBlobUrl) URL.revokeObjectURL(proofBlobUrl);
+    };
+  }, [proofBlobUrl]);
+
+  const openProofViewer = async (req: BillingPaymentRequest) => {
+    setProofRequest(req);
+    setProofError(null);
+    if (proofBlobUrl) {
+      URL.revokeObjectURL(proofBlobUrl);
+      setProofBlobUrl(null);
+    }
+    if (!req.proofKey) {
+      setProofError('No receipt file was attached to this request.');
+      return;
+    }
+    setLoadingProof(true);
+    try {
+      const res = await fetch(`/api/super-admin/billing/proof/${encodeURIComponent(req.id)}`, {
+        headers: authHeaders,
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Could not load receipt file.');
+      }
+      const blob = await res.blob();
+      setProofMime(blob.type || req.proofMimeType || 'image/png');
+      setProofBlobUrl(URL.createObjectURL(blob));
+    } catch (err) {
+      setProofError(err instanceof Error ? err.message : 'Could not fetch receipt proof.');
+    } finally {
+      setLoadingProof(false);
+    }
+  };
+
+  const closeProofViewer = () => {
+    setProofRequest(null);
+    if (proofBlobUrl) {
+      URL.revokeObjectURL(proofBlobUrl);
+      setProofBlobUrl(null);
+    }
+  };
+
+  const handleApprove = async (req: BillingPaymentRequest) => {
+    setBusyId(req.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/super-admin/billing/requests/${encodeURIComponent(req.id)}/approve`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Approval failed.');
+      }
+      setNotice(`Approved ${req.instituteName} (${formatPkr(req.quote.totalAmountPkr)}).`);
+      if (proofRequest?.id === req.id) closeProofViewer();
+      await loadOverview();
+      onSubscriptionChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Approval failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRejectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    setBusyId(rejectTarget.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/super-admin/billing/requests/${encodeURIComponent(rejectTarget.id)}/reject`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({ reason: rejectReason.trim() }),
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Rejection failed.');
+      }
+      setNotice(`Rejected payment request for ${rejectTarget.instituteName}.`);
+      setRejectTarget(null);
+      setRejectReason('');
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Rejection failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openOverrideModal = (inst: BillingInstituteSummary) => {
+    setOverrideTarget(inst);
+    setOverridePlanId(inst.subscription.planId);
+    setOverrideUnlimited(inst.subscription.studentLimit === null);
+    setOverrideLimit(
+      inst.subscription.studentLimit === null ? '' : String(inst.subscription.studentLimit),
+    );
+    setOverrideExpiry(toDateInputValue(inst.subscription.expiresAt));
+    setOverrideProExpiry(toDateInputValue(inst.subscription.proDesignExpiresAt));
+    setOverrideSmsDelta('0');
+    setOverrideAiDelta('0');
+  };
+
+  const handleSaveOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!overrideTarget) return;
+    setSavingOverride(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const body: {
+        planId: PlanId;
+        studentLimit: number | null;
+        expiresAt: string | null;
+        proDesignExpiresAt: string | null;
+        smsCreditsDelta?: number;
+        aiScanCreditsDelta?: number;
+      } = {
+        planId: overridePlanId,
+        studentLimit: overrideUnlimited
+          ? null
+          : Math.max(1, Number(overrideLimit) || configDraft.freeStudentLimit),
+        expiresAt: overrideExpiry ? new Date(`${overrideExpiry}T23:59:59.000Z`).toISOString() : null,
+        proDesignExpiresAt: overrideProExpiry
+          ? new Date(`${overrideProExpiry}T23:59:59.000Z`).toISOString()
+          : null,
+      };
+      const smsDelta = Math.round(Number(overrideSmsDelta) || 0);
+      const aiDelta = Math.round(Number(overrideAiDelta) || 0);
+      if (smsDelta !== 0) body.smsCreditsDelta = smsDelta;
+      if (aiDelta !== 0) body.aiScanCreditsDelta = aiDelta;
+
+      const res = await fetch(
+        `/api/super-admin/billing/institutes/${encodeURIComponent(overrideTarget.instituteId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify(body),
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        subscription?: InstituteSubscription;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update institute subscription.');
+      }
+      setNotice(`Updated subscription for ${overrideTarget.name}.`);
+      setOverrideTarget(null);
+      await loadOverview();
+      onSubscriptionChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save override.');
+    } finally {
+      setSavingOverride(false);
+    }
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/super-admin/billing/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify(configDraft),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        config?: PlatformBillingConfig;
+        error?: string;
+      };
+      if (!res.ok || !data.config) {
+        throw new Error(data.error || 'Unable to save billing configuration.');
+      }
+      setConfigDraft(data.config);
+      setNotice('Updated payment accounts and PKR pricing catalog.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save configuration.');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const filteredRequests = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return requests.filter((r) => {
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        r.instituteName.toLowerCase().includes(q) ||
+        r.instituteCode.toLowerCase().includes(q) ||
+        r.transactionRef.toLowerCase().includes(q) ||
+        r.senderName.toLowerCase().includes(q)
+      );
+    });
+  }, [requests, statusFilter, search]);
+
+  const filteredInstitutes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return institutes;
+    return institutes.filter(
+      (i) => i.name.toLowerCase().includes(q) || i.code.toLowerCase().includes(q),
+    );
+  }, [institutes, search]);
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-[#1B4332]" />
+            <h2 className="font-display text-2xl font-semibold text-[#1E293B]">
+              Platform Owner Console
+            </h2>
+          </div>
+          <p className="text-sm text-[#526071] mt-0.5">
+            Global overview of all institutes, students, teachers, classes, fees, and PKR payment approvals.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadOverview()}
+          disabled={loading}
+          className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px]"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950 flex items-start gap-2">
+          <CheckCircle2 className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* KPI Strip: Major Platform Totals */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            Total Institutes
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1E293B]">
+            {stats.totalInstitutes.toLocaleString('en-PK')}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071]">
+            {stats.activePaidInstitutes} active paid
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            Total Students
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1E293B]">
+            {stats.totalStudents.toLocaleString('en-PK')}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071]">Across all registered campuses</div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            Total Teachers
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1E293B]">
+            {stats.totalTeachers.toLocaleString('en-PK')}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071]">Active faculty profiles</div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            Total Classes
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1E293B]">
+            {stats.totalClasses.toLocaleString('en-PK')}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071]">Sections &amp; grade levels</div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            Pending Proofs
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1E293B]">
+            {stats.pendingRequests}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071]">
+            {stats.approvedRequests} approved · {stats.rejectedRequests} rejected
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            Estimated MRR
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1B4332]">
+            {formatPkr(stats.estimatedMrrPkr)}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071] font-mono tabular-nums">
+            Approved: {formatPkr(stats.totalApprovedRevenuePkr)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            SMS Credits Issued
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1E293B]">
+            {stats.totalSmsCreditsIssued.toLocaleString('en-PK')}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071]">Prepaid alert packs</div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+            AI Scans Issued
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#1E293B]">
+            {stats.totalAiScanCreditsIssued.toLocaleString('en-PK')}
+          </div>
+          <div className="mt-0.5 text-xs text-[#526071]">Mark sheet scan credits</div>
+        </div>
+      </div>
+
+      {/* Sub-navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl bg-[#F3EFE6] p-1">
+          {(
+            [
+              { id: 'institutes', label: `Institutes (${stats.totalInstitutes})` },
+              { id: 'requests', label: `Payment Queue (${stats.pendingRequests})` },
+              { id: 'config', label: 'Accounts & Pricing' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
+                subTab === tab.id
+                  ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
+                  : 'text-[#526071] hover:text-[#1E293B]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {subTab !== 'config' && (
+          <div className="flex flex-wrap items-center gap-2">
+            {subTab === 'requests' && (
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'all' | BillingRequestStatus)}
+                aria-label="Filter payment requests by status"
+                className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px]"
+              >
+                <option value="all">All Statuses</option>
+                <option value="pending">Pending</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            )}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search school, code, TID..."
+                className="pl-8 pr-3 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs text-[#1E293B] w-56 min-h-[40px]"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Tab Content */}
+      {loading ? (
+        <div className="rounded-xl border border-[#E5DFD3] bg-white p-10 flex items-center justify-center gap-2 text-sm text-[#526071]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#1B4332]" />
+          <span>Loading console data...</span>
+        </div>
+      ) : subTab === 'requests' ? (
+        <div className="rounded-xl border border-[#E5DFD3] bg-white overflow-hidden">
+          {filteredRequests.length === 0 ? (
+            <div className="p-10 text-center text-sm text-[#526071]">
+              No payment requests match the current filter.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FAF8F4] border-b border-[#E5DFD3] text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+                  <tr>
+                    <th className="px-4 py-3 whitespace-nowrap">Date</th>
+                    <th className="px-4 py-3">Institute</th>
+                    <th className="px-4 py-3">Order</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Payment / TID</th>
+                    <th className="px-4 py-3 whitespace-nowrap text-right">Amount</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Status</th>
+                    <th className="px-4 py-3 whitespace-nowrap text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5DFD3]">
+                  {filteredRequests.map((req) => (
+                    <tr key={req.id} className="hover:bg-[#FAF8F4]/60">
+                      <td className="px-4 py-3 whitespace-nowrap font-mono tabular-nums text-[#526071]">
+                        {formatDateTime(req.createdAt)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-[#1E293B]">{req.instituteName}</div>
+                        <div className="font-mono text-[11px] text-[#526071]">{req.instituteCode}</div>
+                      </td>
+                      <td className="px-4 py-3 text-[#1E293B]">
+                        <div className="font-medium">{formatOrderLabel(req)}</div>
+                        <div className="text-[11px] text-[#526071]">Sender: {req.senderName}</div>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="capitalize font-medium text-[#1E293B]">{req.paymentMethod}</div>
+                        <div className="font-mono tabular-nums text-[#526071]">{req.transactionRef}</div>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right font-mono font-bold tabular-nums text-[#1E293B]">
+                        {formatPkr(req.quote.totalAmountPkr)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={`text-[10px] font-bold uppercase tracking-wider ${
+                            req.status === 'approved'
+                              ? 'text-[#1B4332]'
+                              : req.status === 'rejected'
+                                ? 'text-red-700'
+                                : 'text-amber-700'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {req.proofKey && (
+                            <button
+                              type="button"
+                              onClick={() => void openProofViewer(req)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B]"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>Proof</span>
+                            </button>
+                          )}
+                          {req.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyId === req.id}
+                                onClick={() => void handleApprove(req)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-2.5 py-1.5 text-[11px] font-semibold text-[#FAF8F4] disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Approve</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === req.id}
+                                onClick={() => {
+                                  setRejectTarget(req);
+                                  setRejectReason('');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 disabled:opacity-50"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>Reject</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : subTab === 'institutes' ? (
+        <div className="rounded-xl border border-[#E5DFD3] bg-white overflow-hidden">
+          {filteredInstitutes.length === 0 ? (
+            <div className="p-10 text-center text-sm text-[#526071]">
+              No institutes found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FAF8F4] border-b border-[#E5DFD3] text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+                  <tr>
+                    <th className="px-4 py-3">Institute</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Plan</th>
+                    <th className="px-4 py-3 whitespace-nowrap text-right">Students</th>
+                    <th className="px-4 py-3 whitespace-nowrap text-right">Teachers</th>
+                    <th className="px-4 py-3 whitespace-nowrap text-right">Classes</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Plan Expiry</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Pro Design</th>
+                    <th className="px-4 py-3 whitespace-nowrap text-right">SMS / AI Scans</th>
+                    <th className="px-4 py-3 whitespace-nowrap text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5DFD3]">
+                  {filteredInstitutes.map((inst) => (
+                    <tr key={inst.instituteId} className="hover:bg-[#FAF8F4]/60">
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-[#1E293B]">{inst.name}</div>
+                        <div className="font-mono text-[11px] text-[#526071]">
+                          {inst.code} · {inst.instituteType || 'School'}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="capitalize font-semibold text-[#1E293B]">
+                          {inst.subscription.planId}
+                        </span>
+                        {inst.isExpiredPaidPlan && (
+                          <span className="ml-1.5 text-[10px] font-semibold text-red-700">
+                            Expired
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right font-mono tabular-nums text-[#1E293B]">
+                        {inst.studentCount} /{' '}
+                        {inst.effectiveStudentLimit === null ? '∞' : inst.effectiveStudentLimit}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right font-mono tabular-nums text-[#1E293B]">
+                        {inst.teacherCount}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right font-mono tabular-nums text-[#1E293B]">
+                        {inst.classCount}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap font-mono tabular-nums text-[#526071]">
+                        {inst.subscription.planId === 'free'
+                          ? 'Never'
+                          : formatDateTime(inst.subscription.expiresAt)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap font-mono tabular-nums text-[#526071]">
+                        {inst.proDesignActive
+                          ? formatDateTime(inst.subscription.proDesignExpiresAt)
+                          : 'Inactive'}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right font-mono tabular-nums text-[#1E293B]">
+                        {inst.subscription.smsCredits.toLocaleString('en-PK')} /{' '}
+                        {inst.subscription.aiScanCredits.toLocaleString('en-PK')}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openDetailsModal(inst)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B]"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Inspect</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openOverrideModal(inst)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B]"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>Override</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        <form onSubmit={(e) => void handleSaveConfig(e)} className="space-y-5">
+          {/* Receiving Payment Accounts */}
+          <div className="rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-[#1B4332]" />
+              <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                PKR Receiving Accounts
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {configDraft.paymentAccounts.map((acct, idx) => (
+                <div
+                  key={acct.method}
+                  className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 space-y-3"
+                >
+                  <div className="text-sm font-semibold text-[#1E293B]">{acct.label}</div>
+                  {acct.method === 'bank' && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                        Bank Name
+                      </label>
+                      <input
+                        type="text"
+                        value={acct.bankName || ''}
+                        onChange={(e) =>
+                          setConfigDraft((prev) => ({
+                            ...prev,
+                            paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                              i === idx ? { ...item, bankName: e.target.value } : item,
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                      Account Title
+                    </label>
+                    <input
+                      type="text"
+                      value={acct.accountTitle}
+                      onChange={(e) =>
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                            i === idx ? { ...item, accountTitle: e.target.value } : item,
+                          ),
+                        }))
+                      }
+                      className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                      Account Number
+                    </label>
+                    <input
+                      type="text"
+                      value={acct.accountNumber}
+                      onChange={(e) =>
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                            i === idx ? { ...item, accountNumber: e.target.value } : item,
+                          ),
+                        }))
+                      }
+                      className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  {acct.method === 'bank' && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                        IBAN
+                      </label>
+                      <input
+                        type="text"
+                        value={acct.iban || ''}
+                        onChange={(e) =>
+                          setConfigDraft((prev) => ({
+                            ...prev,
+                            paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                              i === idx ? { ...item, iban: e.target.value } : item,
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-mono"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                      Instructions
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={acct.instructions || ''}
+                      onChange={(e) =>
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                            i === idx ? { ...item, instructions: e.target.value } : item,
+                          ),
+                        }))
+                      }
+                      className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Base Plan PKR Pricing */}
+          <div className="rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-4">
+            <h3 className="font-display text-base font-semibold text-[#1E293B]">
+              Base Plan Pricing (PKR)
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#E5DFD3] text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+                  <tr>
+                    <th className="py-2 pr-4">Plan</th>
+                    <th className="py-2 px-2">Student Limit</th>
+                    <th className="py-2 px-2">3 Months</th>
+                    <th className="py-2 px-2">6 Months</th>
+                    <th className="py-2 px-2">12 Months</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5DFD3]">
+                  {configDraft.plans.map((plan, idx) => (
+                    <tr key={plan.id}>
+                      <td className="py-2.5 pr-4 font-semibold text-[#1E293B]">{plan.name}</td>
+                      <td className="py-2.5 px-2">
+                        {plan.id === 'unlimited' ? (
+                          <span className="font-mono text-[#526071]">Unlimited</span>
+                        ) : (
+                          <input
+                            type="number"
+                            min={1}
+                            value={plan.id === 'free' ? configDraft.freeStudentLimit : plan.studentLimit ?? 250}
+                            onChange={(e) => {
+                              const val = Math.max(1, Number(e.target.value) || 50);
+                              setConfigDraft((prev) => ({
+                                ...prev,
+                                ...(plan.id === 'free' ? { freeStudentLimit: val } : {}),
+                                plans: prev.plans.map((p, i) =>
+                                  i === idx ? { ...p, studentLimit: val } : p,
+                                ),
+                              }));
+                            }}
+                            className="w-24 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono"
+                          />
+                        )}
+                      </td>
+                      {(['3m', '6m', '12m'] as const).map((cycle) => (
+                        <td key={cycle} className="py-2.5 px-2">
+                          <input
+                            type="number"
+                            min={0}
+                            disabled={plan.id === 'free'}
+                            value={plan.pricing[cycle]}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              setConfigDraft((prev) => ({
+                                ...prev,
+                                plans: prev.plans.map((p, i) =>
+                                  i === idx ? { ...p, pricing: { ...p.pricing, [cycle]: val } } : p,
+                                ),
+                              }));
+                            }}
+                            className="w-28 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono disabled:bg-[#F3EFE6]"
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-3 border-t border-[#E5DFD3]">
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[#1E293B]">Pro Design (PKR)</div>
+                {(['3m', '6m', '12m'] as const).map((cycle) => (
+                  <div key={cycle} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#526071]">{formatCycleLabel(cycle)}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={configDraft.proDesign.pricing[cycle]}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          proDesign: {
+                            ...prev.proDesign,
+                            pricing: { ...prev.proDesign.pricing, [cycle]: val },
+                          },
+                        }));
+                      }}
+                      className="w-28 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[#1E293B]">SMS Alert Packs (PKR)</div>
+                {configDraft.smsPacks.map((pack, idx) => (
+                  <div key={pack.id} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#526071]">{pack.credits} SMS</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={pack.pricePkr}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          smsPacks: prev.smsPacks.map((p, i) =>
+                            i === idx ? { ...p, pricePkr: val } : p,
+                          ),
+                        }));
+                      }}
+                      className="w-28 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[#1E293B]">AI Scan Packs (PKR)</div>
+                {configDraft.aiScanPacks.map((pack, idx) => (
+                  <div key={pack.id} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#526071]">{pack.credits} Scans</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={pack.pricePkr}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          aiScanPacks: prev.aiScanPacks.map((p, i) =>
+                            i === idx ? { ...p, pricePkr: val } : p,
+                          ),
+                        }));
+                      }}
+                      className="w-28 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-3">
+              <button
+                type="submit"
+                disabled={savingConfig}
+                className="whitespace-nowrap inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2.5 text-sm font-semibold text-[#FAF8F4] disabled:opacity-50 min-h-[44px]"
+              >
+                {savingConfig ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4" />
+                    <span>Save Accounts &amp; Pricing</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Proof Preview Modal */}
+      {proofRequest && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={closeProofViewer}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[#E5DFD3] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#1E293B] truncate">
+                  {proofRequest.instituteName} · {formatPkr(proofRequest.quote.totalAmountPkr)}
+                </div>
+                <div className="text-xs font-mono text-[#526071] truncate">
+                  {proofRequest.paymentMethod.toUpperCase()} · TID {proofRequest.transactionRef}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeProofViewer}
+                className="p-2 rounded-lg text-[#526071] hover:bg-[#F3EFE6]"
+                aria-label="Close proof preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-[#FAF8F4] max-h-[65vh] overflow-auto flex items-center justify-center min-h-[240px]">
+              {loadingProof ? (
+                <div className="flex items-center gap-2 text-sm text-[#526071]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#1B4332]" />
+                  <span>Loading receipt proof...</span>
+                </div>
+              ) : proofError ? (
+                <div className="text-xs text-red-700">{proofError}</div>
+              ) : proofBlobUrl && proofMime.includes('pdf') ? (
+                <iframe
+                  title="Payment Proof PDF"
+                  src={proofBlobUrl}
+                  sandbox=""
+                  className="w-full h-[55vh] rounded-lg border border-[#E5DFD3] bg-white"
+                />
+              ) : proofBlobUrl ? (
+                <img
+                  src={proofBlobUrl}
+                  alt={`Payment receipt ${proofRequest.transactionRef}`}
+                  className="max-h-[58vh] w-auto rounded-lg border border-[#E5DFD3] object-contain"
+                />
+              ) : null}
+            </div>
+            {proofRequest.status === 'pending' && (
+              <div className="px-5 py-3 border-t border-[#E5DFD3] flex justify-end gap-2 bg-white">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = proofRequest;
+                    closeProofViewer();
+                    setRejectTarget(target);
+                    setRejectReason('');
+                  }}
+                  className="rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700"
+                >
+                  Reject
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === proofRequest.id}
+                  onClick={() => void handleApprove(proofRequest)}
+                  className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
+                >
+                  Approve &amp; Activate
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setRejectTarget(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleRejectSubmit(e)}
+            className="w-full max-w-md rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                Reject Payment Proof
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="p-1.5 rounded-lg text-[#526071] hover:bg-[#F3EFE6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#526071]">
+              {rejectTarget.instituteName} · {formatPkr(rejectTarget.quote.totalAmountPkr)} · TID{' '}
+              <span className="font-mono">{rejectTarget.transactionRef}</span>
+            </p>
+            <div>
+              <label className="block text-xs font-semibold text-[#526071] mb-1">
+                Reason shown to the school *
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="e.g. Transaction ID not found in JazzCash statement"
+                className="w-full rounded-xl border border-[#E5DFD3] px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="rounded-xl border border-[#E5DFD3] px-4 py-2 text-xs font-semibold text-[#1E293B]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busyId === rejectTarget.id || rejectReason.trim().length < 3}
+                className="rounded-xl bg-red-700 hover:bg-red-800 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                Confirm Rejection
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Institute Manual Override Modal */}
+      {overrideTarget && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setOverrideTarget(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleSaveOverride(e)}
+            className="w-full max-w-lg rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                  Override Subscription
+                </h3>
+                <p className="text-xs text-[#526071]">
+                  {overrideTarget.name} ({overrideTarget.code})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOverrideTarget(null)}
+                className="p-1.5 rounded-lg text-[#526071] hover:bg-[#F3EFE6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-[#526071] mb-1">Base Plan</label>
+                <select
+                  value={overridePlanId}
+                  onChange={(e) => {
+                    const nextPlan = e.target.value as PlanId;
+                    setOverridePlanId(nextPlan);
+                    const cfg = configDraft.plans.find((p) => p.id === nextPlan);
+                    if (cfg) {
+                      setOverrideUnlimited(cfg.studentLimit === null);
+                      setOverrideLimit(cfg.studentLimit === null ? '' : String(cfg.studentLimit));
+                    }
+                  }}
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+                >
+                  <option value="free">Free Starter</option>
+                  <option value="standard">Standard</option>
+                  <option value="growth">Growth</option>
+                  <option value="unlimited">Unlimited Campus</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#526071] mb-1">Student Limit</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    disabled={overrideUnlimited}
+                    value={overrideLimit}
+                    onChange={(e) => setOverrideLimit(e.target.value)}
+                    className="flex-1 rounded-xl border border-[#E5DFD3] px-3 py-2 text-sm font-mono disabled:bg-[#F3EFE6]"
+                  />
+                  <label className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={overrideUnlimited}
+                      onChange={(e) => setOverrideUnlimited(e.target.checked)}
+                    />
+                    <span>Unlimited</span>
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#526071] mb-1">Plan Expiry Date</label>
+                <input
+                  type="date"
+                  value={overrideExpiry}
+                  onChange={(e) => setOverrideExpiry(e.target.value)}
+                  className="w-full rounded-xl border border-[#E5DFD3] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#526071] mb-1">Pro Design Expiry</label>
+                <input
+                  type="date"
+                  value={overrideProExpiry}
+                  onChange={(e) => setOverrideProExpiry(e.target.value)}
+                  className="w-full rounded-xl border border-[#E5DFD3] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#526071] mb-1">
+                  SMS Credits Delta (current: {overrideTarget.subscription.smsCredits})
+                </label>
+                <input
+                  type="number"
+                  value={overrideSmsDelta}
+                  onChange={(e) => setOverrideSmsDelta(e.target.value)}
+                  placeholder="e.g. +500 or -50"
+                  className="w-full rounded-xl border border-[#E5DFD3] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#526071] mb-1">
+                  AI Scan Delta (current: {overrideTarget.subscription.aiScanCredits})
+                </label>
+                <input
+                  type="number"
+                  value={overrideAiDelta}
+                  onChange={(e) => setOverrideAiDelta(e.target.value)}
+                  placeholder="e.g. +100 or -10"
+                  className="w-full rounded-xl border border-[#E5DFD3] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setOverrideTarget(null)}
+                className="rounded-xl border border-[#E5DFD3] px-4 py-2 text-xs font-semibold text-[#1E293B]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingOverride}
+                className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
+              >
+                {savingOverride ? 'Saving...' : 'Save Override'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Institute Major Data Inspector Modal */}
+      {detailsTarget && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDetailsTarget(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[#E5DFD3] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-semibold text-[#1E293B] truncate">
+                  {detailsTarget.name}
+                </h3>
+                <p className="text-xs font-mono text-[#526071] truncate">
+                  {detailsTarget.code} · {detailsTarget.instituteType || 'School'}
+                  {detailsData?.academicYear ? ` · ${detailsData.academicYear}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailsTarget(null)}
+                className="p-2 rounded-lg text-[#526071] hover:bg-[#F3EFE6]"
+                aria-label="Close institute details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5">
+              {loadingDetails ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#526071]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#1B4332]" />
+                  <span>Loading institute major data...</span>
+                </div>
+              ) : detailsError ? (
+                <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900">
+                  {detailsError}
+                </div>
+              ) : detailsData ? (
+                <>
+                  {/* Record Counts */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      { label: 'Students', value: detailsData.counts.students },
+                      { label: 'Teachers', value: detailsData.counts.teachers },
+                      { label: 'Classes', value: detailsData.counts.classes },
+                      { label: 'Subjects', value: detailsData.counts.subjects },
+                      { label: 'Attendance Logs', value: detailsData.counts.attendanceRecords },
+                      { label: 'Class Tests', value: detailsData.counts.classTests },
+                      { label: 'Grades Recorded', value: detailsData.counts.grades },
+                      { label: 'Announcements', value: detailsData.counts.announcements },
+                    ].map((stat) => (
+                      <div key={stat.label} className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[#526071]">
+                          {stat.label}
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-bold tabular-nums text-[#1E293B]">
+                          {stat.value.toLocaleString('en-PK')}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Contact + Fees */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <div className="rounded-xl border border-[#E5DFD3] p-4 space-y-1.5">
+                      <div className="font-semibold text-[#1E293B] mb-2">School Profile</div>
+                      <div><span className="text-[#526071]">Email:</span> <span className="font-mono">{detailsData.email || '—'}</span></div>
+                      <div><span className="text-[#526071]">Phone:</span> <span className="font-mono">{detailsData.phone || '—'}</span></div>
+                      <div><span className="text-[#526071]">Address:</span> {detailsData.address || '—'}</div>
+                      <div><span className="text-[#526071]">Created:</span> <span className="font-mono">{formatDateTime(detailsData.createdAt)}</span></div>
+                    </div>
+                    <div className="rounded-xl border border-[#E5DFD3] p-4 space-y-1.5">
+                      <div className="font-semibold text-[#1E293B] mb-2">Fee Ledger Summary</div>
+                      <div className="flex justify-between">
+                        <span className="text-[#526071]">Total Billed</span>
+                        <span className="font-mono font-semibold tabular-nums">{formatPkr(detailsData.fees.totalBilledPkr)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#526071]">Collected</span>
+                        <span className="font-mono font-semibold tabular-nums text-[#1B4332]">{formatPkr(detailsData.fees.totalCollectedPkr)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#526071]">Pending</span>
+                        <span className="font-mono font-semibold tabular-nums text-amber-700">{formatPkr(detailsData.fees.totalPendingPkr)}</span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-[#E5DFD3]">
+                        <span className="text-[#526071]">Invoices</span>
+                        <span className="font-mono tabular-nums">{detailsData.fees.paidCount} paid · {detailsData.fees.unpaidOrPartialCount} open</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Classes Breakdown */}
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526071] mb-2">
+                      Classes ({detailsData.classes.length})
+                    </h4>
+                    {detailsData.classes.length === 0 ? (
+                      <p className="text-xs text-[#526071]">No classes created yet.</p>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                        {detailsData.classes.map((cls) => (
+                          <div key={cls.id} className="rounded-lg border border-[#E5DFD3] px-3 py-2 flex items-center justify-between gap-2">
+                            <span className="font-medium text-[#1E293B] truncate">{cls.name}</span>
+                            <span className="font-mono font-semibold tabular-nums text-[#1B4332] shrink-0">
+                              {cls.studentCount}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Teachers Directory */}
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526071] mb-2">
+                      Teachers ({detailsData.teachers.length})
+                    </h4>
+                    {detailsData.teachers.length === 0 ? (
+                      <p className="text-xs text-[#526071]">No teachers added yet.</p>
+                    ) : (
+                      <div className="overflow-x-auto rounded-xl border border-[#E5DFD3]">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-[#FAF8F4] border-b border-[#E5DFD3] text-[10px] font-semibold uppercase tracking-wider text-[#526071]">
+                            <tr>
+                              <th className="px-3 py-2">Name</th>
+                              <th className="px-3 py-2">Subjects</th>
+                              <th className="px-3 py-2">Contact</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E5DFD3]">
+                            {detailsData.teachers.map((t) => (
+                              <tr key={t.id}>
+                                <td className="px-3 py-2 font-medium text-[#1E293B]">{t.fullName}</td>
+                                <td className="px-3 py-2 text-[#526071]">{t.subjectFocus || '—'}</td>
+                                <td className="px-3 py-2 font-mono text-[#526071]">{t.phone || t.email || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

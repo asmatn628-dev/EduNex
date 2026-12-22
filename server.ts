@@ -79,6 +79,34 @@ import {
   getTeacherAssignedClassIds,
   getTeacherInchargeClassIds,
 } from './src/utils/teacherScope.ts';
+import {
+  approveBillingRequest,
+  buildSuperAdminBillingOverview,
+  consumeInstituteAiScanCredit,
+  createBillingRequest,
+  getBillingRequestById,
+  getOwnerInstituteDetails,
+  getPlatformBillingConfig,
+  getSuperAdminStatus,
+  isSuperAdminEmail,
+  listBillingRequests,
+  overrideInstituteSubscription,
+  PLATFORM_OWNER_INSTITUTE_ID,
+  rejectBillingRequest,
+  updatePlatformBillingConfig,
+} from './server/billingStore.ts';
+import {
+  getEffectiveStudentLimit,
+  isExpiredPaidPlan,
+  isProDesignActive,
+  normalizeSubscription,
+} from './src/utils/billing.ts';
+import type {
+  BillingCycle,
+  BillingRequestStatus,
+  PaymentMethod,
+  PlanId,
+} from './src/types/billing.ts';
 
 dotenv.config();
 
@@ -259,7 +287,48 @@ interface TokenPayload {
   instituteId: string;
   role: UserRole;
   tv?: number;
+  ownerScope?: boolean;
+  email?: string;
+  displayName?: string;
+  photoUrl?: string;
   exp: number;
+}
+
+const OWNER_SHELL_INSTITUTE: Institute = {
+  id: PLATFORM_OWNER_INSTITUTE_ID,
+  name: 'EduNex Platform Owner',
+  instituteType: 'Platform',
+  code: 'OWNER',
+  tagline: 'Global Institutes, Billing & Analytics Console',
+  address: '',
+  phone: '',
+  email: '',
+  academicYear: '',
+  createdAt: new Date(0).toISOString(),
+};
+
+function buildOwnerStoredUser(params: {
+  uid: string;
+  email: string;
+  displayName?: string;
+  photoUrl?: string;
+}): StoredUser {
+  const email = params.email.trim().toLowerCase();
+  const displayName =
+    params.displayName?.trim() || email.split('@')[0] || 'Platform Owner';
+  return {
+    id: `owner_${params.uid.slice(0, 32)}`,
+    instituteId: PLATFORM_OWNER_INSTITUTE_ID,
+    displayName,
+    title: 'Platform Owner',
+    email,
+    role: 'admin',
+    linkedStudentIds: [],
+    avatarUrl: sanitizeSafeMediaUrl(params.photoUrl),
+    passwordHash: '',
+    firebaseUid: params.uid,
+    createdAt: new Date(0).toISOString(),
+  };
 }
 
 interface SelectionTokenPayload {
@@ -279,12 +348,20 @@ function signToken(payload: TokenPayload): string {
   return `${encoded}.${sig}`;
 }
 
-function issueSessionToken(user: StoredUser): string {
+function issueSessionToken(user: StoredUser, ownerScope = false): string {
   return signToken({
     uid: user.id,
     instituteId: user.instituteId,
     role: user.role,
     tv: user.tokenVersion ?? 0,
+    ...(ownerScope
+      ? {
+          ownerScope: true,
+          email: user.email,
+          displayName: user.displayName,
+          photoUrl: user.avatarUrl,
+        }
+      : {}),
     exp: Date.now() + SESSION_TTL_MS,
   });
 }
@@ -450,6 +527,22 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     return;
   }
   try {
+    if (
+      payload.ownerScope &&
+      payload.instituteId === PLATFORM_OWNER_INSTITUTE_ID &&
+      payload.role === 'admin' &&
+      isSuperAdminEmail(payload.email)
+    ) {
+      req.authUser = buildOwnerStoredUser({
+        uid: payload.uid.replace(/^owner_/, ''),
+        email: payload.email!,
+        displayName: payload.displayName,
+        photoUrl: payload.photoUrl,
+      });
+      req.authTokenPayload = payload;
+      next();
+      return;
+    }
     const user = await findInstituteUserById(payload.instituteId, payload.uid);
     if (
       user &&
@@ -477,6 +570,23 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     console.error('[auth] Failed to validate user session:', err);
     res.status(500).json({ error: 'Unable to validate user session. Please try again.' });
   }
+}
+
+async function requireSuperAdmin(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  await requireAuth(req, res, () => {
+    const user = req.authUser;
+    if (!user || !isSuperAdminEmail(user.email)) {
+      res.status(403).json({
+        error: 'Super Admin access required. Configure SUPER_ADMIN_EMAILS on the server.',
+      });
+      return;
+    }
+    next();
+  });
 }
 
 interface RateBucket {
@@ -1162,9 +1272,30 @@ export function createApiApp() {
             token,
             user: toSessionUser(chosen.user),
             institute: chosen.institute,
+            isSuperAdmin: isSuperAdminEmail(chosen.user.email || fb.email),
           });
           return;
         }
+      }
+
+      if (isSuperAdminEmail(fb.email)) {
+        const ownerUser = buildOwnerStoredUser({
+          uid: fb.uid,
+          email: fb.email,
+          displayName: fb.displayName,
+          photoUrl: fb.photoUrl,
+        });
+        const ownerToken = issueSessionToken(ownerUser, true);
+        setSessionCookie(req, res, ownerToken);
+        res.json({
+          matched: true,
+          isOwnerSession: true,
+          isSuperAdmin: true,
+          token: ownerToken,
+          user: toSessionUser(ownerUser),
+          institute: OWNER_SHELL_INSTITUTE,
+        });
+        return;
       }
 
       res.json({
@@ -1233,10 +1364,21 @@ export function createApiApp() {
 
   app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const institute = await getInstituteMetaOnly(user.instituteId);
-    const refreshedToken = issueSessionToken(user);
+    const isOwnerSession = Boolean(
+      req.authTokenPayload?.ownerScope && user.instituteId === PLATFORM_OWNER_INSTITUTE_ID,
+    );
+    const institute = isOwnerSession
+      ? OWNER_SHELL_INSTITUTE
+      : await getInstituteMetaOnly(user.instituteId);
+    const refreshedToken = issueSessionToken(user, isOwnerSession);
     setSessionCookie(req, res, refreshedToken);
-    res.json({ token: refreshedToken, user: toSessionUser(user), institute: institute || undefined });
+    res.json({
+      token: refreshedToken,
+      user: toSessionUser(user),
+      institute: institute || undefined,
+      isSuperAdmin: isSuperAdminEmail(user.email),
+      isOwnerSession,
+    });
   });
 
   app.get('/api/auth/session', async (req, res) => {
@@ -1252,6 +1394,30 @@ export function createApiApp() {
       const payload = verifyToken(token);
       if (!payload) {
         res.json({ authenticated: false });
+        return;
+      }
+      if (
+        payload.ownerScope &&
+        payload.instituteId === PLATFORM_OWNER_INSTITUTE_ID &&
+        payload.role === 'admin' &&
+        isSuperAdminEmail(payload.email)
+      ) {
+        const ownerUser = buildOwnerStoredUser({
+          uid: payload.uid.replace(/^owner_/, ''),
+          email: payload.email!,
+          displayName: payload.displayName,
+          photoUrl: payload.photoUrl,
+        });
+        const refreshedToken = issueSessionToken(ownerUser, true);
+        setSessionCookie(req, res, refreshedToken);
+        res.json({
+          authenticated: true,
+          token: refreshedToken,
+          user: toSessionUser(ownerUser),
+          institute: OWNER_SHELL_INSTITUTE,
+          isSuperAdmin: true,
+          isOwnerSession: true,
+        });
         return;
       }
       const user = await findInstituteUserById(payload.instituteId, payload.uid);
@@ -1283,6 +1449,7 @@ export function createApiApp() {
         token: refreshedToken,
         user: toSessionUser(user),
         institute: institute || undefined,
+        isSuperAdmin: isSuperAdminEmail(user.email),
         ...(parentFamilyInstitutes ? { parentFamilyInstitutes } : {}),
       });
     } catch {
@@ -1299,6 +1466,30 @@ export function createApiApp() {
   app.get('/api/institute/bundle', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const user = req.authUser!;
+      if (req.authTokenPayload?.ownerScope && user.instituteId === PLATFORM_OWNER_INSTITUTE_ID) {
+        res.json({
+          institute: OWNER_SHELL_INSTITUTE,
+          classes: [],
+          subjects: [],
+          teachers: [],
+          students: [],
+          attendance: [],
+          teacherAttendance: [],
+          leaves: [],
+          timetable: [],
+          grades: [],
+          classTests: [],
+          homework: [],
+          fees: [],
+          payroll: [],
+          calendar: [],
+          announcements: [],
+          adminAccounts: [],
+          credentialStatuses: [],
+          syncVersion: 'owner-shell',
+        });
+        return;
+      }
       const clientVersion = typeof req.query.version === 'string' ? req.query.version : '';
       const snap = await loadInstituteSnapshot(user.instituteId);
       if (!snap) {
@@ -2499,6 +2690,24 @@ export function createApiApp() {
           })
           .filter((s) => s.name.length > 0);
 
+        const snap = await loadInstituteSnapshot(user.instituteId);
+        if (!snap) {
+          res.status(404).json({ error: 'Institute workspace not found.' });
+          return;
+        }
+        const currentSub = normalizeSubscription(
+          snap.bucket.institute.subscription,
+          getPlatformBillingConfig(),
+        );
+        if (currentSub.aiScanCredits < 1) {
+          res.status(402).json({
+            code: 'NO_AI_SCAN_CREDITS',
+            error:
+              'No AI Mark Sheet scan credits remaining. Purchase an AI Scan Pack in Settings -> Plan & Billing. Manual mark sheets remain free.',
+          });
+          return;
+        }
+
         const detected = await detectHandwrittenMarksheet({
           imageBase64,
           mimeType,
@@ -2507,7 +2716,22 @@ export function createApiApp() {
           students,
           subjects,
         });
-        res.json({ ok: true, detected });
+        let remainingAiScanCredits = Math.max(0, currentSub.aiScanCredits - 1);
+        try {
+          const consumed = await consumeInstituteAiScanCredit(user.instituteId);
+          remainingAiScanCredits = consumed.remainingCredits;
+        } catch (creditErr) {
+          if (creditErr instanceof Error && creditErr.message === 'NO_AI_SCAN_CREDITS') {
+            res.status(402).json({
+              code: 'NO_AI_SCAN_CREDITS',
+              error:
+                'No AI Mark Sheet scan credits remaining. Purchase an AI Scan Pack in Settings -> Plan & Billing.',
+            });
+            return;
+          }
+          throw creditErr;
+        }
+        res.json({ ok: true, detected, remainingAiScanCredits });
       } catch (err) {
         if (err instanceof MarksheetVisionError) {
           res.status(err.status).json({ error: err.message });
@@ -2519,6 +2743,303 @@ export function createApiApp() {
       }
     }
   );
+
+  // ── Subscription Plans, Add-Ons & Manual PKR Billing ────────────────────────
+  app.get('/api/billing/catalog', (_req, res) => {
+    const config = getPlatformBillingConfig();
+    res.json({ config });
+  });
+
+  app.get('/api/billing/me', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const user = req.authUser!;
+      const config = getPlatformBillingConfig();
+      const snap = await loadInstituteSnapshot(user.instituteId);
+      if (!snap) {
+        res.status(404).json({ error: 'Institute workspace not found.' });
+        return;
+      }
+      const subscription = normalizeSubscription(snap.bucket.institute.subscription, config);
+      const studentCount = snap.bucket.students.length;
+      const superAdmin = getSuperAdminStatus(user.email);
+      const requests =
+        user.role === 'admin' ? listBillingRequests({ instituteId: user.instituteId }) : [];
+      res.json({
+        config,
+        subscription,
+        studentCount,
+        effectiveStudentLimit: getEffectiveStudentLimit(subscription, Date.now(), config),
+        proDesignActive: isProDesignActive(subscription),
+        isExpiredPaidPlan: isExpiredPaidPlan(subscription),
+        requests,
+        isSuperAdmin: superAdmin.isSuperAdmin,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load billing information.',
+      });
+    }
+  });
+
+  app.post('/api/billing/requests', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const user = req.authUser!;
+      if (user.role !== 'admin') {
+        res.status(403).json({ error: 'Only institute administrators can submit billing payments.' });
+        return;
+      }
+      const snap = await loadInstituteSnapshot(user.instituteId);
+      if (!snap) {
+        res.status(404).json({ error: 'Institute workspace not found.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        planId?: unknown;
+        billingCycle?: unknown;
+        smsPackId?: unknown;
+        includeProDesign?: unknown;
+        aiScanPackId?: unknown;
+        paymentMethod?: unknown;
+        transactionRef?: unknown;
+        senderName?: unknown;
+        senderPhone?: unknown;
+        note?: unknown;
+        proofKey?: unknown;
+        proofMimeType?: unknown;
+        proofFileName?: unknown;
+      };
+
+      const validPaidPlans = new Set(['standard', 'growth', 'unlimited']);
+      const planIdRaw = typeof body.planId === 'string' ? body.planId.trim() : '';
+      const planId = validPaidPlans.has(planIdRaw)
+        ? (planIdRaw as Exclude<PlanId, 'free'>)
+        : null;
+
+      const validCycles = new Set(['none', '3m', '6m', '12m']);
+      const cycleRaw = typeof body.billingCycle === 'string' ? body.billingCycle.trim() : '3m';
+      const billingCycle = (validCycles.has(cycleRaw) ? cycleRaw : '3m') as BillingCycle;
+
+      const validMethods = new Set(['jazzcash', 'easypaisa', 'bank']);
+      const methodRaw = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim() : '';
+      if (!validMethods.has(methodRaw)) {
+        res.status(400).json({ error: 'Select a valid payment method (JazzCash, EasyPaisa, or Bank).' });
+        return;
+      }
+
+      let proofKey: string | undefined;
+      if (typeof body.proofKey === 'string' && body.proofKey.trim()) {
+        const candidate = body.proofKey.trim();
+        const parts = candidate.split('/');
+        if (
+          !isKeyOwnedByInstitute(candidate, user.instituteId) ||
+          parts.length !== 3 ||
+          parts[1] !== 'receipts'
+        ) {
+          res.status(400).json({ error: 'Invalid receipt proof file reference.' });
+          return;
+        }
+        proofKey = candidate;
+      }
+
+      const request = await createBillingRequest({
+        instituteId: user.instituteId,
+        instituteName: snap.bucket.institute.name,
+        instituteCode: snap.bucket.institute.code,
+        submittedByUserId: user.id,
+        submittedByName: user.displayName,
+        submittedByEmail: user.email,
+        quoteInput: {
+          planId,
+          billingCycle,
+          smsPackId: typeof body.smsPackId === 'string' && body.smsPackId.trim() ? body.smsPackId.trim() : null,
+          includeProDesign: Boolean(body.includeProDesign),
+          aiScanPackId:
+            typeof body.aiScanPackId === 'string' && body.aiScanPackId.trim()
+              ? body.aiScanPackId.trim()
+              : null,
+        },
+        paymentMethod: methodRaw as PaymentMethod,
+        transactionRef: typeof body.transactionRef === 'string' ? body.transactionRef : '',
+        senderName: typeof body.senderName === 'string' ? body.senderName : '',
+        senderPhone: typeof body.senderPhone === 'string' ? body.senderPhone : undefined,
+        note: typeof body.note === 'string' ? body.note : undefined,
+        proofKey,
+        proofMimeType: typeof body.proofMimeType === 'string' ? body.proofMimeType : undefined,
+        proofFileName: typeof body.proofFileName === 'string' ? body.proofFileName : undefined,
+      });
+
+      res.status(201).json({
+        request,
+        requests: listBillingRequests({ instituteId: user.instituteId }),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to submit payment request.',
+      });
+    }
+  });
+
+  app.get('/api/super-admin/billing/overview', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const overview = await buildSuperAdminBillingOverview();
+      const statusFilter = typeof req.query.status === 'string' ? req.query.status : '';
+      const validStatuses: BillingRequestStatus[] = ['pending', 'approved', 'rejected'];
+      const filteredRequests = validStatuses.includes(statusFilter as BillingRequestStatus)
+        ? overview.requests.filter((r) => r.status === statusFilter)
+        : overview.requests;
+      res.json({
+        ...overview,
+        requests: filteredRequests,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load Super Admin billing console.',
+      });
+    }
+  });
+
+  app.get('/api/super-admin/billing/proof/:requestId', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const request = getBillingRequestById(String(req.params.requestId || ''));
+      if (!request || !request.proofKey) {
+        res.status(404).json({ error: 'Receipt proof not found for this request.' });
+        return;
+      }
+      const parts = request.proofKey.split('/');
+      if (
+        !isKeyOwnedByInstitute(request.proofKey, request.instituteId) ||
+        parts.length !== 3 ||
+        parts[1] !== 'receipts'
+      ) {
+        res.status(403).json({ error: 'Receipt key ownership verification failed.' });
+        return;
+      }
+      const obj = await fetchInstituteObject({
+        instituteId: request.instituteId,
+        userRole: 'admin',
+        key: request.proofKey,
+      });
+      if (!obj) {
+        res.status(404).json({ error: 'Receipt proof file not found in storage.' });
+        return;
+      }
+      const safeName = sanitizeSegment(request.proofFileName || parts[2] || 'receipt');
+      res.setHeader('Content-Type', obj.mimeType || request.proofMimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Cache-Control', 'private, max-age=120');
+      res.send(obj.buffer);
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : 'Unable to load proof file.',
+      });
+    }
+  });
+
+  app.get('/api/super-admin/institutes/:instituteId/details', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const instituteId = String(req.params.instituteId || '').trim();
+      if (!instituteId) {
+        res.status(400).json({ error: 'Institute ID is required.' });
+        return;
+      }
+      const details = await getOwnerInstituteDetails(instituteId);
+      if (!details) {
+        res.status(404).json({ error: 'Institute workspace not found.' });
+        return;
+      }
+      res.json({ details });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load institute details.',
+      });
+    }
+  });
+
+  app.post('/api/super-admin/billing/requests/:requestId/approve', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const reviewer = req.authUser!;
+      const result = await approveBillingRequest(
+        String(req.params.requestId || ''),
+        reviewer.email,
+        reviewer.id,
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to approve payment request.',
+      });
+    }
+  });
+
+  app.post('/api/super-admin/billing/requests/:requestId/reject', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const reviewer = req.authUser!;
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const request = await rejectBillingRequest(
+        String(req.params.requestId || ''),
+        reason,
+        reviewer.email,
+      );
+      res.json({ request });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to reject payment request.',
+      });
+    }
+  });
+
+  app.patch('/api/super-admin/billing/institutes/:instituteId', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const reviewer = req.authUser!;
+      const instituteId = String(req.params.instituteId || '').trim();
+      if (!instituteId) {
+        res.status(400).json({ error: 'Institute ID is required.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        planId?: PlanId;
+        studentLimit?: number | null;
+        expiresAt?: string | null;
+        proDesignExpiresAt?: string | null;
+        smsCredits?: number;
+        smsCreditsDelta?: number;
+        aiScanCredits?: number;
+        aiScanCreditsDelta?: number;
+      };
+      const subscription = await overrideInstituteSubscription({
+        instituteId,
+        reviewedByEmail: reviewer.email,
+        reviewedByUserId: reviewer.id,
+        planId: body.planId,
+        studentLimit: body.studentLimit,
+        expiresAt: body.expiresAt,
+        proDesignExpiresAt: body.proDesignExpiresAt,
+        smsCredits: body.smsCredits,
+        smsCreditsDelta: body.smsCreditsDelta,
+        aiScanCredits: body.aiScanCredits,
+        aiScanCreditsDelta: body.aiScanCreditsDelta,
+      });
+      res.json({ subscription });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to update institute subscription.',
+      });
+    }
+  });
+
+  app.put('/api/super-admin/billing/config', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const reviewer = req.authUser!;
+      const config = await updatePlatformBillingConfig(req.body || {}, reviewer.email);
+      res.json({ config });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save billing configuration.',
+      });
+    }
+  });
 
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('[api] Unhandled server error:', err);

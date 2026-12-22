@@ -144,15 +144,6 @@ async function tryDeleteDynamicShard(instituteId: string, shardName: R2ShardName
   }
 }
 
-async function tryDeleteDynamicShard(instituteId: string, shardName: R2ShardName): Promise<void> {
-  if (isNewDynamicShardUnsupported() || !getR2Config().isConfigured) return;
-  try {
-    await deleteInstituteShard({ instituteId, shardName });
-  } catch {
-    // Best-effort cleanup of superseded dynamic chunks
-  }
-}
-
 function byteSize(obj: unknown): number {
   return Buffer.byteLength(JSON.stringify(obj), 'utf8');
 }

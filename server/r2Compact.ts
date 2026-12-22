@@ -661,6 +661,7 @@ export type CompactInstituteTuple = [
   tagline?: string | null,
   academicYear?: string | null,
   portalLoginAccess?: [0 | 1, 0 | 1, 0 | 1] | null, // [teacher, parent, student]
+  subscription?: Institute['subscription'] | null,
 ];
 
 export function packInstituteMetaTuple(
@@ -674,6 +675,7 @@ export function packInstituteMetaTuple(
   const plaTuple: [0 | 1, 0 | 1, 0 | 1] | null = pla
     ? [pla.teacher ? 1 : 0, pla.parent ? 1 : 0, pla.student ? 1 : 0]
     : null;
+  const sub = inst.subscription || null;
   const row: CompactInstituteTuple = [
     inst.name,
     inst.instituteType || 'School',
@@ -683,9 +685,10 @@ export function packInstituteMetaTuple(
     mutIds.slice(-16),
     updatedAt,
   ];
-  if (inst.tagline || inst.academicYear || plaTuple) row.push(inst.tagline || null);
-  if (inst.academicYear || plaTuple) row.push(inst.academicYear || null);
-  if (plaTuple) row.push(plaTuple);
+  if (inst.tagline || inst.academicYear || plaTuple || sub) row.push(inst.tagline || null);
+  if (inst.academicYear || plaTuple || sub) row.push(inst.academicYear || null);
+  if (plaTuple || sub) row.push(plaTuple);
+  if (sub) row.push(sub);
   return row;
 }
 
@@ -706,6 +709,7 @@ export function unpackInstituteMetaTuple(id: string, raw: CompactInstituteTuple)
 } {
   const v = raw[4] || [1, 0, 0, 0, 1, 1];
   const pla = raw[9];
+  const sub = raw[10];
   return {
     institute: {
       id,
@@ -726,6 +730,7 @@ export function unpackInstituteMetaTuple(id: string, raw: CompactInstituteTuple)
             },
           }
         : {}),
+      ...(sub ? { subscription: sub } : {}),
       createdAt: raw[6] || '',
     },
     counts: {
