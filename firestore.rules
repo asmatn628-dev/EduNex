@@ -160,7 +160,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'instituteId', 'classId', 'title', 'assessmentType', 'term', 'testDate', 'subjects'])
         && data.keys().hasOnly([
           'id', 'instituteId', 'classId', 'title', 'assessmentType', 'term', 'testDate',
-          'subjects', 'passingScore', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+          'subjects', 'passingScore', 'status', 'notes', 'seenBy', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.id == testId
         && data.instituteId == instituteId
@@ -173,6 +173,7 @@ service cloud.firestore {
         && (!('passingScore' in data) || (data.passingScore is number && data.passingScore >= 1 && data.passingScore <= 100))
         && (!('status' in data) || data.status in ['scheduled', 'conducted'])
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('seenBy' in data) || (data.seenBy is map && data.seenBy.size() <= 500))
         && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
@@ -349,11 +350,28 @@ service cloud.firestore {
         allow create: if isValidId(testId)
           && isInstituteStaff(instituteId)
           && isValidClassTest(incoming(), instituteId, testId);
-        allow update: if isValidId(testId)
-          && isInstituteStaff(instituteId)
-          && isValidClassTest(incoming(), instituteId, testId)
-          && incoming().id == existing().id
-          && incoming().instituteId == existing().instituteId;
+        allow update: if isValidId(testId) && (
+          (
+            isInstituteStaff(instituteId)
+            && isValidClassTest(incoming(), instituteId, testId)
+            && incoming().id == existing().id
+            && incoming().instituteId == existing().instituteId
+          )
+          || (
+            isInstituteMember(instituteId)
+            && incoming().id == existing().id
+            && incoming().instituteId == existing().instituteId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['seenBy'])
+            && incoming().seenBy is map
+            && incoming().seenBy.size() <= 500
+            && ('linkedStudentIds' in memberData(instituteId))
+            && (
+              !('seenBy' in existing())
+                ? incoming().seenBy.keys().hasOnly(memberData(instituteId).linkedStudentIds)
+                : incoming().seenBy.diff(existing().seenBy).affectedKeys().hasOnly(memberData(instituteId).linkedStudentIds)
+            )
+          )
+        );
         allow delete: if isValidId(testId) && isInstituteStaff(instituteId);
       }
 
@@ -371,6 +389,20 @@ service cloud.firestore {
             && ('submissions' in existing())
             && ('linkedStudentIds' in memberData(instituteId))
             && incoming().submissions.diff(existing().submissions).affectedKeys().hasOnly(memberData(instituteId).linkedStudentIds)
+          )
+          || (
+            isInstituteMember(instituteId)
+            && incoming().id == existing().id
+            && incoming().instituteId == existing().instituteId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['seenBy'])
+            && incoming().seenBy is map
+            && incoming().seenBy.size() <= 500
+            && ('linkedStudentIds' in memberData(instituteId))
+            && (
+              !('seenBy' in existing())
+                ? incoming().seenBy.keys().hasOnly(memberData(instituteId).linkedStudentIds)
+                : incoming().seenBy.diff(existing().seenBy).affectedKeys().hasOnly(memberData(instituteId).linkedStudentIds)
+            )
           )
         );
       }

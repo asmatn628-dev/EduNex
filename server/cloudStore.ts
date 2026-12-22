@@ -271,8 +271,8 @@ const COLS_ATTENDANCE = ['id', 'studentId', 'classId', 'date', 'status', 'marked
 const COLS_TEACHER_ATT = ['id', 'teacherId', 'date', 'status', 'checkInTime', 'note'];
 const COLS_LEAVE = ['id', 'requesterRole', 'studentId', 'teacherId', 'applicantName', 'category', 'startDate', 'endDate', 'reason', 'status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt'];
 const COLS_GRADE = ['id', 'studentId', 'classId', 'subject', 'assessmentName', 'assessmentType', 'term', 'score', 'maxScore', 'percentage', 'letterGrade', 'gpaPoints', 'teacherId', 'remarks', 'gradedAt'];
-const COLS_CLASS_TEST = ['id', 'classId', 'title', 'assessmentType', 'term', 'testDate', 'subjects', 'passingScore', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'];
-const COLS_HOMEWORK = ['id', 'classId', 'subject', 'title', 'description', 'dueDate', 'teacherId', 'teacherName', 'attachmentKey', 'attachmentName', 'submissions', 'createdAt'];
+const COLS_CLASS_TEST = ['id', 'classId', 'title', 'assessmentType', 'term', 'testDate', 'subjects', 'passingScore', 'status', 'notes', 'seenBy', 'createdBy', 'createdAt', 'updatedAt'];
+const COLS_HOMEWORK = ['id', 'classId', 'subject', 'title', 'description', 'dueDate', 'teacherId', 'teacherName', 'attachmentKey', 'attachmentName', 'submissions', 'seenBy', 'createdAt'];
 const COLS_FEE = [
   'id', 'studentId', 'title', 'term', 'amountDue', 'amountPaid', 'dueDate',
   'status', 'receiptNo', 'paymentMethod', 'paidAt',
@@ -1624,6 +1624,7 @@ export async function createInstituteSnapshot(params: {
     code: params.institute.code,
     tagline: params.institute.tagline,
     academicYear: params.institute.academicYear,
+    portalLoginAccess: params.institute.portalLoginAccess,
     createdAt: params.institute.createdAt,
   }) as unknown as Institute;
 
@@ -1753,6 +1754,7 @@ export async function saveInstituteSnapshot(params: {
     code: nextBucket.institute.code,
     tagline: nextBucket.institute.tagline,
     academicYear: nextBucket.institute.academicYear,
+    portalLoginAccess: nextBucket.institute.portalLoginAccess,
     createdAt: nextBucket.institute.createdAt,
   }) as unknown as Institute;
 

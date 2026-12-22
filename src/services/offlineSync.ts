@@ -25,6 +25,7 @@ import { computeLetterAndGpa } from '../utils/grading';
 import { computeRollNoShifts, validateSectionRollNo } from '../utils/rollNo';
 import { normalizeSubjectList } from '../utils/sectionSubjects';
 import { normalizeClassDefaultFees } from '../utils/studentFee';
+import { normalizePortalLoginAccess } from '../utils/portalAccess';
 import {
   normalizeGuardianRelation,
   resolveStudentAdmissionNo,
@@ -449,6 +450,7 @@ export function applyOptimisticMutation(
           rec.notes !== undefined
             ? String(rec.notes).trim().slice(0, 300) || undefined
             : existing?.notes,
+        ...(existing?.seenBy ? { seenBy: existing.seenBy } : {}),
         createdBy: rec.createdBy || existing?.createdBy || actorName,
         createdAt: existing?.createdAt || rec.createdAt || nowIso,
         updatedAt: nowIso,
@@ -490,6 +492,7 @@ export function applyOptimisticMutation(
         attachmentKey: rec.attachmentKey ? String(rec.attachmentKey) : existing?.attachmentKey,
         attachmentName: rec.attachmentName ? String(rec.attachmentName) : existing?.attachmentName,
         submissions: existing?.submissions || {},
+        ...(existing?.seenBy ? { seenBy: existing.seenBy } : {}),
         createdAt: existing?.createdAt || new Date().toISOString().slice(0, 10),
       };
       const idx = next.homework.findIndex((h) => h.id === id);
@@ -518,6 +521,50 @@ export function applyOptimisticMutation(
                 ? { submittedAt: prev.submittedAt }
                 : {}),
               ...(nextNote ? { note: nextNote } : {}),
+            },
+          },
+        };
+      });
+      break;
+    }
+    case 'MARK_HOMEWORK_SEEN': {
+      const homeworkId = String(p.homeworkId || '');
+      const studentId = String(p.studentId || '');
+      const role: 'student' | 'parent' = p.seenByRole === 'parent' ? 'parent' : 'student';
+      if (!homeworkId || !studentId) break;
+      next.homework = next.homework.map((h) => {
+        if (h.id !== homeworkId) return h;
+        if (h.seenBy?.[studentId]) return h;
+        return {
+          ...h,
+          seenBy: {
+            ...(h.seenBy || {}),
+            [studentId]: {
+              seenAt: new Date().toISOString(),
+              seenByRole: role,
+              seenByName: actorName,
+            },
+          },
+        };
+      });
+      break;
+    }
+    case 'MARK_CLASS_TEST_SEEN': {
+      const testId = String(p.testId || '');
+      const studentId = String(p.studentId || '');
+      const role: 'student' | 'parent' = p.seenByRole === 'parent' ? 'parent' : 'student';
+      if (!testId || !studentId) break;
+      next.classTests = (next.classTests || []).map((t) => {
+        if (t.id !== testId) return t;
+        if (t.seenBy?.[studentId]) return t;
+        return {
+          ...t,
+          seenBy: {
+            ...(t.seenBy || {}),
+            [studentId]: {
+              seenAt: new Date().toISOString(),
+              seenByRole: role,
+              seenByName: actorName,
             },
           },
         };
@@ -1101,6 +1148,14 @@ export function applyOptimisticMutation(
           : {}),
         ...(patch.classDefaultFees !== undefined
           ? { classDefaultFees: normalizeClassDefaultFees(patch.classDefaultFees) }
+          : {}),
+        ...(patch.portalLoginAccess !== undefined
+          ? {
+              portalLoginAccess: normalizePortalLoginAccess(
+                patch.portalLoginAccess,
+                next.institute.portalLoginAccess
+              ),
+            }
           : {}),
       };
       break;

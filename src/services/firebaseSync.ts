@@ -51,6 +51,7 @@ import {
   resolveStudentAdmissionNo,
 } from '../utils/studentIdentity';
 import { enumerateWorkingLeaveDates } from '../utils/leaveAttendance';
+import { normalizePortalLoginAccess } from '../utils/portalAccess';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -563,10 +564,26 @@ export async function loadBundleFromFirestore(
             : isTeacher && !viewAllForGrading
             ? teacherAssignedClassSet.has(t.classId)
             : true
-        ),
+        )
+        .map((t) => {
+          if (!isRestricted || !t.seenBy) return t;
+          const scopedSeen: NonNullable<ClassTest['seenBy']> = {};
+          for (const [sid, receipt] of Object.entries(t.seenBy)) {
+            if (allowedIds.has(sid)) scopedSeen[sid] = receipt;
+          }
+          return { ...t, seenBy: scopedSeen };
+        }),
       homework: homeworkSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<HomeworkAssignment, 'id'>) }))
-        .filter((h) => !isRestricted || myClassIds.has(h.classId)),
+        .filter((h) => !isRestricted || myClassIds.has(h.classId))
+        .map((h) => {
+          if (!isRestricted || !h.seenBy) return h;
+          const scopedSeen: NonNullable<HomeworkAssignment['seenBy']> = {};
+          for (const [sid, receipt] of Object.entries(h.seenBy)) {
+            if (allowedIds.has(sid)) scopedSeen[sid] = receipt;
+          }
+          return { ...h, seenBy: scopedSeen };
+        }),
       fees: feesSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<FeeInvoice, 'id'>) }))
         .filter((f) =>
@@ -931,10 +948,12 @@ export async function syncMutationToFirestore(
       case 'UPSERT_HOMEWORK': {
         const rec = p as unknown as Partial<HomeworkAssignment>;
         const id = rec.id || `hw-${Date.now()}`;
+        const { seenBy: _omitSeenBy, ...restRec } = rec;
+        void _omitSeenBy;
         await setDoc(
           doc(db, `${base}/homework`, id),
           compactRecord({
-            ...rec,
+            ...restRec,
             id,
             instituteId,
             teacherName: user.displayName,
@@ -955,6 +974,32 @@ export async function syncMutationToFirestore(
             status,
             ...(status === 'submitted' ? { submittedAt: new Date().toISOString().slice(0, 10) } : {}),
             ...(note ? { note } : {}),
+          }),
+        });
+        break;
+      }
+      case 'MARK_HOMEWORK_SEEN': {
+        const homeworkId = String(p.homeworkId || '');
+        const studentId = String(p.studentId || '');
+        if (!homeworkId || !studentId) break;
+        await updateDoc(doc(db, `${base}/homework`, homeworkId), {
+          [`seenBy.${studentId}`]: compactRecord({
+            seenAt: new Date().toISOString(),
+            seenByRole: user.role === 'parent' ? 'parent' : 'student',
+            seenByName: user.displayName ? user.displayName.trim().slice(0, 80) : undefined,
+          }),
+        });
+        break;
+      }
+      case 'MARK_CLASS_TEST_SEEN': {
+        const testId = String(p.testId || '');
+        const studentId = String(p.studentId || '');
+        if (!testId || !studentId) break;
+        await updateDoc(doc(db, `${base}/classTests`, testId), {
+          [`seenBy.${studentId}`]: compactRecord({
+            seenAt: new Date().toISOString(),
+            seenByRole: user.role === 'parent' ? 'parent' : 'student',
+            seenByName: user.displayName ? user.displayName.trim().slice(0, 80) : undefined,
           }),
         });
         break;
@@ -1279,7 +1324,11 @@ export async function syncMutationToFirestore(
         break;
       }
       case 'UPDATE_INSTITUTE': {
-        await updateDoc(doc(db, 'institutes', instituteId), compactRecord(p));
+        const patch = { ...p } as Record<string, unknown>;
+        if (patch.portalLoginAccess !== undefined) {
+          patch.portalLoginAccess = normalizePortalLoginAccess(patch.portalLoginAccess);
+        }
+        await updateDoc(doc(db, 'institutes', instituteId), compactRecord(patch));
         break;
       }
     }

@@ -33,6 +33,7 @@ import { AvatarBox } from './AvatarBox';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { FormModal } from './FormModal';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
+import { isRoleLoginEnabled } from '../utils/portalAccess';
 import {
   EMPTY_OPTIONAL_STUDENT_FIELDS,
   OptionalStudentFieldsSection,
@@ -2703,6 +2704,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                               <td className="py-3.5 px-4 text-xs space-y-1">
                                 <div className="font-mono text-[#1E293B]">
                                   {stu.phone || stu.guardianPhone || 'No phone'}
+                                  {!isRoleLoginEnabled(bundle.institute, 'student') && (
+                                    <span className="ml-2 font-sans text-[10px] font-semibold text-[#526071]">
+                                      · Login off
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-1.5">
                                   {stuStatus && !stuStatus.mustChangePassword ? (
@@ -2751,6 +2757,11 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                 </div>
                                 <div className="font-mono text-[#526071]">
                                   {stu.guardianPhone || 'No phone'}
+                                  {!isRoleLoginEnabled(bundle.institute, 'parent') && (
+                                    <span className="ml-2 font-sans text-[10px] font-semibold text-[#526071]">
+                                      · Login off
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-1.5">
                                   {parStatus && !parStatus.mustChangePassword ? (
@@ -3240,7 +3251,14 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             {formatCurrency(netPay)}
                           </td>
                           <td className="py-3.5 px-4 text-xs space-y-1">
-                            <div className="font-mono text-[#1E293B]">{tch.phone || 'No phone'}</div>
+                            <div className="font-mono text-[#1E293B]">
+                              {tch.phone || 'No phone'}
+                              {!isRoleLoginEnabled(bundle.institute, 'teacher') && (
+                                <span className="ml-2 font-sans text-[10px] font-semibold text-[#526071]">
+                                  · Login off
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1.5">
                               {status && !status.mustChangePassword ? (
                                 <span className="font-mono text-emerald-700 font-medium">

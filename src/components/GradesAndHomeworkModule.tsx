@@ -81,6 +81,11 @@ import {
 } from '../utils/marksNavigation';
 import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntityModal';
 import { MarkSheetsTab } from './MarkSheetsTab';
+import {
+  SeenStatusAction,
+  SeenSummaryToggle,
+  SeenTrackingPanel,
+} from './SeenTrackingPanel';
 
 interface GradesAndHomeworkModuleProps {
   bundle: InstituteBundle;
@@ -109,6 +114,8 @@ interface GradesAndHomeworkModuleProps {
     status: 'pending' | 'submitted' | 'reviewed',
     note?: string
   ) => void;
+  onMarkHomeworkSeen?: (homeworkId: string, studentId: string) => void;
+  onMarkClassTestSeen?: (testId: string, studentId: string) => void;
   onOpenStudent?: (studentId: string) => void;
   onQuickAdd?: (
     mode: QuickAddEntityMode,
@@ -134,6 +141,8 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   onDeleteGrade,
   onSaveHomework,
   onToggleHomework,
+  onMarkHomeworkSeen,
+  onMarkClassTestSeen,
   onOpenStudent,
   onQuickAdd,
   onAddSubjectToSection,
@@ -165,9 +174,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [selectedTerm, setSelectedTerm] = useState<string>('Term 3');
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [hwStatusFilter, setHwStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
+  const [hwStatusFilter, setHwStatusFilter] = useState<
+    'all' | 'pending' | 'completed' | 'unseen' | 'seen'
+  >('all');
   const [showAllReportCards, setShowAllReportCards] = useState(false);
   const [reviewingHwId, setReviewingHwId] = useState<string | null>(null);
+  const [seenHwId, setSeenHwId] = useState<string | null>(null);
+  const [seenTestId, setSeenTestId] = useState<string | null>(null);
   const [hwReviewNotes, setHwReviewNotes] = useState<Record<string, string>>({});
   const [page, setPage] = useState(1);
   const [addingFilterSubject, setAddingFilterSubject] = useState(false);
@@ -783,14 +796,25 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       }
       if (hwStatusFilter !== 'all') {
         if (!canEdit) {
-          const stuId = focusedStudentId || bundle.students[0]?.id || '';
+          const targetStudents = bundle.students.filter((s) => s.classId === h.classId);
+          const stuId = focusedStudentId || targetStudents[0]?.id || bundle.students[0]?.id || '';
           const st = h.submissions[stuId]?.status || 'pending';
+          const isSeenByAll =
+            targetStudents.length > 0
+              ? targetStudents.every((s) => Boolean(h.seenBy?.[s.id]?.seenAt))
+              : Boolean(h.seenBy?.[stuId]?.seenAt);
           if (hwStatusFilter === 'pending' && st !== 'pending') return false;
           if (hwStatusFilter === 'completed' && st === 'pending') return false;
+          if (hwStatusFilter === 'unseen' && isSeenByAll) return false;
+          if (hwStatusFilter === 'seen' && !isSeenByAll) return false;
         } else {
+          const classStudents = bundle.students.filter((s) => s.classId === h.classId);
           const hasSubmissions = Object.values(h.submissions).some((s) => s.status !== 'pending');
+          const hasPendingSeen = classStudents.some((s) => !h.seenBy?.[s.id]?.seenAt);
           if (hwStatusFilter === 'pending' && hasSubmissions) return false;
           if (hwStatusFilter === 'completed' && !hasSubmissions) return false;
+          if (hwStatusFilter === 'unseen' && !hasPendingSeen) return false;
+          if (hwStatusFilter === 'seen' && (classStudents.length === 0 || hasPendingSeen)) return false;
         }
       }
       return true;
@@ -1472,10 +1496,16 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
           {subTab === 'homework' && (
             <select
               value={hwStatusFilter}
-              onChange={(e) => setHwStatusFilter(e.target.value as 'all' | 'pending' | 'completed')}
+              onChange={(e) =>
+                setHwStatusFilter(
+                  e.target.value as 'all' | 'pending' | 'completed' | 'unseen' | 'seen'
+                )
+              }
               className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
             >
               <option value="all">All Statuses</option>
+              <option value="unseen">{canEdit ? 'Pending Seen' : 'Unseen'}</option>
+              <option value="seen">{canEdit ? 'All Seen' : 'Seen'}</option>
               <option value="pending">{canEdit ? 'No Submissions Yet' : 'Pending'}</option>
               <option value="completed">{canEdit ? 'Has Submissions' : 'Submitted / Reviewed'}</option>
             </select>
@@ -3395,6 +3425,30 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                               </span>
                             </button>
                           )}
+                          {!canEdit && !test.isLegacy && onMarkClassTestSeen && (
+                            <SeenStatusAction
+                              effectiveRole={effectiveRole}
+                              targetStudents={
+                                isStudent && studentOwnRecord
+                                  ? studentOwnRecord.classId === test.classId
+                                    ? [studentOwnRecord]
+                                    : []
+                                  : sectionRoster
+                              }
+                              seenBy={test.seenBy}
+                              onMarkSeen={(studentId) => onMarkClassTestSeen(test.id, studentId)}
+                            />
+                          )}
+                          {canEdit && !test.isLegacy && (
+                            <SeenSummaryToggle
+                              students={sectionRoster}
+                              seenBy={test.seenBy}
+                              isOpen={seenTestId === test.id}
+                              onToggle={() =>
+                                setSeenTestId((prev) => (prev === test.id ? null : test.id))
+                              }
+                            />
+                          )}
                           <button
                             type="button"
                             onClick={() =>
@@ -3454,6 +3508,16 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                           )}
                         </div>
                       </div>
+
+                      {canEdit && !test.isLegacy && seenTestId === test.id && (
+                        <SeenTrackingPanel
+                          instituteName={bundle.institute.name}
+                          itemLabel={`Class Test: ${test.title}`}
+                          students={sectionRoster}
+                          seenBy={test.seenBy}
+                          onOpenStudent={onOpenStudent}
+                        />
+                      )}
 
                       {isExpanded && (
                         <div className="pt-3 border-t border-[#E5DFD3] space-y-4 animate-slide-down">
@@ -4073,6 +4137,15 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                               <Edit3 className="w-3.5 h-3.5 text-[#1B4332]" />
                               <span>Edit</span>
                             </button>
+                            <SeenSummaryToggle
+                              compact
+                              students={bundle.students.filter((s) => s.classId === hw.classId)}
+                              seenBy={hw.seenBy}
+                              isOpen={seenHwId === hw.id}
+                              onToggle={() =>
+                                setSeenHwId((prev) => (prev === hw.id ? null : hw.id))
+                              }
+                            />
                             <button
                               type="button"
                               onClick={() =>
@@ -4084,6 +4157,22 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                               <span>{reviewingHwId === hw.id ? 'Hide Submissions' : 'Review Submissions'}</span>
                             </button>
                           </>
+                        )}
+
+                        {!canEdit && onMarkHomeworkSeen && (
+                          <SeenStatusAction
+                            compact
+                            effectiveRole={effectiveRole}
+                            targetStudents={
+                              isStudent && studentOwnRecord
+                                ? studentOwnRecord.classId === hw.classId
+                                  ? [studentOwnRecord]
+                                  : []
+                                : bundle.students.filter((s) => s.classId === hw.classId)
+                            }
+                            seenBy={hw.seenBy}
+                            onMarkSeen={(studentId) => onMarkHomeworkSeen(hw.id, studentId)}
+                          />
                         )}
 
                         {effectiveRole === 'student' && stuId && (
@@ -4107,6 +4196,16 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                         )}
                       </div>
                     </div>
+
+                    {canEdit && seenHwId === hw.id && (
+                      <SeenTrackingPanel
+                        instituteName={bundle.institute.name}
+                        itemLabel={`Homework: ${hw.title}`}
+                        students={bundle.students.filter((s) => s.classId === hw.classId)}
+                        seenBy={hw.seenBy}
+                        onOpenStudent={onOpenStudent}
+                      />
+                    )}
 
                     {canEdit && reviewingHwId === hw.id && (
                       <div className="pt-3 border-t border-[#E5DFD3] space-y-2 animate-slide-down">

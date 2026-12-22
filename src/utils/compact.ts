@@ -136,11 +136,23 @@ export function coalesceMutationQueue(queue: PendingSyncMutation[]): PendingSync
     const existingIdx = keyIndex.get(key);
     if (existingIdx !== undefined) {
       if (m.type === 'UPDATE_INSTITUTE') {
+        const prevPayload = (out[existingIdx].payload || {}) as Record<string, unknown>;
+        const nextPayload = (m.payload || {}) as Record<string, unknown>;
+        const mergedPortalAccess =
+          prevPayload.portalLoginAccess && nextPayload.portalLoginAccess
+            ? {
+                ...(prevPayload.portalLoginAccess as Record<string, unknown>),
+                ...(nextPayload.portalLoginAccess as Record<string, unknown>),
+              }
+            : nextPayload.portalLoginAccess ?? prevPayload.portalLoginAccess;
         out[existingIdx] = {
           ...m,
           payload: {
-            ...((out[existingIdx].payload || {}) as Record<string, unknown>),
-            ...((m.payload || {}) as Record<string, unknown>),
+            ...prevPayload,
+            ...nextPayload,
+            ...(mergedPortalAccess !== undefined
+              ? { portalLoginAccess: mergedPortalAccess }
+              : {}),
           },
         };
       } else {

@@ -57,6 +57,11 @@ import type {
   UserRole,
 } from './src/types/school.ts';
 import {
+  DEFAULT_PORTAL_LOGIN_ACCESS,
+  getLoginDisabledMessage,
+  isRoleLoginEnabled,
+} from './src/utils/portalAccess.ts';
+import {
   extractYearMonth,
   isValidIsoDate,
   isValidYearMonth,
@@ -391,8 +396,10 @@ function mapMutationToShard(type: PendingSyncMutation['type']): CoreShardName {
     case 'DELETE_GRADE':
     case 'UPSERT_CLASS_TEST':
     case 'DELETE_CLASS_TEST':
+    case 'MARK_CLASS_TEST_SEEN':
     case 'UPSERT_HOMEWORK':
     case 'TOGGLE_HOMEWORK_SUBMISSION':
+    case 'MARK_HOMEWORK_SEEN':
       return 'grades';
     case 'UPSERT_FEE':
     case 'RECORD_FEE_PAYMENT':
@@ -427,12 +434,34 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   try {
     const user = await findInstituteUserById(payload.instituteId, payload.uid);
     if (user) {
+      if (user.role !== 'admin') {
+        const inst = await getInstituteMetaOnly(user.instituteId);
+        if (!isRoleLoginEnabled(inst, user.role)) {
+          clearSessionCookie(req, res);
+          res.status(403).json({
+            error: getLoginDisabledMessage(user.role),
+            code: 'PORTAL_LOGIN_DISABLED',
+          });
+          return;
+        }
+      }
       req.authUser = user;
       req.authTokenPayload = payload;
       next();
       return;
     }
     if (payload.isFirebaseBridge) {
+      if (payload.role !== 'admin') {
+        const inst = await getInstituteMetaOnly(payload.instituteId);
+        if (!isRoleLoginEnabled(inst, payload.role)) {
+          clearSessionCookie(req, res);
+          res.status(403).json({
+            error: getLoginDisabledMessage(payload.role),
+            code: 'PORTAL_LOGIN_DISABLED',
+          });
+          return;
+        }
+      }
       req.authUser = {
         id: payload.uid,
         instituteId: payload.instituteId,
@@ -728,6 +757,7 @@ export function createApiApp() {
           ? academicYear.trim()
           : '2026–2027',
       logoUrl: '/src/assets/images/school_crest_emblem_1797767946279.jpg',
+      portalLoginAccess: { ...DEFAULT_PORTAL_LOGIN_ACCESS },
       createdAt: nowIso,
     };
 
@@ -830,14 +860,26 @@ export function createApiApp() {
       return;
     }
 
-    if (uniqueChoices.length > 1 && !scopeByInstitute) {
+    const enabledChoices = uniqueChoices.filter((c) =>
+      isRoleLoginEnabled(c.institute, c.user.role)
+    );
+    if (enabledChoices.length === 0) {
+      const blockedRole = uniqueChoices[0].user.role;
+      res.status(403).json({
+        error: getLoginDisabledMessage(blockedRole),
+        code: 'PORTAL_LOGIN_DISABLED',
+      });
+      return;
+    }
+
+    if (enabledChoices.length > 1 && !scopeByInstitute) {
       const selectionToken = signSelectionToken(
-        uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
+        enabledChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
       );
       res.json({
         requiresInstituteSelection: true,
         selectionToken,
-        institutes: uniqueChoices.map((c) => ({
+        institutes: enabledChoices.map((c) => ({
           instituteId: c.institute.id,
           name: c.institute.name,
           instituteType: c.institute.instituteType || 'School',
@@ -850,7 +892,7 @@ export function createApiApp() {
       return;
     }
 
-    const chosen = uniqueChoices[0];
+    const chosen = enabledChoices[0];
     const token = signToken({
       uid: chosen.user.id,
       instituteId: chosen.user.instituteId,
@@ -897,6 +939,13 @@ export function createApiApp() {
 
     if (!matchedUser || !institute) {
       res.status(404).json({ error: 'Institute workspace or user account not found.' });
+      return;
+    }
+    if (!isRoleLoginEnabled(institute, matchedUser.role)) {
+      res.status(403).json({
+        error: getLoginDisabledMessage(matchedUser.role),
+        code: 'PORTAL_LOGIN_DISABLED',
+      });
       return;
     }
 
@@ -1116,6 +1165,16 @@ export function createApiApp() {
       res.status(401).json({ error: 'Invalid Firebase ID token' });
       return;
     }
+    if (role !== 'admin') {
+      const inst = await getInstituteMetaOnly(instituteId);
+      if (!isRoleLoginEnabled(inst, role as UserRole)) {
+        res.status(403).json({
+          error: getLoginDisabledMessage(role as UserRole),
+          code: 'PORTAL_LOGIN_DISABLED',
+        });
+        return;
+      }
+    }
     const token = signToken({
       uid: fbUser.uid,
       instituteId,
@@ -1181,6 +1240,15 @@ export function createApiApp() {
         return;
       }
       const institute = await getInstituteMetaOnly(user.instituteId);
+      if (user.role !== 'admin' && !isRoleLoginEnabled(institute, user.role)) {
+        clearSessionCookie(req, res);
+        res.json({
+          authenticated: false,
+          code: 'PORTAL_LOGIN_DISABLED',
+          error: getLoginDisabledMessage(user.role),
+        });
+        return;
+      }
       const refreshedToken = signToken({
         uid: user.id,
         instituteId: user.instituteId,
@@ -1323,6 +1391,13 @@ export function createApiApp() {
     ]);
     if (!targetUser || !institute) {
       res.status(404).json({ error: 'Target institute account not found.' });
+      return;
+    }
+    if (!isRoleLoginEnabled(institute, targetUser.role)) {
+      res.status(403).json({
+        error: getLoginDisabledMessage(targetUser.role),
+        code: 'PORTAL_LOGIN_DISABLED',
+      });
       return;
     }
     const token = signToken({

@@ -28,6 +28,7 @@ import { computeLetterAndGpa } from '../src/utils/grading.ts';
 import { computeRollNoShifts, validateSectionRollNo } from '../src/utils/rollNo.ts';
 import { normalizeSubjectList } from '../src/utils/sectionSubjects.ts';
 import { normalizeClassDefaultFees } from '../src/utils/studentFee.ts';
+import { normalizePortalLoginAccess } from '../src/utils/portalAccess.ts';
 import {
   getGuardianRelationLabel,
   normalizeGuardianRelation,
@@ -222,8 +223,26 @@ export function buildRoleScopedBundle(
     attendance: bucket.attendance.filter((a) => allowedIds.has(a.studentId)),
     leaveRequests: allLeaves.filter((l) => Boolean(l.studentId && allowedIds.has(l.studentId))),
     grades: bucket.grades.filter((g) => allowedIds.has(g.studentId)),
-    classTests: (bucket.classTests || []).filter((t) => myClassIds.has(t.classId)),
-    homework: bucket.homework.filter((h) => myClassIds.has(h.classId)),
+    classTests: (bucket.classTests || [])
+      .filter((t) => myClassIds.has(t.classId))
+      .map((t) => {
+        if (!t.seenBy) return t;
+        const scopedSeen: NonNullable<ClassTest['seenBy']> = {};
+        for (const [sid, receipt] of Object.entries(t.seenBy)) {
+          if (allowedIds.has(sid)) scopedSeen[sid] = receipt;
+        }
+        return { ...t, seenBy: scopedSeen };
+      }),
+    homework: bucket.homework
+      .filter((h) => myClassIds.has(h.classId))
+      .map((h) => {
+        if (!h.seenBy) return h;
+        const scopedSeen: NonNullable<HomeworkAssignment['seenBy']> = {};
+        for (const [sid, receipt] of Object.entries(h.seenBy)) {
+          if (allowedIds.has(sid)) scopedSeen[sid] = receipt;
+        }
+        return { ...h, seenBy: scopedSeen };
+      }),
     fees: bucket.fees.filter((f) => allowedIds.has(f.studentId)),
     teachers: bucket.teachers,
     payroll: [],
@@ -278,6 +297,56 @@ export function applyInstituteMutation(
           : {}),
         ...(nextNote ? { note: nextNote } : {}),
       };
+    }
+    return;
+  }
+
+  if (m.type === 'MARK_HOMEWORK_SEEN' || m.type === 'MARK_CLASS_TEST_SEEN') {
+    const targetId = String(
+      m.type === 'MARK_HOMEWORK_SEEN' ? payload.homeworkId || '' : payload.testId || ''
+    );
+    const studentId = String(payload.studentId || '');
+    if (!targetId || !studentId) {
+      throw new Error('Target item and student ID are required');
+    }
+    if (user.role === 'teacher') {
+      throw new Error('Teachers cannot record parent or student seen receipts');
+    }
+    const targetStudent = bucket.students.find((s) => s.id === studentId);
+    if (!targetStudent) {
+      throw new Error('Student record not found');
+    }
+    if (user.role === 'student' && user.studentId !== studentId) {
+      throw new Error('Students can only mark their own items as seen');
+    }
+    if (user.role === 'parent') {
+      const linked =
+        user.linkedStudentIds.includes(studentId) ||
+        Boolean(user.phone && targetStudent.guardianPhone && phonesMatch(user.phone, targetStudent.guardianPhone));
+      if (!linked) {
+        throw new Error('Parents can only mark items seen for their linked children');
+      }
+    }
+    const target =
+      m.type === 'MARK_HOMEWORK_SEEN'
+        ? bucket.homework.find((h) => h.id === targetId)
+        : bucket.classTests.find((t) => t.id === targetId);
+    if (!target) {
+      throw new Error(
+        m.type === 'MARK_HOMEWORK_SEEN' ? 'Homework assignment not found' : 'Class test not found'
+      );
+    }
+    if (targetStudent.classId !== target.classId) {
+      throw new Error('Student does not belong to this class section');
+    }
+    if (!target.seenBy) target.seenBy = {};
+    // Preserve first-seen timestamp (idempotent)
+    if (!target.seenBy[studentId]) {
+      target.seenBy[studentId] = compactRecord({
+        seenAt: new Date().toISOString(),
+        seenByRole: user.role === 'parent' ? 'parent' : 'student',
+        seenByName: user.displayName ? user.displayName.trim().slice(0, 80) : undefined,
+      }) as unknown as NonNullable<HomeworkAssignment['seenBy']>[string];
     }
     return;
   }
@@ -566,6 +635,7 @@ export function applyInstituteMutation(
           rec.notes !== undefined
             ? String(rec.notes).trim().slice(0, 300) || undefined
             : existing?.notes,
+        ...(existing?.seenBy ? { seenBy: existing.seenBy } : {}),
         createdBy: user.teacherId || user.id,
         createdAt: existing?.createdAt || nowIso,
         updatedAt: nowIso,
@@ -610,6 +680,7 @@ export function applyInstituteMutation(
           attachmentKey: rec.attachmentKey ? String(rec.attachmentKey) : existing?.attachmentKey,
           attachmentName: rec.attachmentName ? String(rec.attachmentName) : existing?.attachmentName,
           submissions: existing?.submissions || {},
+          ...(existing?.seenBy ? { seenBy: existing.seenBy } : {}),
           createdAt: existing?.createdAt || new Date().toISOString().slice(0, 10),
         },
         { keepEmptyStrings: ['description'] }
@@ -1515,6 +1586,12 @@ export function applyInstituteMutation(
         }
         if (rec.classDefaultFees !== undefined) {
           bucket.institute.classDefaultFees = normalizeClassDefaultFees(rec.classDefaultFees);
+        }
+        if (rec.portalLoginAccess !== undefined) {
+          bucket.institute.portalLoginAccess = normalizePortalLoginAccess(
+            rec.portalLoginAccess,
+            bucket.institute.portalLoginAccess
+          );
         }
       }
       break;

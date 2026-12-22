@@ -4,6 +4,7 @@ import type {
   ClassTest,
   ClassTestSubject,
   GradeRecord,
+  SeenReceipt,
   StudentRecord,
 } from '../types/school';
 import { computeLetterAndGpa } from './grading';
@@ -62,6 +63,7 @@ export interface ResolvedClassTest {
   } | null;
   subjectSummaries: ResolvedTestSubjectSummary[];
   studentRows: ResolvedTestStudentRow[];
+  seenBy?: Record<string, SeenReceipt>;
   updatedAt: string;
 }
 
@@ -120,6 +122,7 @@ export function resolveSavedClassTests(params: {
     passingScore: number;
     notes?: string;
     status?: 'scheduled' | 'conducted';
+    seenBy?: Record<string, SeenReceipt>;
     updatedAt: string;
     filterByTerm: boolean;
   }
@@ -145,6 +148,7 @@ export function resolveSavedClassTests(params: {
       passingScore: Math.max(1, Math.min(100, Number(ct.passingScore || defaultPassingScore))),
       notes: ct.notes,
       status: ct.status,
+      seenBy: ct.seenBy,
       updatedAt: ct.updatedAt || ct.createdAt || ct.testDate || '',
       filterByTerm: duplicateTitleInClass,
     };
@@ -385,6 +389,7 @@ export function resolveSavedClassTests(params: {
       highestStudent,
       subjectSummaries,
       studentRows,
+      ...(seed.seenBy ? { seenBy: seed.seenBy } : {}),
       updatedAt: seed.updatedAt,
     };
   });

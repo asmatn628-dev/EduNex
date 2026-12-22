@@ -672,6 +672,23 @@ export default function App() {
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
+            if (
+              res.status === 403 &&
+              (data as { code?: string }).code === 'PORTAL_LOGIN_DISABLED'
+            ) {
+              clearSavedSession();
+              setToken(null);
+              tokenRef.current = null;
+              setUser(null);
+              userRef.current = null;
+              bundleRef.current = null;
+              setBundle(null);
+              showToast(
+                (data as { error?: string }).error ||
+                  'Login is currently disabled for your portal.'
+              );
+              return;
+            }
             if (res.status === 401 && queue.length === 0) {
               const recovered = await attemptSilentGoogleRecovery(currentUser.instituteId);
               if (recovered) {
@@ -831,6 +848,25 @@ export default function App() {
             setBundle(null);
             setPendingQueue([]);
             return;
+          }
+          if (res.status === 403) {
+            const errData = (await res.json().catch(() => ({}))) as {
+              code?: string;
+              error?: string;
+            };
+            if (errData.code === 'PORTAL_LOGIN_DISABLED') {
+              clearSavedSession();
+              setToken(null);
+              tokenRef.current = null;
+              setUser(null);
+              bundleRef.current = null;
+              setBundle(null);
+              setPendingQueue([]);
+              showToast(
+                errData.error || 'Login is currently disabled for your portal.'
+              );
+              return;
+            }
           }
           if (!res.ok) return;
           const data = (await res.json().catch(() => null)) as {
@@ -3024,6 +3060,28 @@ export default function App() {
                     'TOGGLE_HOMEWORK_SUBMISSION',
                     { homeworkId, studentId, status, note },
                     'Homework status updated.'
+                  )
+                }
+                onMarkHomeworkSeen={(homeworkId, studentId) =>
+                  enqueueMutation(
+                    'MARK_HOMEWORK_SEEN',
+                    {
+                      homeworkId,
+                      studentId,
+                      seenByRole: effectiveRole === 'parent' ? 'parent' : 'student',
+                    },
+                    'Marked homework as seen.'
+                  )
+                }
+                onMarkClassTestSeen={(testId, studentId) =>
+                  enqueueMutation(
+                    'MARK_CLASS_TEST_SEEN',
+                    {
+                      testId,
+                      studentId,
+                      seenByRole: effectiveRole === 'parent' ? 'parent' : 'student',
+                    },
+                    'Marked class test as seen.'
                   )
                 }
                 onOpenStudent={(id) => setOverviewTarget({ kind: 'student', id })}

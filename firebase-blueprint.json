@@ -14,7 +14,8 @@
         "phone": { "type": "string", "maxLength": 40 },
         "email": { "type": "string", "format": "email", "maxLength": 120 },
         "academicYear": { "type": "string", "maxLength": 30 },
-        "classDefaultFees": { "type": "object", "description": "Default monthly tuition fee keyed by normalized class level." }
+        "classDefaultFees": { "type": "object", "description": "Default monthly tuition fee keyed by normalized class level." },
+        "portalLoginAccess": { "type": "object", "description": "Per-role portal login toggles (teacher, parent, student). Defaults to false (off) until enabled by an admin." }
       },
       "required": ["id", "name", "code"]
     },
@@ -139,11 +140,32 @@
         "passingScore": { "type": "number" },
         "status": { "type": "string", "enum": ["scheduled", "conducted"] },
         "notes": { "type": "string", "maxLength": 300 },
+        "seenBy": { "type": "object", "description": "Map of studentId to seen receipt ({ seenAt, seenByRole, seenByName })." },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "instituteId", "classId", "title", "assessmentType", "term", "testDate", "subjects"]
+    },
+    "HomeworkAssignment": {
+      "title": "HomeworkAssignment",
+      "description": "Class homework assignment with student submission and parent/student seen receipt maps.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "dueDate": { "type": "string", "maxLength": 16 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 100 },
+        "submissions": { "type": "object", "description": "Map of studentId to submission status." },
+        "seenBy": { "type": "object", "description": "Map of studentId to seen receipt ({ seenAt, seenByRole, seenByName })." },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "instituteId", "classId", "subject", "title", "dueDate"]
     },
     "FeeInvoice": {
       "title": "FeeInvoice",
@@ -216,7 +238,11 @@
     },
     "/institutes/{instituteId}/classTests/{testId}": {
       "schema": { "$ref": "#/entities/ClassTest" },
-      "description": "Scheduled and conducted class tests with subject weightings."
+      "description": "Scheduled and conducted class tests with subject weightings and seen receipts."
+    },
+    "/institutes/{instituteId}/homework/{hwId}": {
+      "schema": { "$ref": "#/entities/HomeworkAssignment" },
+      "description": "Homework assignments with submission tracking and parent/student seen receipts."
     },
     "/institutes/{instituteId}/fees/{feeId}": {
       "schema": { "$ref": "#/entities/FeeInvoice" },

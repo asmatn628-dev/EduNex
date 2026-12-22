@@ -38,6 +38,12 @@ export interface LeaveRequest {
   createdAt: string;
 }
 
+export interface PortalLoginAccess {
+  teacher?: boolean;
+  parent?: boolean;
+  student?: boolean;
+}
+
 export interface Institute {
   id: string;
   name: string;
@@ -52,6 +58,7 @@ export interface Institute {
   logoKey?: string;
   classCatalog?: string[];
   classDefaultFees?: Record<string, number>;
+  portalLoginAccess?: PortalLoginAccess;
   createdAt: string;
 }
 
@@ -216,6 +223,12 @@ export interface ClassTestSubject {
 
 export type ClassTestStatus = 'scheduled' | 'conducted';
 
+export interface SeenReceipt {
+  seenAt: string; // ISO timestamp
+  seenByRole: 'student' | 'parent';
+  seenByName?: string;
+}
+
 export interface ClassTest {
   id: string;
   instituteId: string;
@@ -228,6 +241,7 @@ export interface ClassTest {
   passingScore?: number;
   status?: ClassTestStatus;
   notes?: string;
+  seenBy?: Record<string, SeenReceipt>;
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
@@ -250,6 +264,7 @@ export interface HomeworkAssignment {
     submittedAt?: string;
     note?: string;
   }>;
+  seenBy?: Record<string, SeenReceipt>;
   createdAt: string;
 }
 
@@ -378,8 +393,10 @@ export interface PendingSyncMutation {
     | 'DELETE_GRADE'
     | 'UPSERT_CLASS_TEST'
     | 'DELETE_CLASS_TEST'
+    | 'MARK_CLASS_TEST_SEEN'
     | 'UPSERT_HOMEWORK'
     | 'TOGGLE_HOMEWORK_SUBMISSION'
+    | 'MARK_HOMEWORK_SEEN'
     | 'UPSERT_FEE'
     | 'RECORD_FEE_PAYMENT'
     | 'GENERATE_MONTHLY_FEES'
