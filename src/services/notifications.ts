@@ -318,3 +318,103 @@ export async function sendServerTestPush(
     };
   }
 }
+
+export const PUSH_SYNC_CHANNEL_NAME = 'edunex-push-sync';
+
+export interface IncomingPushSyncPayload {
+  type: 'EDUNEX_PUSH_RECEIVED' | 'EDUNEX_NOTIFICATION_CLICK';
+  receivedAt?: number;
+  tab?: string;
+  itemId?: string;
+  tag?: string;
+  title?: string;
+  syncNow?: boolean;
+}
+
+/**
+ * Listens across Service Worker `postMessage`, `BroadcastChannel`, and foreground
+ * `edunex:push-received` window events so any incoming FCM/Web Push message
+ * immediately triggers a workspace sync and timer reset.
+ */
+export function subscribeToPushSyncEvents(
+  onPushEvent: (payload: IncomingPushSyncPayload) => void
+): () => void {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+
+  let lastSignature = '';
+  let lastHandledAt = 0;
+
+  const forward = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as Partial<IncomingPushSyncPayload>;
+    if (
+      msg.type !== 'EDUNEX_PUSH_RECEIVED' &&
+      !(msg.type === 'EDUNEX_NOTIFICATION_CLICK' && msg.syncNow !== false)
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    const signature = `${msg.type}:${msg.receivedAt || ''}:${msg.tag || ''}:${msg.itemId || ''}:${msg.tab || ''}`;
+    // BroadcastChannel + SW client.postMessage fire together for the same push; coalesce duplicates
+    if (signature === lastSignature && now - lastHandledAt < 800) {
+      return;
+    }
+    lastSignature = signature;
+    lastHandledAt = now;
+
+    onPushEvent({
+      type: msg.type,
+      receivedAt: msg.receivedAt,
+      tab: typeof msg.tab === 'string' ? msg.tab : undefined,
+      itemId: typeof msg.itemId === 'string' ? msg.itemId : undefined,
+      tag: typeof msg.tag === 'string' ? msg.tag : undefined,
+      title: typeof msg.title === 'string' ? msg.title : undefined,
+      syncNow: msg.syncNow,
+    });
+  };
+
+  const onSwMessage = (evt: MessageEvent) => {
+    forward(evt.data);
+  };
+
+  const onWindowPush = (evt: Event) => {
+    const detail = (evt as CustomEvent<Partial<IncomingPushSyncPayload> | undefined>).detail;
+    forward({
+      type: 'EDUNEX_PUSH_RECEIVED',
+      receivedAt: detail?.receivedAt ?? Date.now(),
+      ...(detail || {}),
+    });
+  };
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+  }
+  window.addEventListener('edunex:push-received', onWindowPush);
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel === 'function') {
+    try {
+      channel = new BroadcastChannel(PUSH_SYNC_CHANNEL_NAME);
+      channel.addEventListener('message', (evt) => forward(evt.data));
+    } catch {
+      channel = null;
+    }
+  }
+
+  return () => {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    }
+    window.removeEventListener('edunex:push-received', onWindowPush);
+    if (channel) {
+      try {
+        channel.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  };
+}

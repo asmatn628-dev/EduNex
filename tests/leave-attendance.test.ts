@@ -8,6 +8,7 @@ import {
   getStudentLeaveForDate,
 } from '../src/utils/leaveAttendance.ts';
 import type { AttendanceRecord, CalendarEvent, LeaveRequest } from '../src/types/school.ts';
+import { getLocalTodayIso } from '../src/utils/holidays.ts';
 
 test('formatAttendanceStatusLabel displays Leave for excused while keeping others readable', () => {
   assert.equal(formatAttendanceStatusLabel('excused'), 'Leave');
@@ -170,4 +171,11 @@ test('applyApprovedLeaveToAttendance converts absent marks to excused (Leave) an
   assert.equal(dec23?.status, 'excused');
   assert.equal(dec23?.note, 'Approved leave: Fever');
   assert.equal(result.changedRecords.length, 2);
+});
+
+test('getLocalTodayIso returns local calendar YYYY-MM-DD rather than UTC-shifted ISO date', () => {
+  const sample = new Date(2026, 11, 21, 23, 45, 0); // Dec 21, 2026 23:45 local time
+  assert.equal(getLocalTodayIso(sample), '2026-12-21');
+  const early = new Date(2026, 0, 5, 0, 15, 0); // Jan 5, 2026 00:15 local time
+  assert.equal(getLocalTodayIso(early), '2026-01-05');
 });

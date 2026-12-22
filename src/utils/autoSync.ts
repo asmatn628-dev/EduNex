@@ -1,8 +1,16 @@
 export const AUTO_SYNC_INTERVAL_MS = 3 * 60 * 1000;
 export const AUTO_SYNC_HEARTBEAT_MS = 15 * 1000;
 export const AUTO_SYNC_ERROR_COOLDOWN_MS = 60 * 1000;
+export const AUTO_SYNC_RESUME_DEBOUNCE_MS = 2 * 1000;
 
-export type AutoSyncTriggerReason = 'reconnect' | 'pending_age' | 'interval' | null;
+export type AutoSyncImmediateTrigger = 'app_open' | 'push_received';
+
+export type AutoSyncTriggerReason =
+  | AutoSyncImmediateTrigger
+  | 'reconnect'
+  | 'pending_age'
+  | 'interval'
+  | null;
 
 export interface AutoSyncEvaluationInput {
   isOnline: boolean;
@@ -14,6 +22,7 @@ export interface AutoSyncEvaluationInput {
   lastFailedAtMs?: number | null;
   oldestPendingQueuedAtMs?: number | null;
   reconnectedOnline?: boolean;
+  immediateTrigger?: AutoSyncImmediateTrigger | null;
   intervalMs?: number;
   errorCooldownMs?: number;
 }
@@ -52,8 +61,8 @@ export function getOldestPendingTimestampMs(
 
 /**
  * Evaluates whether automatic background sync should fire right now using wall-clock
- * timestamps so Android/iOS background timer throttling or session refreshes never
- * delay sync beyond the 3-minute interval.
+ * timestamps so app launches, incoming push notifications, or background timer throttling
+ * sync immediately or within the 3-minute interval.
  */
 export function evaluateAutoSyncDue(input: AutoSyncEvaluationInput): AutoSyncEvaluationResult {
   const {
@@ -66,12 +75,18 @@ export function evaluateAutoSyncDue(input: AutoSyncEvaluationInput): AutoSyncEva
     lastFailedAtMs = null,
     oldestPendingQueuedAtMs = null,
     reconnectedOnline = false,
+    immediateTrigger = null,
     intervalMs = AUTO_SYNC_INTERVAL_MS,
     errorCooldownMs = AUTO_SYNC_ERROR_COOLDOWN_MS,
   } = input;
 
   if (!isOnline || !hasSession || isSyncing) {
     return { shouldSync: false, reason: null };
+  }
+
+  // Always sync immediately when opening the app or receiving an incoming FCM/Web Push notification
+  if (immediateTrigger === 'push_received' || immediateTrigger === 'app_open') {
+    return { shouldSync: true, reason: immediateTrigger };
   }
 
   // Immediate flush when coming back online with queued mutations
@@ -103,6 +118,18 @@ export function evaluateAutoSyncDue(input: AutoSyncEvaluationInput): AutoSyncEva
   }
 
   return { shouldSync: false, reason: null };
+}
+
+export function getNextAutoSyncRemainingMs(
+  lastSyncAtMs: number | null,
+  nowMs: number,
+  intervalMs = AUTO_SYNC_INTERVAL_MS
+): number {
+  if (lastSyncAtMs === null || !Number.isFinite(lastSyncAtMs)) {
+    return 0;
+  }
+  const elapsed = Math.max(0, nowMs - lastSyncAtMs);
+  return Math.max(0, intervalMs - elapsed);
 }
 
 export function formatTimeRemainingShort(msRemaining: number): string {

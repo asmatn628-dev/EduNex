@@ -123,3 +123,14 @@ export function addMinutesToTime(time: string, minutes: number): string {
   const mm = String(next % 60).padStart(2, '0');
   return `${hh}:${mm}`;
 }
+
+/**
+ * Returns today's calendar date (YYYY-MM-DD) in the local timezone rather than UTC,
+ * so late-evening or early-morning sessions always match the user's real calendar day.
+ */
+export function getLocalTodayIso(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}

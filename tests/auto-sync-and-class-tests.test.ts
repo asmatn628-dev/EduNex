@@ -5,6 +5,7 @@ import {
   AUTO_SYNC_INTERVAL_MS,
   evaluateAutoSyncDue,
   formatTimeRemainingShort,
+  getNextAutoSyncRemainingMs,
   getOldestPendingTimestampMs,
 } from '../src/utils/autoSync';
 import {
@@ -71,6 +72,55 @@ describe('autoSync wall-clock scheduling', () => {
     });
     assert.equal(decision.shouldSync, false);
     assert.equal(decision.reason, null);
+  });
+
+  it('syncs immediately on app_open and push_received even inside interval and error cooldown', () => {
+    const now = 1_000_000;
+    const appOpenDecision = evaluateAutoSyncDue({
+      isOnline: true,
+      hasSession: true,
+      isSyncing: false,
+      pendingCount: 0,
+      nowMs: now,
+      lastSyncAtMs: now - 5_000,
+      lastFailedAtMs: now - 2_000,
+      immediateTrigger: 'app_open',
+    });
+    assert.equal(appOpenDecision.shouldSync, true);
+    assert.equal(appOpenDecision.reason, 'app_open');
+
+    const pushDecision = evaluateAutoSyncDue({
+      isOnline: true,
+      hasSession: true,
+      isSyncing: false,
+      pendingCount: 0,
+      nowMs: now,
+      lastSyncAtMs: now - 1_000,
+      lastFailedAtMs: now - 500,
+      immediateTrigger: 'push_received',
+    });
+    assert.equal(pushDecision.shouldSync, true);
+    assert.equal(pushDecision.reason, 'push_received');
+  });
+
+  it('does not trigger immediate sync while offline or already syncing, and resets next-sync timer cleanly', () => {
+    const now = 1_000_000;
+    const offlinePush = evaluateAutoSyncDue({
+      isOnline: false,
+      hasSession: true,
+      isSyncing: false,
+      pendingCount: 0,
+      nowMs: now,
+      lastSyncAtMs: now - 1_000,
+      immediateTrigger: 'push_received',
+    });
+    assert.equal(offlinePush.shouldSync, false);
+
+    // Before sync reset (2m elapsed of 3m -> 1m left)
+    assert.equal(getNextAutoSyncRemainingMs(now - 120_000, now), 60_000);
+    // Immediately after app_open or push sync completes (lastSyncAtMs = now -> full 3m countdown)
+    assert.equal(getNextAutoSyncRemainingMs(now, now), AUTO_SYNC_INTERVAL_MS);
+    assert.equal(formatTimeRemainingShort(getNextAutoSyncRemainingMs(now, now)), '3m');
   });
 
   it('extracts oldest pending timestamp and formats remaining durations cleanly', () => {

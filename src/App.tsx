@@ -78,9 +78,13 @@ import {
 } from './utils/attendanceShards';
 import {
   AUTO_SYNC_HEARTBEAT_MS,
+  AUTO_SYNC_RESUME_DEBOUNCE_MS,
   evaluateAutoSyncDue,
+  formatTimeRemainingShort,
+  getNextAutoSyncRemainingMs,
   getOldestPendingTimestampMs,
   parseSyncTimestampMs,
+  type AutoSyncImmediateTrigger,
 } from './utils/autoSync';
 import {
   dispatchCampusPushNotification,
@@ -89,6 +93,7 @@ import {
   registerWebPushSubscription,
   requestPushPermission,
   sendServerTestPush,
+  subscribeToPushSyncEvents,
   syncAppBadge,
   type NotificationDiagnostics,
   type ServerPushStatus,
@@ -262,6 +267,13 @@ export default function App() {
   const lastAutoSyncAtRef = useRef<number | null>(null);
   const lastSyncFailedAtRef = useRef<number | null>(null);
   const prevOnlineRef = useRef<boolean>(isOnline);
+  const queuedImmediateSyncRef = useRef<AutoSyncImmediateTrigger | null>(null);
+  const appOpenSyncedKeyRef = useRef<string | null>(null);
+  const wasHiddenRef = useRef<boolean>(
+    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
+  );
+  const [lastAutoSyncAtMs, setLastAutoSyncAtMs] = useState<number | null>(null);
+  const [syncClockNowMs, setSyncClockNowMs] = useState<number>(() => Date.now());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastToastRef = useRef<string | null>(null);
   if (toastMessage) lastToastRef.current = toastMessage;
@@ -523,6 +535,8 @@ export default function App() {
         const now = Date.now();
         lastAutoSyncAtRef.current = now;
         lastSyncFailedAtRef.current = null;
+        setLastAutoSyncAtMs(now);
+        setSyncClockNowMs(now);
         try {
           localStorage.setItem(
             `edunex_last_auto_sync_${currentUser.instituteId}_${currentUser.id}`,
@@ -723,6 +737,18 @@ export default function App() {
       } finally {
         syncInFlightRef.current = false;
         setSyncing(false);
+        const queuedReason = queuedImmediateSyncRef.current;
+        queuedImmediateSyncRef.current = null;
+        if (queuedReason && navigator.onLine) {
+          const liveToken = tokenRef.current;
+          const liveUser = userRef.current;
+          if (liveToken && liveUser) {
+            window.setTimeout(() => {
+              const latestQueue = loadPendingQueue(liveUser.instituteId, liveUser.id);
+              void flushSyncQueueRef.current(liveToken, liveUser, latestQueue, undefined, true);
+            }, 50);
+          }
+        }
       }
     },
     [attemptSilentGoogleRecovery]
@@ -886,7 +912,7 @@ export default function App() {
     });
   }, [token, user, authMode, activeTab]);
 
-  // Sync automatically every 3 minutes (wall-clock), immediately on reconnect, and on mobile tab resume
+  // Sync automatically on every app open, every incoming push/FCM alert, on reconnect, and every 3 minutes
   const hasAuthToken = Boolean(token);
   useEffect(() => {
     const currentUser = userRef.current;
@@ -906,19 +932,33 @@ export default function App() {
       } catch {
         // Ignore storage errors
       }
-      lastAutoSyncAtRef.current =
-        storedMs ?? parseSyncTimestampMs(bundleRef.current?.lastSyncedAt);
+      const hydratedMs = storedMs ?? parseSyncTimestampMs(bundleRef.current?.lastSyncedAt);
+      lastAutoSyncAtRef.current = hydratedMs;
+      if (hydratedMs !== null) {
+        setLastAutoSyncAtMs(hydratedMs);
+      }
     }
 
     const reconnected = !prevOnlineRef.current && isOnline;
     prevOnlineRef.current = isOnline;
 
-    if (!isOnline) return;
-
-    const runAutoSyncCheck = (isReconnectEvent: boolean) => {
+    const triggerSyncCheck = (options?: {
+      isReconnectEvent?: boolean;
+      immediateTrigger?: AutoSyncImmediateTrigger | null;
+      forceFullReload?: boolean;
+    }) => {
       const liveToken = tokenRef.current;
       const liveUser = userRef.current;
       if (!liveToken || !liveUser || !navigator.onLine) return;
+
+      const immediateTrigger = options?.immediateTrigger ?? null;
+      if (syncInFlightRef.current) {
+        if (immediateTrigger === 'push_received') {
+          queuedImmediateSyncRef.current = 'push_received';
+        }
+        return;
+      }
+
       const queued = loadPendingQueue(liveUser.instituteId, liveUser.id);
       const decision = evaluateAutoSyncDue({
         isOnline: navigator.onLine,
@@ -929,46 +969,99 @@ export default function App() {
         lastSyncAtMs: lastAutoSyncAtRef.current,
         lastFailedAtMs: lastSyncFailedAtRef.current,
         oldestPendingQueuedAtMs: getOldestPendingTimestampMs(queued),
-        reconnectedOnline: isReconnectEvent,
+        reconnectedOnline: Boolean(options?.isReconnectEvent),
+        immediateTrigger,
       });
+
       if (decision.shouldSync) {
-        void flushSyncQueueRef.current(liveToken, liveUser, queued);
+        const forceFull =
+          Boolean(options?.forceFullReload) ||
+          decision.reason === 'app_open' ||
+          decision.reason === 'push_received';
+        void flushSyncQueueRef.current(liveToken, liveUser, queued, undefined, forceFull);
       }
     };
 
-    runAutoSyncCheck(reconnected);
+    const appOpenScopeKey = `${currentUser.instituteId}:${currentUser.id}`;
+    const shouldRunAppOpenSync = appOpenSyncedKeyRef.current !== appOpenScopeKey;
+    appOpenSyncedKeyRef.current = appOpenScopeKey;
+
+    if (isOnline) {
+      triggerSyncCheck({
+        isReconnectEvent: reconnected,
+        immediateTrigger: shouldRunAppOpenSync ? 'app_open' : null,
+        forceFullReload: shouldRunAppOpenSync,
+      });
+    }
 
     const heartbeat = window.setInterval(() => {
-      runAutoSyncCheck(false);
+      triggerSyncCheck();
     }, AUTO_SYNC_HEARTBEAT_MS);
 
-    const onResumeOrOnline = (evt: Event) => {
-      if (document.visibilityState === 'hidden') return;
-      runAutoSyncCheck(evt.type === 'online');
+    const onVisibilityOrResume = (evt: Event) => {
+      if (document.visibilityState === 'hidden') {
+        wasHiddenRef.current = true;
+        return;
+      }
+      const resumedFromHidden = evt.type === 'visibilitychange' && wasHiddenRef.current;
+      if (evt.type === 'visibilitychange') {
+        wasHiddenRef.current = false;
+      }
+      const elapsedSinceLastSync =
+        lastAutoSyncAtRef.current === null ? Infinity : Date.now() - lastAutoSyncAtRef.current;
+      const immediateOnResume =
+        resumedFromHidden && elapsedSinceLastSync >= AUTO_SYNC_RESUME_DEBOUNCE_MS
+          ? 'app_open'
+          : null;
+      triggerSyncCheck({
+        isReconnectEvent: evt.type === 'online',
+        immediateTrigger: immediateOnResume,
+        forceFullReload: immediateOnResume !== null,
+      });
     };
 
-    window.addEventListener('online', onResumeOrOnline);
-    window.addEventListener('focus', onResumeOrOnline);
-    document.addEventListener('visibilitychange', onResumeOrOnline);
+    const unsubscribePushSync = subscribeToPushSyncEvents((pushEvt) => {
+      if (pushEvt.tab && VALID_TABS.includes(pushEvt.tab as NavTab)) {
+        if (pushEvt.type === 'EDUNEX_NOTIFICATION_CLICK') {
+          navigateToTab(pushEvt.tab as NavTab);
+        }
+      }
+      triggerSyncCheck({
+        immediateTrigger: 'push_received',
+        forceFullReload: true,
+      });
+    });
+
+    window.addEventListener('online', onVisibilityOrResume);
+    window.addEventListener('focus', onVisibilityOrResume);
+    document.addEventListener('visibilitychange', onVisibilityOrResume);
 
     return () => {
       window.clearInterval(heartbeat);
-      window.removeEventListener('online', onResumeOrOnline);
-      window.removeEventListener('focus', onResumeOrOnline);
-      document.removeEventListener('visibilitychange', onResumeOrOnline);
+      unsubscribePushSync();
+      window.removeEventListener('online', onVisibilityOrResume);
+      window.removeEventListener('focus', onVisibilityOrResume);
+      document.removeEventListener('visibilitychange', onVisibilityOrResume);
     };
-  }, [isOnline, hasAuthToken, user?.id, user?.instituteId]);
+  }, [isOnline, hasAuthToken, user?.id, user?.instituteId, navigateToTab]);
 
-  // Close pending popover on outside click
+  // Live countdown ticker only while the Pending Sync popover is open
   useEffect(() => {
     if (!pendingPopoverOpen) return;
+    setSyncClockNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setSyncClockNowMs(Date.now());
+    }, 1000);
     const onPointerDown = (e: MouseEvent) => {
       if (pendingPopoverRef.current && !pendingPopoverRef.current.contains(e.target as Node)) {
         setPendingPopoverOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
   }, [pendingPopoverOpen]);
 
   // Global Cmd+K / Ctrl+K shortcut for Quick Search
@@ -1279,11 +1372,12 @@ export default function App() {
     const cached = loadCachedBundle(payload.user.instituteId, payload.user.id);
     const queued = loadPendingQueue(payload.user.instituteId, payload.user.id);
     setPendingQueue(queued);
+    appOpenSyncedKeyRef.current = `${payload.user.instituteId}:${payload.user.id}`;
     if (cached) {
       bundleRef.current = cached;
       setBundle(cached);
     }
-    await flushSyncQueue(payload.token, payload.user, queued, nextMode, !cached);
+    await flushSyncQueue(payload.token, payload.user, queued, nextMode, true);
   };
 
   const handleSwitchParentInstitute = async (targetInstituteId: string) => {
@@ -1371,7 +1465,10 @@ export default function App() {
     setPendingQueue([]);
     pendingQueueRef.current = [];
     syncInFlightRef.current = false;
+    queuedImmediateSyncRef.current = null;
+    appOpenSyncedKeyRef.current = null;
     lastAutoSyncAtRef.current = null;
+    setLastAutoSyncAtMs(null);
     lastSyncFailedAtRef.current = null;
     pendingToastShownRef.current = false;
     loadedAttScopesRef.current.clear();
@@ -2442,7 +2539,15 @@ export default function App() {
                       <div className="text-[11px] text-[#526071] flex items-center gap-1 mt-0.5">
                         <Clock className="w-3 h-3 shrink-0" />
                         <span>
-                          Auto-syncs every 3 minutes
+                          Next sync:{' '}
+                          {syncing
+                            ? 'syncing now'
+                            : formatTimeRemainingShort(
+                                getNextAutoSyncRemainingMs(
+                                  lastAutoSyncAtMs ?? lastAutoSyncAtRef.current,
+                                  syncClockNowMs
+                                )
+                              )}
                           {bundle.lastSyncedAt
                             ? ` · Last ${new Date(bundle.lastSyncedAt).toLocaleTimeString([], {
                                 hour: '2-digit',

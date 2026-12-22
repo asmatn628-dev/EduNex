@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarX2,
@@ -34,7 +34,7 @@ import {
 } from '../utils/grading';
 import { downloadCsv } from '../utils/csv';
 import { exportAttendanceReportPdf } from '../services/pdfGenerator';
-import { getHolidayForDate } from '../utils/holidays';
+import { getHolidayForDate, getLocalTodayIso } from '../utils/holidays';
 import { groupStudentsBySection, sortStudentsByRollNo } from '../utils/rollNo';
 import type { PdfDesignSettings } from '../types/pdfTheme';
 import { AvatarBox } from './AvatarBox';
@@ -104,21 +104,36 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const isTeacher = effectiveRole === 'teacher';
   const canTakeStudentRollCall = effectiveRole === 'admin' || (isTeacher && isClassIncharge);
   const canEdit = canTakeStudentRollCall;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalTodayIso();
+  const mountedTodayRef = useRef<string>(todayIso);
   const [subTab, setSubTab] = useState<'rollcall' | 'leaves' | 'myattendance'>(() =>
     isTeacher && !isClassIncharge ? 'myattendance' : 'rollcall'
   );
   const defaultSubTab = isTeacher && !isClassIncharge ? 'myattendance' : 'rollcall';
   useSystemBack(subTab !== defaultSubTab, () => setSubTab(defaultSubTab), 20);
-  const [myAttDate, setMyAttDate] = useState<string>(todayIso);
+  const [myAttDate, setMyAttDate] = useState<string>(() => getLocalTodayIso());
   const [myAttNote, setMyAttNote] = useState<string>('');
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
-  const [selectedDate, setSelectedDate] = useState<string>(() => {
-    if (bundle.attendance.length > 0) {
-      return [...bundle.attendance].sort((a, b) => b.date.localeCompare(a.date))[0].date;
-    }
-    return todayIso;
-  });
+  const [selectedDate, setSelectedDate] = useState<string>(() => getLocalTodayIso());
+
+  useEffect(() => {
+    const syncToNewDayIfRolledOver = () => {
+      if (document.visibilityState === 'hidden') return;
+      const liveToday = getLocalTodayIso();
+      if (liveToday !== mountedTodayRef.current) {
+        mountedTodayRef.current = liveToday;
+        setSelectedDate(liveToday);
+        setMyAttDate(liveToday);
+        setPage(1);
+      }
+    };
+    window.addEventListener('focus', syncToNewDayIfRolledOver);
+    document.addEventListener('visibilitychange', syncToNewDayIfRolledOver);
+    return () => {
+      window.removeEventListener('focus', syncToNewDayIfRolledOver);
+      document.removeEventListener('visibilitychange', syncToNewDayIfRolledOver);
+    };
+  }, []);
   const [search, setSearch] = useState('');
   const [showAbsenceReminders, setShowAbsenceReminders] = useState(false);
 
@@ -639,7 +654,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedDate(new Date().toISOString().slice(0, 10));
+                  setSelectedDate(getLocalTodayIso());
                   setPage(1);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1B4332] min-h-[42px]"
@@ -1228,7 +1243,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setMyAttDate(todayIso);
+                      setMyAttDate(getLocalTodayIso());
                       setMyAttNote('');
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1B4332]"

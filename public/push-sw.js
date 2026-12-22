@@ -55,10 +55,43 @@ self.addEventListener('push', function (event) {
       : Promise.resolve();
   }
 
+  var pushSyncSignal = {
+    type: 'EDUNEX_PUSH_RECEIVED',
+    receivedAt: Date.now(),
+    tab: tab,
+    itemId: itemId,
+    tag: tag,
+    title: title,
+  };
+
+  if (typeof BroadcastChannel === 'function') {
+    try {
+      var bc = new BroadcastChannel('edunex-push-sync');
+      bc.postMessage(pushSyncSignal);
+      bc.close();
+    } catch (_bcErr) {
+      // Ignore BroadcastChannel issues
+    }
+  }
+
+  var notifyClientsPromise = self.clients
+    .matchAll({ type: 'window', includeUncontrolled: true })
+    .then(function (clientList) {
+      for (var i = 0; i < clientList.length; i++) {
+        try {
+          clientList[i].postMessage(pushSyncSignal);
+        } catch (_msgErr) {
+          // Ignore individual client postMessage error
+        }
+      }
+    })
+    .catch(function () {});
+
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(title, options),
       badgePromise,
+      notifyClientsPromise,
     ])
   );
 });
@@ -85,6 +118,7 @@ self.addEventListener('notificationclick', function (event) {
             try {
               (focused || client).postMessage({
                 type: 'EDUNEX_NOTIFICATION_CLICK',
+                syncNow: true,
                 tab: tab,
                 itemId: itemId,
                 url: targetPath,
