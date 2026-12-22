@@ -127,10 +127,423 @@ test('early renewal stacks months onto existing future expiry for plan and Pro D
   assert.equal(isProDesignActive(next, now), true);
 });
 
-test('designated owner Google emails are recognized as Super Admins', async () => {
-  const { isSuperAdminEmail } = await import('../server/billingStore.ts');
+test('mutation layer enforces 50-student soft-lock on create while allowing edits and blocking subscription tampering', async () => {
+  const { applyInstituteMutation } = await import('../server/mutations.ts');
+  const instituteId = 'inst-softlock-test';
+  const adminUser = {
+    id: 'usr-admin-1',
+    instituteId,
+    displayName: 'Principal',
+    email: 'principal@softlock.edu',
+    phone: '+923001112233',
+    passwordHash: 'hash',
+    role: 'admin' as const,
+    linkedStudentIds: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  const students = Array.from({ length: 50 }, (_, idx) => ({
+    id: `stu-${idx + 1}`,
+    instituteId,
+    admissionNo: `ADM-${idx + 1}`,
+    rollNo: String(idx + 1),
+    fullName: `Student ${idx + 1}`,
+    classId: 'cls-1',
+    section: 'A',
+    gender: 'male' as const,
+    guardianName: 'Guardian',
+    guardianEmail: '',
+    guardianPhone: '+923000000000',
+    bloodGroup: 'Not Set',
+    dob: '2015-01-01',
+    address: 'Main Rd',
+    monthlyFee: 1000,
+    feeDiscount: 0,
+    admissionDate: '2026-01-01',
+    status: 'active' as const,
+  }));
+  const bucket = {
+    institute: {
+      id: instituteId,
+      name: 'SoftLock Academy',
+      code: 'SL-100',
+      tagline: 'Test',
+      address: 'Main Rd',
+      phone: '+923001112233',
+      email: 'principal@softlock.edu',
+      academicYear: '2026-2027',
+      logoUrl: '',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      subscription: normalizeSubscription(null),
+    },
+    classes: [
+      {
+        id: 'cls-1',
+        instituteId,
+        name: 'Grade 1',
+        gradeLevel: '1',
+        section: 'A',
+        classTeacherId: '',
+        room: '101',
+        subjects: [],
+        capacity: 100,
+        academicYear: '2026-2027',
+      },
+    ],
+    teachers: [],
+    students,
+    attendance: [],
+    grades: [],
+    homework: [],
+    announcements: [],
+    fees: [],
+    payroll: [],
+    teacherAttendance: [],
+    processedMutationIds: [],
+    calendarEvents: [],
+    timetable: [],
+    leaveRequests: [],
+    subjects: [],
+    classTests: [],
+  };
+
+  // Creating student #51 must fail under Free 50-student cap
+  assert.throws(
+    () =>
+      applyInstituteMutation(bucket, adminUser, {
+        mutationId: 'm1',
+        type: 'UPSERT_STUDENT',
+        payload: {
+          id: 'stu-51',
+          fullName: 'Student 51',
+          classId: 'cls-1',
+          rollNo: '51',
+          guardianName: 'Parent 51',
+          guardianPhone: '+923009999999',
+        },
+        queuedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    /50|limit|upgrade/i,
+  );
+  assert.equal(bucket.students.length, 50);
+
+  // Editing existing student #50 MUST succeed (read/edit-safe soft-lock)
+  applyInstituteMutation(bucket, adminUser, {
+    mutationId: 'm2',
+    type: 'UPSERT_STUDENT',
+    payload: {
+      id: 'stu-50',
+      fullName: 'Student 50 Updated',
+      classId: 'cls-1',
+      rollNo: '50',
+      guardianName: 'Guardian',
+      guardianPhone: '+923000000000',
+    },
+    queuedAt: '2026-06-01T00:00:00.000Z',
+  });
+  assert.equal(bucket.students.find((s) => s.id === 'stu-50')?.fullName, 'Student 50 Updated');
+
+  // UPDATE_INSTITUTE cannot self-upgrade subscription
+  applyInstituteMutation(bucket, adminUser, {
+    mutationId: 'm3',
+    type: 'UPDATE_INSTITUTE',
+    payload: {
+      name: 'SoftLock Academy Renamed',
+      subscription: {
+        planId: 'unlimited',
+        studentLimit: null,
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        smsCredits: 99999,
+        aiScanCredits: 99999,
+      },
+    },
+    queuedAt: '2026-06-01T00:00:00.000Z',
+  });
+  assert.equal(bucket.institute.name, 'SoftLock Academy Renamed');
+  assert.equal(bucket.institute.subscription.planId, 'free');
+  assert.equal(bucket.institute.subscription.studentLimit, 50);
+  assert.equal(bucket.institute.subscription.smsCredits, 0);
+  assert.equal(bucket.institute.subscription.aiScanCredits, 0);
+});
+
+test('billing API enforces duplicate TID guard, server-side pricing, owner Google-only access, and AI scan credit gating', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-billing-test-'));
+  const prevStoreDir = process.env.STORE_DIR;
+  const prevDisableFs = process.env.DISABLE_FIRESTORE;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevListen = process.env.DISABLE_SERVER_LISTEN;
+  const prevSessionSecret = process.env.SESSION_SECRET;
+
+  const testSecret = 'billing-unit-test-secret-32-chars-ok';
+  process.env.STORE_DIR = tmpDir;
+  process.env.DISABLE_FIRESTORE = 'true';
+  process.env.DISABLE_R2 = 'true';
+  process.env.DISABLE_SERVER_LISTEN = 'true';
+  process.env.SESSION_SECRET = testSecret;
+
+  const { createApiApp } = await import('../server.ts');
+  const { isSuperAdminEmail, rejectBillingRequest } = await import('../server/billingStore.ts');
   assert.equal(isSuperAdminEmail('asmatullah9327@gmail.com'), true);
   assert.equal(isSuperAdminEmail('AsmatDevAd@gmail.com'), true);
   assert.equal(isSuperAdminEmail('random.school@example.com'), false);
   assert.equal(isSuperAdminEmail(''), false);
+  const app = createApiApp();
+  const server = await new Promise<import('node:http').Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  const signTestToken = (payload: Record<string, unknown>) => {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', testSecret).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  };
+
+  try {
+    const addr = server.address() as import('node:net').AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // 1. Catalog is public with approved PKR rates
+    const catalogRes = await fetch(`${base}/api/billing/catalog`);
+    assert.equal(catalogRes.status, 200);
+    const catalogData = (await catalogRes.json()) as {
+      config: { currency: string; freeStudentLimit: number; plans: Array<{ id: string; pricing: Record<string, number> }> };
+    };
+    assert.equal(catalogData.config.currency, 'PKR');
+    assert.equal(catalogData.config.freeStudentLimit, 50);
+    assert.deepEqual(catalogData.config.plans.find((p) => p.id === 'standard')?.pricing, {
+      '3m': 2500,
+      '6m': 4500,
+      '12m': 8000,
+    });
+
+    // 2. Super Admin overview requires auth (401 unauthenticated)
+    const unauthOverview = await fetch(`${base}/api/super-admin/billing/overview`);
+    assert.equal(unauthOverview.status, 401);
+
+    // 3. Password-only registration with reserved owner email is blocked (403)
+    const reservedReg = await fetch(`${base}/api/auth/register-institute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Spoof Owner School',
+        adminName: 'Impostor',
+        email: 'asmatullah9327@gmail.com',
+        phone: '+923008887777',
+        password: 'Password123',
+      }),
+    });
+    assert.equal(reservedReg.status, 403);
+
+    // 4. Normal school registration succeeds on Free plan
+    const regRes = await fetch(`${base}/api/auth/register-institute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Lahore Bright School',
+        adminName: 'Sara Principal',
+        email: 'sara@lahorebright.edu.pk',
+        phone: '+923001234567',
+        password: 'StrongPassword123',
+      }),
+    });
+    assert.equal(regRes.status, 200);
+    const regData = (await regRes.json()) as {
+      token: string;
+      isSuperAdmin?: boolean;
+      user: { id: string; instituteId: string };
+    };
+    assert.equal(regData.isSuperAdmin, false);
+
+    // 5. Normal admin is denied Owner endpoints (403)
+    const adminOverview = await fetch(`${base}/api/super-admin/billing/overview`, {
+      headers: { Authorization: `Bearer ${regData.token}` },
+    });
+    assert.equal(adminOverview.status, 403);
+
+    const adminDetails = await fetch(
+      `${base}/api/super-admin/institutes/${regData.user.instituteId}/details`,
+      { headers: { Authorization: `Bearer ${regData.token}` } },
+    );
+    assert.equal(adminDetails.status, 403);
+
+    // 6. Verified Google owner token IS allowed to inspect overview & major institute details
+    const ownerToken = signTestToken({
+      uid: 'owner_google_uid_1',
+      instituteId: '__platform_owner__',
+      role: 'admin',
+      tv: 0,
+      ownerScope: true,
+      googleVerified: true,
+      email: 'asmatullah9327@gmail.com',
+      displayName: 'Platform Owner',
+      exp: Date.now() + 60_000,
+    });
+    const ownerOverview = await fetch(`${base}/api/super-admin/billing/overview`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(ownerOverview.status, 200);
+    const overviewData = (await ownerOverview.json()) as {
+      stats: { totalInstitutes: number };
+      institutes: Array<{ instituteId: string; name: string }>;
+    };
+    assert.equal(overviewData.stats.totalInstitutes, 1);
+    assert.equal(overviewData.institutes[0]?.instituteId, regData.user.instituteId);
+
+    const ownerDetails = await fetch(
+      `${base}/api/super-admin/institutes/${regData.user.instituteId}/details`,
+      { headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    assert.equal(ownerDetails.status, 200);
+
+    // 7. Billing request recomputes PKR total server-side, rejects foreign proofKey, and blocks duplicate TID
+    const badProof = await fetch(`${base}/api/billing/requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        planId: 'standard',
+        billingCycle: '3m',
+        paymentMethod: 'jazzcash',
+        transactionRef: 'TID-BADPROOF-1',
+        senderName: 'Sara',
+        proofKey: 'inst-other-school/receipts/stolen.png',
+      }),
+    });
+    assert.equal(badProof.status, 400);
+
+    const submitRes = await fetch(`${base}/api/billing/requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        planId: 'standard',
+        billingCycle: '3m',
+        smsPackId: 'sms_500',
+        includeProDesign: false,
+        aiScanPackId: 'ai_100',
+        paymentMethod: 'jazzcash',
+        transactionRef: 'TID-PKR-9001',
+        senderName: 'Sara Khan',
+        totalAmountPkr: 1, // Client tampering attempt must be ignored!
+      }),
+    });
+    assert.equal(submitRes.status, 201);
+    const createdReq = (await submitRes.json()) as {
+      request: { id: string; quote: { totalAmountPkr: number } };
+    };
+    assert.equal(createdReq.request.quote.totalAmountPkr, 2500 + 1500 + 1500);
+
+    // Duplicate pending TID (case-insensitive) must be rejected
+    const dupRes = await fetch(`${base}/api/billing/requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        planId: 'standard',
+        billingCycle: '3m',
+        paymentMethod: 'jazzcash',
+        transactionRef: 'tid-pkr-9001',
+        senderName: 'Sara Khan',
+      }),
+    });
+    assert.equal(dupRes.status, 400);
+
+    // Rejected TID may be resubmitted
+    await rejectBillingRequest(createdReq.request.id, 'Blurry receipt screenshot', 'asmatullah9327@gmail.com');
+    const resubRes = await fetch(`${base}/api/billing/requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        planId: 'standard',
+        billingCycle: '3m',
+        paymentMethod: 'jazzcash',
+        transactionRef: 'TID-PKR-9001',
+        senderName: 'Sara Khan',
+      }),
+    });
+    assert.equal(resubRes.status, 201);
+
+    // 8. AI Mark Sheet endpoint blocks with 402 when institute has 0 scan credits
+    const scanRes = await fetch(`${base}/api/marks/detect-sheet`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        imageBase64: 'dGVzdA==',
+        mimeType: 'image/png',
+        classLabel: 'Grade 1',
+        students: [{ id: 's1', rollNo: '1', fullName: 'Ali' }],
+        subjects: [{ name: 'Math', maxScore: 100 }],
+      }),
+    });
+    assert.equal(scanRes.status, 402);
+    const scanData = (await scanRes.json()) as { code?: string };
+    assert.equal(scanData.code, 'NO_AI_SCAN_CREDITS');
+
+    // 9. Owner approval persists subscription & credits into institute snapshot
+    const pendingReq = (await resubRes.json()) as { request: { id: string } };
+    const approveRes = await fetch(
+      `${base}/api/super-admin/billing/requests/${pendingReq.request.id}/approve`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      },
+    );
+    assert.equal(approveRes.status, 200);
+
+    const billingMeRes = await fetch(`${base}/api/billing/me`, {
+      headers: { Authorization: `Bearer ${regData.token}` },
+    });
+    assert.equal(billingMeRes.status, 200);
+    const billingMe = (await billingMeRes.json()) as {
+      subscription: { planId: string; studentLimit: number | null; expiresAt: string | null };
+      isSuperAdmin: boolean;
+    };
+    assert.equal(billingMe.subscription.planId, 'standard');
+    assert.equal(billingMe.subscription.studentLimit, 250);
+    assert.ok(billingMe.subscription.expiresAt);
+    assert.equal(billingMe.isSuperAdmin, false);
+
+    // 10. Authenticated admin session with owner email WITHOUT googleVerified is rejected (403)
+    const nonGoogleOwnerToken = signTestToken({
+      uid: regData.user.id,
+      instituteId: regData.user.instituteId,
+      role: 'admin',
+      tv: 0,
+      email: 'asmatullah9327@gmail.com',
+      exp: Date.now() + 60_000,
+    });
+    const fakeOwnerRes = await fetch(`${base}/api/super-admin/billing/overview`, {
+      headers: { Authorization: `Bearer ${nonGoogleOwnerToken}` },
+    });
+    assert.equal(fakeOwnerRes.status, 403);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevStoreDir !== undefined) process.env.STORE_DIR = prevStoreDir;
+    else delete process.env.STORE_DIR;
+    if (prevDisableFs !== undefined) process.env.DISABLE_FIRESTORE = prevDisableFs;
+    else delete process.env.DISABLE_FIRESTORE;
+    if (prevDisableR2 !== undefined) process.env.DISABLE_R2 = prevDisableR2;
+    else delete process.env.DISABLE_R2;
+    if (prevListen !== undefined) process.env.DISABLE_SERVER_LISTEN = prevListen;
+    else delete process.env.DISABLE_SERVER_LISTEN;
+    if (prevSessionSecret !== undefined) process.env.SESSION_SECRET = prevSessionSecret;
+    else delete process.env.SESSION_SECRET;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

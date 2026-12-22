@@ -40,15 +40,20 @@ interface PlatformBillingState {
   updatedAt: string;
 }
 
-const DATA_DIR = process.env.STORE_DIR
-  ? path.resolve(process.env.STORE_DIR)
-  : process.env.VERCEL
-    ? path.join(os.tmpdir(), 'campus-data')
-    : path.resolve(process.cwd(), 'data');
+function getBillingDataDir(): string {
+  return process.env.STORE_DIR
+    ? path.resolve(process.env.STORE_DIR)
+    : process.env.VERCEL
+      ? path.join(os.tmpdir(), 'campus-data')
+      : path.resolve(process.cwd(), 'data');
+}
 
-const BILLING_FILE = path.resolve(DATA_DIR, 'platform-billing.json');
+function getBillingFilePath(): string {
+  return path.resolve(getBillingDataDir(), 'platform-billing.json');
+}
 
 let memoryBillingState: PlatformBillingState | null = null;
+let loadedBillingFilePath: string | null = null;
 let billingLockQueue: Promise<unknown> = Promise.resolve();
 
 function withBillingLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -103,10 +108,12 @@ export function isSuperAdminEmail(email: string | undefined | null): boolean {
 }
 
 function loadBillingState(): PlatformBillingState {
-  if (memoryBillingState) return memoryBillingState;
+  const billingFile = getBillingFilePath();
+  if (memoryBillingState && loadedBillingFilePath === billingFile) return memoryBillingState;
+  loadedBillingFilePath = billingFile;
   try {
-    if (fs.existsSync(BILLING_FILE)) {
-      const raw = fs.readFileSync(BILLING_FILE, 'utf8');
+    if (fs.existsSync(billingFile)) {
+      const raw = fs.readFileSync(billingFile, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PlatformBillingState>;
       if (parsed && parsed.config && Array.isArray(parsed.requests)) {
         memoryBillingState = {
@@ -132,13 +139,16 @@ function loadBillingState(): PlatformBillingState {
 }
 
 function saveBillingState(state: PlatformBillingState): void {
+  const dataDir = getBillingDataDir();
+  const billingFile = path.resolve(dataDir, 'platform-billing.json');
   state.updatedAt = new Date().toISOString();
   memoryBillingState = state;
+  loadedBillingFilePath = billingFile;
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmpFile = `${BILLING_FILE}.tmp`;
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmpFile = `${billingFile}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf8');
-    fs.renameSync(tmpFile, BILLING_FILE);
+    fs.renameSync(tmpFile, billingFile);
   } catch {
     // Serverless read-only filesystems keep in-memory state across warm calls
   }
@@ -367,6 +377,19 @@ export async function createBillingRequest(params: {
     const senderName = sanitizeShortText(params.senderName, 100);
     if (senderName.length < 2) {
       throw new Error('Enter the sender account name.');
+    }
+
+    const txRefLower = txRef.toLowerCase();
+    const duplicate = state.requests.find(
+      (r) =>
+        r.status !== 'rejected' &&
+        r.paymentMethod === params.paymentMethod &&
+        r.transactionRef.trim().toLowerCase() === txRefLower,
+    );
+    if (duplicate) {
+      throw new Error(
+        `Transaction ID "${txRef}" has already been submitted (${duplicate.status}). Contact support if this is a separate transfer.`,
+      );
     }
 
     const request: BillingPaymentRequest = {

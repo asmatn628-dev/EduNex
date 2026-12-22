@@ -605,6 +605,7 @@ function compactInstituteMetaFields(inst: Institute): Institute {
     tagline: inst.tagline,
     academicYear: inst.academicYear,
     portalLoginAccess: inst.portalLoginAccess,
+    subscription: inst.subscription,
     createdAt: inst.createdAt,
   }) as unknown as Institute;
 }

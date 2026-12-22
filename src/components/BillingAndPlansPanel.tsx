@@ -125,6 +125,11 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const onSubscriptionSyncRef = useRef(onSubscriptionSync);
+  useEffect(() => {
+    onSubscriptionSyncRef.current = onSubscriptionSync;
+  }, [onSubscriptionSync]);
+
   const authHeaders = useMemo<Record<string, string>>(() => {
     const h: Record<string, string> = {};
     if (token) h.Authorization = `Bearer ${token}`;
@@ -144,16 +149,18 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       }
       setConfig(data.config);
       setSubscription(data.subscription);
-      setStudentCount(typeof data.studentCount === 'number' ? data.studentCount : currentStudentCount);
+      setStudentCount((prev) =>
+        typeof data.studentCount === 'number' ? data.studentCount : prev,
+      );
       setRequests(Array.isArray(data.requests) ? data.requests : []);
       setIsSuperAdmin(Boolean(data.isSuperAdmin));
-      onSubscriptionSync?.(data.subscription);
+      onSubscriptionSyncRef.current?.(data.subscription);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load billing information.');
     } finally {
       setLoading(false);
     }
-  }, [authHeaders, currentStudentCount, onSubscriptionSync]);
+  }, [authHeaders]);
 
   useEffect(() => {
     void fetchBillingState();
@@ -916,6 +923,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (file) void handleUploadProof(file);
                 }}
               />

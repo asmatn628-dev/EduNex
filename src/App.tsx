@@ -1604,6 +1604,8 @@ export default function App() {
     parentFamilyLoadedKeyRef.current = null;
     setSwitchingInstituteId(null);
     setPreviewRole(null);
+    setIsSuperAdmin(false);
+    setSettingsSection('general');
     setPendingQueue([]);
     pendingQueueRef.current = [];
     syncInFlightRef.current = false;

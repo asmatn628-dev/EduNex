@@ -87,7 +87,6 @@ import {
   getBillingRequestById,
   getOwnerInstituteDetails,
   getPlatformBillingConfig,
-  getSuperAdminStatus,
   isSuperAdminEmail,
   listBillingRequests,
   overrideInstituteSubscription,
@@ -288,6 +287,7 @@ interface TokenPayload {
   role: UserRole;
   tv?: number;
   ownerScope?: boolean;
+  googleVerified?: boolean;
   email?: string;
   displayName?: string;
   photoUrl?: string;
@@ -334,6 +334,8 @@ function buildOwnerStoredUser(params: {
 interface SelectionTokenPayload {
   kind: 'institute-select';
   choices: Array<{ userId: string; instituteId: string }>;
+  googleVerified?: boolean;
+  email?: string;
   exp: number;
 }
 
@@ -348,22 +350,40 @@ function signToken(payload: TokenPayload): string {
   return `${encoded}.${sig}`;
 }
 
-function issueSessionToken(user: StoredUser, ownerScope = false): string {
+function issueSessionToken(
+  user: StoredUser,
+  options?: boolean | { ownerScope?: boolean; googleVerified?: boolean; verifiedEmail?: string },
+): string {
+  const ownerScope = typeof options === 'boolean' ? options : Boolean(options?.ownerScope);
+  const googleVerified =
+    typeof options === 'boolean' ? options : Boolean(options?.googleVerified);
+  const verifiedEmail =
+    typeof options === 'object' && options?.verifiedEmail ? options.verifiedEmail : user.email;
   return signToken({
     uid: user.id,
     instituteId: user.instituteId,
     role: user.role,
     tv: user.tokenVersion ?? 0,
+    ...(googleVerified ? { googleVerified: true, email: verifiedEmail } : {}),
     ...(ownerScope
       ? {
           ownerScope: true,
-          email: user.email,
+          googleVerified: true,
+          email: verifiedEmail,
           displayName: user.displayName,
           photoUrl: user.avatarUrl,
         }
       : {}),
     exp: Date.now() + SESSION_TTL_MS,
   });
+}
+
+function isVerifiedSuperAdminRequest(
+  user: StoredUser | undefined,
+  payload: TokenPayload | undefined,
+): boolean {
+  if (!user || !payload?.googleVerified) return false;
+  return isSuperAdminEmail(payload.email || user.email);
 }
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -396,10 +416,14 @@ function verifyToken(token: string): TokenPayload | null {
   }
 }
 
-function signSelectionToken(choices: Array<{ userId: string; instituteId: string }>): string {
+function signSelectionToken(
+  choices: Array<{ userId: string; instituteId: string }>,
+  options?: { googleVerified?: boolean; email?: string },
+): string {
   const payload: SelectionTokenPayload = {
     kind: 'institute-select',
     choices,
+    ...(options?.googleVerified ? { googleVerified: true, email: options.email } : {}),
     exp: Date.now() + 1000 * 60 * 5,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -578,10 +602,9 @@ async function requireSuperAdmin(
   next: NextFunction,
 ): Promise<void> {
   await requireAuth(req, res, () => {
-    const user = req.authUser;
-    if (!user || !isSuperAdminEmail(user.email)) {
+    if (!isVerifiedSuperAdminRequest(req.authUser, req.authTokenPayload)) {
       res.status(403).json({
-        error: 'Super Admin access required. Configure SUPER_ADMIN_EMAILS on the server.',
+        error: 'Verified Google Owner / Super Admin sign-in is required.',
       });
       return;
     }
@@ -885,6 +908,16 @@ export function createApiApp() {
       return;
     }
 
+    if (
+      isSuperAdminEmail(resolvedEmail) &&
+      !(verifiedGoogle?.emailVerified && verifiedGoogle.email === resolvedEmail)
+    ) {
+      res.status(403).json({
+        error: 'Reserved owner email addresses require verified Google Sign-In.',
+      });
+      return;
+    }
+
     const code = (
       typeof instituteCode === 'string' && instituteCode.trim()
         ? instituteCode.trim().toUpperCase()
@@ -946,9 +979,20 @@ export function createApiApp() {
       adminUser: newUser,
     });
 
-    const token = issueSessionToken(newUser);
+    const token = issueSessionToken(newUser, {
+      googleVerified: Boolean(verifiedGoogle?.emailVerified && verifiedGoogle.email === resolvedEmail),
+    });
     setSessionCookie(req, res, token);
-    res.json({ token, user: toSessionUser(newUser), institute: newInstitute });
+    res.json({
+      token,
+      user: toSessionUser(newUser),
+      institute: newInstitute,
+      isSuperAdmin: Boolean(
+        verifiedGoogle?.emailVerified &&
+          verifiedGoogle.email === resolvedEmail &&
+          isSuperAdminEmail(resolvedEmail),
+      ),
+    });
   });
 
   // Self-registration for students, teachers, and parents is disabled
@@ -1099,12 +1143,15 @@ export function createApiApp() {
       return;
     }
 
-    const token = issueSessionToken(matchedUser);
+    const googleVerified = Boolean(payload.googleVerified);
+    const verifiedEmail = googleVerified ? payload.email || matchedUser.email : undefined;
+    const token = issueSessionToken(matchedUser, { googleVerified, verifiedEmail });
     setSessionCookie(req, res, token);
     res.json({
       token,
       user: toSessionUser(matchedUser),
       institute,
+      isSuperAdmin: googleVerified && isSuperAdminEmail(verifiedEmail),
     });
   });
 
@@ -1244,7 +1291,8 @@ export function createApiApp() {
 
         if (uniqueChoices.length > 1 && !scopeByInstitute) {
           const selectionToken = signSelectionToken(
-            uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
+            uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id })),
+            { googleVerified: true, email: fb.email },
           );
           res.json({
             matched: true,
@@ -1265,14 +1313,17 @@ export function createApiApp() {
 
         if (uniqueChoices.length >= 1) {
           const chosen = uniqueChoices[0];
-          const token = issueSessionToken(chosen.user);
+          const token = issueSessionToken(chosen.user, {
+            googleVerified: true,
+            verifiedEmail: fb.email,
+          });
           setSessionCookie(req, res, token);
           res.json({
             matched: true,
             token,
             user: toSessionUser(chosen.user),
             institute: chosen.institute,
-            isSuperAdmin: isSuperAdminEmail(chosen.user.email || fb.email),
+            isSuperAdmin: isSuperAdminEmail(fb.email || chosen.user.email),
           });
           return;
         }
@@ -1353,12 +1404,16 @@ export function createApiApp() {
       });
       return;
     }
-    const token = issueSessionToken(matchedUser);
+    const token = issueSessionToken(matchedUser, {
+      googleVerified: true,
+      verifiedEmail: fbUser.email,
+    });
     setSessionCookie(req, res, token);
     res.json({
       token,
       user: toSessionUser(matchedUser),
       institute: snap.bucket.institute,
+      isSuperAdmin: isSuperAdminEmail(fbUser.email || matchedUser.email),
     });
   });
 
@@ -1367,16 +1422,22 @@ export function createApiApp() {
     const isOwnerSession = Boolean(
       req.authTokenPayload?.ownerScope && user.instituteId === PLATFORM_OWNER_INSTITUTE_ID,
     );
+    const googleVerified = Boolean(req.authTokenPayload?.googleVerified);
+    const verifiedEmail = googleVerified ? req.authTokenPayload?.email || user.email : undefined;
     const institute = isOwnerSession
       ? OWNER_SHELL_INSTITUTE
       : await getInstituteMetaOnly(user.instituteId);
-    const refreshedToken = issueSessionToken(user, isOwnerSession);
+    const refreshedToken = issueSessionToken(user, {
+      ownerScope: isOwnerSession,
+      googleVerified,
+      verifiedEmail,
+    });
     setSessionCookie(req, res, refreshedToken);
     res.json({
       token: refreshedToken,
       user: toSessionUser(user),
       institute: institute || undefined,
-      isSuperAdmin: isSuperAdminEmail(user.email),
+      isSuperAdmin: isVerifiedSuperAdminRequest(user, req.authTokenPayload),
       isOwnerSession,
     });
   });
@@ -1440,7 +1501,11 @@ export function createApiApp() {
         });
         return;
       }
-      const refreshedToken = issueSessionToken(user);
+      const googleVerified = Boolean(payload.googleVerified);
+      const refreshedToken = issueSessionToken(user, {
+        googleVerified,
+        verifiedEmail: googleVerified ? payload.email || user.email : undefined,
+      });
       setSessionCookie(req, res, refreshedToken);
       const parentFamilyInstitutes =
         user.role === 'parent' ? await listParentFamilyInstitutes(user) : undefined;
@@ -1449,7 +1514,7 @@ export function createApiApp() {
         token: refreshedToken,
         user: toSessionUser(user),
         institute: institute || undefined,
-        isSuperAdmin: isSuperAdminEmail(user.email),
+        isSuperAdmin: isVerifiedSuperAdminRequest(user, payload),
         ...(parentFamilyInstitutes ? { parentFamilyInstitutes } : {}),
       });
     } catch {
@@ -2761,7 +2826,6 @@ export function createApiApp() {
       }
       const subscription = normalizeSubscription(snap.bucket.institute.subscription, config);
       const studentCount = snap.bucket.students.length;
-      const superAdmin = getSuperAdminStatus(user.email);
       const requests =
         user.role === 'admin' ? listBillingRequests({ instituteId: user.instituteId }) : [];
       res.json({
@@ -2772,7 +2836,7 @@ export function createApiApp() {
         proDesignActive: isProDesignActive(subscription),
         isExpiredPaidPlan: isExpiredPaidPlan(subscription),
         requests,
-        isSuperAdmin: superAdmin.isSuperAdmin,
+        isSuperAdmin: isVerifiedSuperAdminRequest(user, req.authTokenPayload),
       });
     } catch (err) {
       res.status(500).json({
