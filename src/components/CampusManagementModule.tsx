@@ -33,7 +33,6 @@ import { AvatarBox } from './AvatarBox';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { FormModal } from './FormModal';
 import { StudentPhotoPicker } from './StudentPhotoPicker';
-import { isRoleLoginEnabled } from '../utils/portalAccess';
 import {
   EMPTY_OPTIONAL_STUDENT_FIELDS,
   OptionalStudentFieldsSection,
@@ -295,6 +294,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [classDefaultFeeSavedBanner, setClassDefaultFeeSavedBanner] = useState<string | null>(null);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
+  const [stuLoginEnabled, setStuLoginEnabled] = useState(false);
+  const [stuParentLoginEnabled, setStuParentLoginEnabled] = useState(false);
 
   // Teacher form state
   const [tchSearch, setTchSearch] = useState('');
@@ -311,6 +312,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [tchBaseSalary, setTchBaseSalary] = useState(String(DEFAULT_TEACHER_BASE_SALARY));
   const [tchAllowances, setTchAllowances] = useState('0');
   const [tchDeductions, setTchDeductions] = useState('0');
+  const [tchLoginEnabled, setTchLoginEnabled] = useState(false);
 
   // Admin / Principal form state
   const [showAdminForm, setShowAdminForm] = useState(false);
@@ -768,6 +770,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     }
     setStuPhotoUrl('');
     setStuPhotoKey('');
+    setStuLoginEnabled(false);
+    setStuParentLoginEnabled(false);
     setShowStudentForm(true);
   };
 
@@ -812,6 +816,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     }
     setStuPhotoUrl(stu.photoUrl || '');
     setStuPhotoKey(stu.photoKey || '');
+    setStuLoginEnabled(stu.loginEnabled === true);
+    setStuParentLoginEnabled(stu.parentLoginEnabled === true);
     setShowStudentForm(true);
   };
 
@@ -923,6 +929,12 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           }) ?? getDefaultStudentFeeForClass(cls?.gradeLevel || stuGradeLevel),
       photoUrl: stuPhotoUrl,
       photoKey: stuPhotoKey,
+      ...(!teacherMode
+        ? {
+            loginEnabled: stuLoginEnabled,
+            parentLoginEnabled: stuParentLoginEnabled,
+          }
+        : {}),
       status: 'active',
     });
     setShowStudentForm(false);
@@ -943,6 +955,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setTchBaseSalary(String(DEFAULT_TEACHER_BASE_SALARY));
     setTchAllowances('0');
     setTchDeductions('0');
+    setTchLoginEnabled(false);
     setShowTeacherForm(true);
   };
 
@@ -961,6 +974,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setTchBaseSalary(String(tch.baseSalary));
     setTchAllowances(String(tch.allowances));
     setTchDeductions(String(tch.deductions));
+    setTchLoginEnabled(tch.loginEnabled === true);
     setShowTeacherForm(true);
   };
 
@@ -1022,6 +1036,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
       baseSalary: Number(tchBaseSalary) || DEFAULT_TEACHER_BASE_SALARY,
       allowances: Number(tchAllowances || 0),
       deductions: Number(tchDeductions || 0),
+      loginEnabled: tchLoginEnabled,
       status: 'active',
       classTeacherSectionIds: tchClassTeacherSectionIds,
     });
@@ -2702,11 +2717,50 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                 <div className="font-mono text-[#526071]">Roll {stu.rollNo}</div>
                               </td>
                               <td className="py-3.5 px-4 text-xs space-y-1">
-                                <div className="font-mono text-[#1E293B]">
-                                  {stu.phone || stu.guardianPhone || 'No phone'}
-                                  {!isRoleLoginEnabled(bundle.institute, 'student') && (
-                                    <span className="ml-2 font-sans text-[10px] font-semibold text-[#526071]">
-                                      · Login off
+                                <div className="font-mono text-[#1E293B] flex flex-wrap items-center gap-2">
+                                  <span>{stu.phone || stu.guardianPhone || 'No phone'}</span>
+                                  {!teacherMode ? (
+                                    <label
+                                      className="inline-flex items-center gap-1 font-sans text-[10px] font-semibold cursor-pointer select-none"
+                                      title="Allow or block login for this student profile"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={stu.loginEnabled === true}
+                                        onChange={(e) => {
+                                          const nextVal = e.target.checked;
+                                          onSaveStudent({
+                                            id: stu.id,
+                                            fullName: stu.fullName,
+                                            classId: stu.classId,
+                                            rollNo: stu.rollNo,
+                                            loginEnabled: nextVal,
+                                          });
+                                          setStatusNotice(
+                                            `Student login ${nextVal ? 'enabled' : 'disabled'} for "${stu.fullName}".`
+                                          );
+                                        }}
+                                        className="h-3.5 w-3.5 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer"
+                                      />
+                                      <span
+                                        className={
+                                          stu.loginEnabled === true
+                                            ? 'text-[#16A34A]'
+                                            : 'text-[#526071]'
+                                        }
+                                      >
+                                        {stu.loginEnabled === true ? 'Login on' : 'Login off'}
+                                      </span>
+                                    </label>
+                                  ) : (
+                                    <span
+                                      className={`font-sans text-[10px] font-semibold ${
+                                        stu.loginEnabled === true
+                                          ? 'text-[#16A34A]'
+                                          : 'text-[#526071]'
+                                      }`}
+                                    >
+                                      · {stu.loginEnabled === true ? 'Login on' : 'Login off'}
                                     </span>
                                   )}
                                 </div>
@@ -2755,11 +2809,50 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                   </span>
                                   {stu.guardianName || '—'}
                                 </div>
-                                <div className="font-mono text-[#526071]">
-                                  {stu.guardianPhone || 'No phone'}
-                                  {!isRoleLoginEnabled(bundle.institute, 'parent') && (
-                                    <span className="ml-2 font-sans text-[10px] font-semibold text-[#526071]">
-                                      · Login off
+                                <div className="font-mono text-[#526071] flex flex-wrap items-center gap-2">
+                                  <span>{stu.guardianPhone || 'No phone'}</span>
+                                  {!teacherMode ? (
+                                    <label
+                                      className="inline-flex items-center gap-1 font-sans text-[10px] font-semibold cursor-pointer select-none"
+                                      title="Allow or block login for this parent/guardian profile"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={stu.parentLoginEnabled === true}
+                                        onChange={(e) => {
+                                          const nextVal = e.target.checked;
+                                          onSaveStudent({
+                                            id: stu.id,
+                                            fullName: stu.fullName,
+                                            classId: stu.classId,
+                                            rollNo: stu.rollNo,
+                                            parentLoginEnabled: nextVal,
+                                          });
+                                          setStatusNotice(
+                                            `${relLabel} login ${nextVal ? 'enabled' : 'disabled'} for "${stu.guardianName || relLabel}".`
+                                          );
+                                        }}
+                                        className="h-3.5 w-3.5 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer"
+                                      />
+                                      <span
+                                        className={
+                                          stu.parentLoginEnabled === true
+                                            ? 'text-[#16A34A]'
+                                            : 'text-[#526071]'
+                                        }
+                                      >
+                                        {stu.parentLoginEnabled === true ? 'Login on' : 'Login off'}
+                                      </span>
+                                    </label>
+                                  ) : (
+                                    <span
+                                      className={`font-sans text-[10px] font-semibold ${
+                                        stu.parentLoginEnabled === true
+                                          ? 'text-[#16A34A]'
+                                          : 'text-[#526071]'
+                                      }`}
+                                    >
+                                      · {stu.parentLoginEnabled === true ? 'Login on' : 'Login off'}
                                     </span>
                                   )}
                                 </div>
@@ -3155,6 +3248,32 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                 )}
               </div>
 
+              <label className="flex items-start justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-3 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={tchLoginEnabled}
+                    onChange={(e) => setTchLoginEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#1E293B]">
+                      Enable Teacher Login
+                    </div>
+                    <div className="text-[11px] text-[#526071] mt-0.5">
+                      Off by default. Allow this teacher to sign in using their phone number.
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-[11px] font-semibold shrink-0 pt-0.5 ${
+                    tchLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
+                  }`}
+                >
+                  {tchLoginEnabled ? 'Enabled' : 'Off'}
+                </span>
+              </label>
+
               <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
                 <button
                   type="button"
@@ -3251,13 +3370,38 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             {formatCurrency(netPay)}
                           </td>
                           <td className="py-3.5 px-4 text-xs space-y-1">
-                            <div className="font-mono text-[#1E293B]">
-                              {tch.phone || 'No phone'}
-                              {!isRoleLoginEnabled(bundle.institute, 'teacher') && (
-                                <span className="ml-2 font-sans text-[10px] font-semibold text-[#526071]">
-                                  · Login off
+                            <div className="font-mono text-[#1E293B] flex flex-wrap items-center gap-2">
+                              <span>{tch.phone || 'No phone'}</span>
+                              <label
+                                className="inline-flex items-center gap-1 font-sans text-[10px] font-semibold cursor-pointer select-none"
+                                title="Allow or block login for this teacher profile"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={tch.loginEnabled === true}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.checked;
+                                    onSaveTeacher({
+                                      id: tch.id,
+                                      fullName: tch.fullName,
+                                      loginEnabled: nextVal,
+                                    });
+                                    setStatusNotice(
+                                      `Teacher login ${nextVal ? 'enabled' : 'disabled'} for "${tch.fullName}".`
+                                    );
+                                  }}
+                                  className="h-3.5 w-3.5 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer"
+                                />
+                                <span
+                                  className={
+                                    tch.loginEnabled === true
+                                      ? 'text-[#16A34A]'
+                                      : 'text-[#526071]'
+                                  }
+                                >
+                                  {tch.loginEnabled === true ? 'Login on' : 'Login off'}
                                 </span>
-                              )}
+                              </label>
                             </div>
                             <div className="flex items-center gap-1.5">
                               {status && !status.mustChangePassword ? (
@@ -3896,6 +4040,62 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               setStuPhotoKey(photoKey);
             }}
           />
+
+          {!teacherMode && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="flex items-start justify-between gap-2.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={stuLoginEnabled}
+                    onChange={(e) => setStuLoginEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#1E293B]">
+                      Enable Student Login
+                    </div>
+                    <div className="text-[11px] text-[#526071]">
+                      Off by default for this student.
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-[10px] font-semibold shrink-0 pt-0.5 ${
+                    stuLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
+                  }`}
+                >
+                  {stuLoginEnabled ? 'Enabled' : 'Off'}
+                </span>
+              </label>
+
+              <label className="flex items-start justify-between gap-2.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={stuParentLoginEnabled}
+                    onChange={(e) => setStuParentLoginEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#1E293B]">
+                      Enable {getGuardianRelationLabel(stuGuardianRelation)} Login
+                    </div>
+                    <div className="text-[11px] text-[#526071]">
+                      Off by default for this parent.
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-[10px] font-semibold shrink-0 pt-0.5 ${
+                    stuParentLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
+                  }`}
+                >
+                  {stuParentLoginEnabled ? 'Enabled' : 'Off'}
+                </span>
+              </label>
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
             <button

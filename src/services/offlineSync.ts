@@ -988,6 +988,10 @@ export function applyOptimisticMutation(
         baseSalary: Number(rec.baseSalary ?? existing?.baseSalary ?? 50000),
         allowances: Number(rec.allowances ?? existing?.allowances ?? 0),
         deductions: Number(rec.deductions ?? existing?.deductions ?? 0),
+        loginEnabled:
+          typeof rec.loginEnabled === 'boolean'
+            ? rec.loginEnabled
+            : existing?.loginEnabled ?? false,
         status: (rec.status === 'on_leave' ? 'on_leave' : 'active') as 'active' | 'on_leave',
       };
       const idx = next.teachers.findIndex((t) => t.id === id);
@@ -1100,6 +1104,14 @@ export function applyOptimisticMutation(
           photoKey: rec.photoKey !== undefined ? nextPhotoKey : prev.photoKey,
           monthlyFee: rec.monthlyFee !== undefined ? nextMonthlyFee : prev.monthlyFee,
           sectionHistory: nextSectionHistory,
+          loginEnabled:
+            typeof rec.loginEnabled === 'boolean'
+              ? rec.loginEnabled
+              : prev.loginEnabled ?? false,
+          parentLoginEnabled:
+            typeof rec.parentLoginEnabled === 'boolean'
+              ? rec.parentLoginEnabled
+              : prev.parentLoginEnabled ?? false,
           bloodGroup: rec.bloodGroup || prev.bloodGroup || 'Not Set',
           id,
         };
@@ -1113,6 +1125,8 @@ export function applyOptimisticMutation(
           photoUrl: nextPhotoUrl,
           photoKey: nextPhotoKey,
           monthlyFee: nextMonthlyFee,
+          loginEnabled: rec.loginEnabled === true,
+          parentLoginEnabled: rec.parentLoginEnabled === true,
           instituteId: bundle.institute.id,
           bloodGroup: rec.bloodGroup || 'Not Set',
           id,

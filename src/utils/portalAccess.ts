@@ -1,4 +1,11 @@
-import type { Institute, PortalLoginAccess, UserRole } from '../types/school.ts';
+import type {
+  Institute,
+  PortalLoginAccess,
+  StudentRecord,
+  TeacherProfile,
+  UserRole,
+} from '../types/school.ts';
+import { phonesMatch } from './credentials.ts';
 
 export type NonAdminRole = 'teacher' | 'parent' | 'student';
 
@@ -35,6 +42,46 @@ export function isRoleLoginEnabled(
   return institute?.portalLoginAccess?.[role] === true;
 }
 
+/**
+ * Checks whether an individual teacher, parent, or student account has login
+ * enabled on its profile. Defaults to false (disabled) for all non-admins.
+ */
+export function isAccountLoginEnabled(
+  user: {
+    role: UserRole;
+    teacherId?: string;
+    studentId?: string;
+    linkedStudentIds?: string[];
+    phone?: string;
+  },
+  roster: {
+    students: StudentRecord[];
+    teachers: TeacherProfile[];
+  }
+): boolean {
+  if (user.role === 'admin') return true;
+  if (user.role === 'teacher') {
+    if (!user.teacherId) return false;
+    const tch = roster.teachers.find((t) => t.id === user.teacherId);
+    return tch?.loginEnabled === true;
+  }
+  if (user.role === 'student') {
+    if (!user.studentId) return false;
+    const stu = roster.students.find((s) => s.id === user.studentId);
+    return stu?.loginEnabled === true;
+  }
+  if (user.role === 'parent') {
+    const linkedIds = new Set(user.linkedStudentIds || []);
+    return roster.students.some((s) => {
+      const isLinked =
+        linkedIds.has(s.id) ||
+        Boolean(user.phone && s.guardianPhone && phonesMatch(user.phone, s.guardianPhone));
+      return isLinked && s.parentLoginEnabled === true;
+    });
+  }
+  return false;
+}
+
 export function getLoginDisabledMessage(role: UserRole): string {
   const label =
     role === 'teacher'
@@ -44,5 +91,5 @@ export function getLoginDisabledMessage(role: UserRole): string {
       : role === 'student'
       ? 'Student'
       : 'Portal';
-  return `${label} login is currently disabled by your school administrator. Please contact your school office to enable access.`;
+  return `${label} login is currently disabled for this profile by your school administrator. Please contact your school office to enable access.`;
 }

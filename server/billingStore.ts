@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fetchInstituteShard, putInstituteShard } from '../R2/r2Client.ts';
+import { getR2Config } from '../R2/r2Config.ts';
 import type {
   BillingInstituteSummary,
   BillingOverviewStats,
@@ -27,18 +29,28 @@ import {
   normalizeSubscription,
 } from '../src/utils/billing.ts';
 import {
+  type CompactBillingShardDoc,
+  packBillingConfig,
+  packBillingRequestsTable,
+  unpackBillingConfig,
+  unpackBillingRequestsTable,
+} from '../src/utils/billingCompact.ts';
+import {
   listPublicInstitutes,
   loadInstituteSnapshot,
   saveInstituteSnapshot,
   withInstituteLock,
 } from './cloudStore.ts';
+import { assertR2ShardSizeLimit, R2_REGISTRY_TENANT } from './r2PartitionStore.ts';
 
 interface PlatformBillingState {
-  schemaVersion: 1;
+  schemaVersion: 2;
   config: PlatformBillingConfig;
   requests: BillingPaymentRequest[];
   updatedAt: string;
 }
+
+const BILLING_CACHE_TTL_MS = 25_000;
 
 function getBillingDataDir(): string {
   return process.env.STORE_DIR
@@ -53,8 +65,22 @@ function getBillingFilePath(): string {
 }
 
 let memoryBillingState: PlatformBillingState | null = null;
-let loadedBillingFilePath: string | null = null;
+let loadedBillingKey: string | null = null;
+let loadedBillingAt = 0;
+let inFlightBillingLoad: Promise<PlatformBillingState> | null = null;
 let billingLockQueue: Promise<unknown> = Promise.resolve();
+
+function getBillingCacheKey(): string {
+  const r2 = getR2Config();
+  return r2.isConfigured ? `r2:${r2.r2Url}` : `fs:${getBillingFilePath()}`;
+}
+
+export function invalidateBillingCache(): void {
+  memoryBillingState = null;
+  loadedBillingKey = null;
+  loadedBillingAt = 0;
+  inFlightBillingLoad = null;
+}
 
 function withBillingLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = billingLockQueue.then(fn, fn);
@@ -107,53 +133,6 @@ export function isSuperAdminEmail(email: string | undefined | null): boolean {
   return getSuperAdminStatus(email).isSuperAdmin;
 }
 
-function loadBillingState(): PlatformBillingState {
-  const billingFile = getBillingFilePath();
-  if (memoryBillingState && loadedBillingFilePath === billingFile) return memoryBillingState;
-  loadedBillingFilePath = billingFile;
-  try {
-    if (fs.existsSync(billingFile)) {
-      const raw = fs.readFileSync(billingFile, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PlatformBillingState>;
-      if (parsed && parsed.config && Array.isArray(parsed.requests)) {
-        memoryBillingState = {
-          schemaVersion: 1,
-          config: sanitizeLoadedConfig(parsed.config),
-          requests: parsed.requests,
-          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
-        };
-        return memoryBillingState;
-      }
-    }
-  } catch {
-    // Fall back to default catalog if file is unreadable or corrupt
-  }
-  memoryBillingState = {
-    schemaVersion: 1,
-    config: cloneDefaultConfig(),
-    requests: [],
-    updatedAt: new Date().toISOString(),
-  };
-  saveBillingState(memoryBillingState);
-  return memoryBillingState;
-}
-
-function saveBillingState(state: PlatformBillingState): void {
-  const dataDir = getBillingDataDir();
-  const billingFile = path.resolve(dataDir, 'platform-billing.json');
-  state.updatedAt = new Date().toISOString();
-  memoryBillingState = state;
-  loadedBillingFilePath = billingFile;
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const tmpFile = `${billingFile}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf8');
-    fs.renameSync(tmpFile, billingFile);
-  } catch {
-    // Serverless read-only filesystems keep in-memory state across warm calls
-  }
-}
-
 function sanitizeLoadedConfig(raw: PlatformBillingConfig): PlatformBillingConfig {
   const defaults = cloneDefaultConfig();
   return {
@@ -172,8 +151,191 @@ function sanitizeLoadedConfig(raw: PlatformBillingConfig): PlatformBillingConfig
         ? raw.paymentAccounts
         : defaults.paymentAccounts,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : defaults.updatedAt,
-    updatedBy: typeof raw.updatedBy === 'string' ? raw.updatedBy : undefined,
+    ...(typeof raw.updatedBy === 'string' && raw.updatedBy ? { updatedBy: raw.updatedBy } : {}),
   };
+}
+
+function packBillingDoc(state: PlatformBillingState): CompactBillingShardDoc {
+  return {
+    v: 2,
+    u: state.updatedAt,
+    c: packBillingConfig(state.config),
+    r: packBillingRequestsTable(state.requests),
+  };
+}
+
+function unpackBillingDoc(raw: unknown): PlatformBillingState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+
+  // Compact v2 format (short keys)
+  if (obj.v === 2 && obj.c && typeof obj.c === 'object') {
+    const doc = obj as unknown as CompactBillingShardDoc;
+    const config = sanitizeLoadedConfig(unpackBillingConfig(doc.c));
+    const requests = unpackBillingRequestsTable(doc.r, config);
+    return {
+      schemaVersion: 2,
+      config,
+      requests,
+      updatedAt: typeof doc.u === 'string' ? doc.u : new Date().toISOString(),
+    };
+  }
+
+  // Legacy v1 verbose format migration
+  if (obj.config && typeof obj.config === 'object' && Array.isArray(obj.requests)) {
+    const config = sanitizeLoadedConfig(unpackBillingConfig(obj.config as PlatformBillingConfig));
+    const requests = unpackBillingRequestsTable(
+      obj.requests as BillingPaymentRequest[],
+      config,
+    );
+    return {
+      schemaVersion: 2,
+      config,
+      requests,
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  return null;
+}
+
+function readLocalBillingFile(): PlatformBillingState | null {
+  const billingFile = getBillingFilePath();
+  try {
+    if (!fs.existsSync(billingFile)) return null;
+    const raw = fs.readFileSync(billingFile, 'utf8');
+    return unpackBillingDoc(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalBillingFile(doc: CompactBillingShardDoc): void {
+  const dataDir = getBillingDataDir();
+  const billingFile = path.resolve(dataDir, 'platform-billing.json');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const tmpFile = `${billingFile}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(doc), 'utf8');
+  fs.renameSync(tmpFile, billingFile);
+}
+
+async function loadBillingState(forceRefresh = false): Promise<PlatformBillingState> {
+  const cacheKey = getBillingCacheKey();
+  if (
+    !forceRefresh &&
+    memoryBillingState &&
+    loadedBillingKey === cacheKey &&
+    Date.now() - loadedBillingAt < BILLING_CACHE_TTL_MS
+  ) {
+    return memoryBillingState;
+  }
+
+  if (!forceRefresh && inFlightBillingLoad && loadedBillingKey === cacheKey) {
+    return inFlightBillingLoad;
+  }
+
+  const doLoad = async (): Promise<PlatformBillingState> => {
+    const useR2 = getR2Config().isConfigured;
+
+    if (useR2) {
+      const remote = await fetchInstituteShard<unknown>({
+        instituteId: R2_REGISTRY_TENANT,
+        shardName: 'finance',
+      });
+      const unpacked = unpackBillingDoc(remote);
+      if (unpacked) {
+        memoryBillingState = unpacked;
+        loadedBillingKey = cacheKey;
+        loadedBillingAt = Date.now();
+        return unpacked;
+      }
+
+      // One-time migration if local file has existing requests and R2 shard does not exist yet
+      const localExisting = readLocalBillingFile();
+      if (localExisting) {
+        const doc = packBillingDoc(localExisting);
+        assertR2ShardSizeLimit(R2_REGISTRY_TENANT, 'finance', doc);
+        await putInstituteShard({
+          instituteId: R2_REGISTRY_TENANT,
+          shardName: 'finance',
+          data: doc,
+        });
+        memoryBillingState = localExisting;
+        loadedBillingKey = cacheKey;
+        loadedBillingAt = Date.now();
+        return localExisting;
+      }
+    } else {
+      const local = readLocalBillingFile();
+      if (local) {
+        memoryBillingState = local;
+        loadedBillingKey = cacheKey;
+        loadedBillingAt = Date.now();
+        return local;
+      }
+    }
+
+    const fresh: PlatformBillingState = {
+      schemaVersion: 2,
+      config: cloneDefaultConfig(),
+      requests: [],
+      updatedAt: new Date().toISOString(),
+    };
+    memoryBillingState = fresh;
+    loadedBillingKey = cacheKey;
+    loadedBillingAt = Date.now();
+    try {
+      if (!useR2) {
+        writeLocalBillingFile(packBillingDoc(fresh));
+      }
+    } catch {
+      // Read-only filesystem fallback keeps in-memory state
+    }
+    return fresh;
+  };
+
+  loadedBillingKey = cacheKey;
+  if (!forceRefresh) {
+    inFlightBillingLoad = doLoad().finally(() => {
+      inFlightBillingLoad = null;
+    });
+    return inFlightBillingLoad;
+  }
+  return doLoad();
+}
+
+async function saveBillingState(state: PlatformBillingState): Promise<void> {
+  state.schemaVersion = 2;
+  state.updatedAt = new Date().toISOString();
+  const doc = packBillingDoc(state);
+  const useR2 = getR2Config().isConfigured;
+
+  if (useR2) {
+    assertR2ShardSizeLimit(R2_REGISTRY_TENANT, 'finance', doc);
+    const putRes = await putInstituteShard({
+      instituteId: R2_REGISTRY_TENANT,
+      shardName: 'finance',
+      data: doc,
+    });
+    if (!putRes.storedInR2) {
+      throw new Error('Failed to persist billing data to R2 storage.');
+    }
+  } else {
+    try {
+      writeLocalBillingFile(doc);
+    } catch (err) {
+      // Allow read-only serverless environments without R2 to keep warm memory state,
+      // while surfacing errors in normal writable environments.
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EROFS' && code !== 'EACCES') {
+        throw err;
+      }
+    }
+  }
+
+  memoryBillingState = state;
+  loadedBillingKey = getBillingCacheKey();
+  loadedBillingAt = Date.now();
 }
 
 function sanitizePositiveInt(value: unknown, fallback: number, min = 0, max = 100_000_000): number {
@@ -186,8 +348,8 @@ function sanitizeShortText(value: unknown, maxLen: number): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLen) : '';
 }
 
-export function getPlatformBillingConfig(): PlatformBillingConfig {
-  const state = loadBillingState();
+export async function getPlatformBillingConfig(): Promise<PlatformBillingConfig> {
+  const state = await loadBillingState();
   return JSON.parse(JSON.stringify(state.config)) as PlatformBillingConfig;
 }
 
@@ -196,7 +358,7 @@ export async function updatePlatformBillingConfig(
   updatedByEmail: string,
 ): Promise<PlatformBillingConfig> {
   return withBillingLock(async () => {
-    const state = loadBillingState();
+    const state = await loadBillingState(true);
     const current = state.config;
 
     const freeStudentLimit = sanitizePositiveInt(
@@ -320,16 +482,16 @@ export async function updatePlatformBillingConfig(
     };
 
     state.config = nextConfig;
-    saveBillingState(state);
+    await saveBillingState(state);
     return JSON.parse(JSON.stringify(nextConfig)) as PlatformBillingConfig;
   });
 }
 
-export function listBillingRequests(filters?: {
+export async function listBillingRequests(filters?: {
   instituteId?: string;
   status?: BillingRequestStatus;
-}): BillingPaymentRequest[] {
-  const state = loadBillingState();
+}): Promise<BillingPaymentRequest[]> {
+  const state = await loadBillingState();
   return state.requests
     .filter((req) => {
       if (filters?.instituteId && req.instituteId !== filters.instituteId) return false;
@@ -340,8 +502,29 @@ export function listBillingRequests(filters?: {
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
-export function getBillingRequestById(requestId: string): BillingPaymentRequest | null {
-  const state = loadBillingState();
+export async function getBillingStateSnapshot(filters?: {
+  instituteId?: string;
+  status?: BillingRequestStatus;
+}): Promise<{ config: PlatformBillingConfig; requests: BillingPaymentRequest[] }> {
+  const state = await loadBillingState();
+  const requests = state.requests
+    .filter((req) => {
+      if (filters?.instituteId && req.instituteId !== filters.instituteId) return false;
+      if (filters?.status && req.status !== filters.status) return false;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  return {
+    config: JSON.parse(JSON.stringify(state.config)) as PlatformBillingConfig,
+    requests,
+  };
+}
+
+export async function getBillingRequestById(
+  requestId: string,
+): Promise<BillingPaymentRequest | null> {
+  const state = await loadBillingState();
   return state.requests.find((r) => r.id === requestId) || null;
 }
 
@@ -363,7 +546,7 @@ export async function createBillingRequest(params: {
   proofFileName?: string;
 }): Promise<BillingPaymentRequest> {
   return withBillingLock(async () => {
-    const state = loadBillingState();
+    const state = await loadBillingState(true);
     const quote = computeBillingQuote(state.config, params.quoteInput);
     if (quote.isEmpty || quote.totalAmountPkr <= 0) {
       throw new Error('Select a paid plan or at least one add-on before submitting a payment request.');
@@ -399,22 +582,22 @@ export async function createBillingRequest(params: {
       instituteCode: sanitizeShortText(params.instituteCode, 24),
       submittedByUserId: params.submittedByUserId,
       submittedByName: sanitizeShortText(params.submittedByName, 100),
-      submittedByEmail: params.submittedByEmail ? sanitizeShortText(params.submittedByEmail, 120) : undefined,
+      ...(params.submittedByEmail ? { submittedByEmail: sanitizeShortText(params.submittedByEmail, 120) } : {}),
       quote,
       paymentMethod: params.paymentMethod,
       transactionRef: txRef,
       senderName,
-      senderPhone: params.senderPhone ? sanitizeShortText(params.senderPhone, 40) : undefined,
-      note: params.note ? sanitizeShortText(params.note, 400) : undefined,
-      proofKey: params.proofKey ? sanitizeShortText(params.proofKey, 240) : undefined,
-      proofMimeType: params.proofMimeType ? sanitizeShortText(params.proofMimeType, 80) : undefined,
-      proofFileName: params.proofFileName ? sanitizeShortText(params.proofFileName, 120) : undefined,
+      ...(params.senderPhone ? { senderPhone: sanitizeShortText(params.senderPhone, 40) } : {}),
+      ...(params.note ? { note: sanitizeShortText(params.note, 400) } : {}),
+      ...(params.proofKey ? { proofKey: sanitizeShortText(params.proofKey, 240) } : {}),
+      ...(params.proofMimeType ? { proofMimeType: sanitizeShortText(params.proofMimeType, 80) } : {}),
+      ...(params.proofFileName ? { proofFileName: sanitizeShortText(params.proofFileName, 120) } : {}),
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
 
     state.requests.unshift(request);
-    saveBillingState(state);
+    await saveBillingState(state);
     return request;
   });
 }
@@ -425,7 +608,7 @@ export async function approveBillingRequest(
   reviewedByUserId: string,
 ): Promise<{ request: BillingPaymentRequest; subscription: InstituteSubscription }> {
   return withBillingLock(async () => {
-    const state = loadBillingState();
+    const state = await loadBillingState(true);
     const request = state.requests.find((r) => r.id === requestId);
     if (!request) {
       throw new Error('Payment request not found.');
@@ -469,8 +652,7 @@ export async function approveBillingRequest(
     request.status = 'approved';
     request.reviewedAt = new Date().toISOString();
     request.reviewedByEmail = reviewedByEmail;
-    request.appliedSubscription = appliedSub;
-    saveBillingState(state);
+    await saveBillingState(state);
 
     return { request, subscription: appliedSub };
   });
@@ -482,7 +664,7 @@ export async function rejectBillingRequest(
   reviewedByEmail: string,
 ): Promise<BillingPaymentRequest> {
   return withBillingLock(async () => {
-    const state = loadBillingState();
+    const state = await loadBillingState(true);
     const request = state.requests.find((r) => r.id === requestId);
     if (!request) {
       throw new Error('Payment request not found.');
@@ -498,7 +680,7 @@ export async function rejectBillingRequest(
     request.rejectionReason = cleanReason;
     request.reviewedAt = new Date().toISOString();
     request.reviewedByEmail = reviewedByEmail;
-    saveBillingState(state);
+    await saveBillingState(state);
     return request;
   });
 }
@@ -516,7 +698,7 @@ export async function overrideInstituteSubscription(params: {
   aiScanCredits?: number;
   aiScanCreditsDelta?: number;
 }): Promise<InstituteSubscription> {
-  const config = getPlatformBillingConfig();
+  const config = await getPlatformBillingConfig();
   return withInstituteLock(params.instituteId, async () => {
     const snap = await loadInstituteSnapshot(params.instituteId);
     if (!snap) {
@@ -621,7 +803,7 @@ export async function overrideInstituteSubscription(params: {
 export async function consumeInstituteAiScanCredit(
   instituteId: string,
 ): Promise<{ remainingCredits: number }> {
-  const config = getPlatformBillingConfig();
+  const config = await getPlatformBillingConfig();
   return withInstituteLock(instituteId, async () => {
     const snap = await loadInstituteSnapshot(instituteId);
     if (!snap) {
@@ -656,9 +838,11 @@ export async function buildSuperAdminBillingOverview(): Promise<{
   requests: BillingPaymentRequest[];
   institutes: BillingInstituteSummary[];
 }> {
-  const config = getPlatformBillingConfig();
-  const requests = listBillingRequests();
-  const metas = await listPublicInstitutes(500);
+  // Single read of billing state + single read of public institute registry in parallel
+  const [{ config, requests }, metas] = await Promise.all([
+    getBillingStateSnapshot(),
+    listPublicInstitutes(500),
+  ]);
   const nowMs = Date.now();
 
   const pendingByInst = new Map<string, number>();
@@ -764,8 +948,10 @@ export async function buildSuperAdminBillingOverview(): Promise<{
 export async function getOwnerInstituteDetails(
   instituteId: string,
 ): Promise<OwnerInstituteDetails | null> {
-  const config = getPlatformBillingConfig();
-  const snap = await loadInstituteSnapshot(instituteId);
+  const [config, snap] = await Promise.all([
+    getPlatformBillingConfig(),
+    loadInstituteSnapshot(instituteId),
+  ]);
   if (!snap) return null;
   const b = snap.bucket;
 

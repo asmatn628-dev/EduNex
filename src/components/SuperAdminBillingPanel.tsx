@@ -18,7 +18,6 @@ import type {
   BillingOverviewStats,
   BillingPaymentRequest,
   BillingRequestStatus,
-  InstituteSubscription,
   OwnerInstituteDetails,
   PlanId,
   PlatformBillingConfig,
@@ -27,14 +26,25 @@ import {
   DEFAULT_PLATFORM_BILLING_CONFIG,
   formatCycleLabel,
   formatPkr,
+  getEffectiveStudentLimit,
+  isExpiredPaidPlan,
+  isPaidPlanActive,
+  isProDesignActive,
 } from '../utils/billing';
-
-interface OverviewResponse {
-  stats: BillingOverviewStats;
-  config: PlatformBillingConfig;
-  requests: BillingPaymentRequest[];
-  institutes: BillingInstituteSummary[];
-}
+import {
+  PLAN_TO_CODE,
+  packBillingConfig,
+  unpackBillingConfig,
+  unpackBillingRequest,
+  unpackBillingRequestsTable,
+  unpackInstituteSummaryTable,
+  unpackOverviewStats,
+  unpackSubscription,
+  type CompactBillingConfig,
+  type CompactBillingRequest,
+  type CompactSubTuple,
+  type CompactSuperAdminOverviewResponse,
+} from '../utils/billingCompact';
 
 interface SuperAdminBillingPanelProps {
   token: string | null;
@@ -107,8 +117,8 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
     DEFAULT_PLATFORM_BILLING_CONFIG,
   );
 
-  // Filters
-  const [statusFilter, setStatusFilter] = useState<'all' | BillingRequestStatus>('pending');
+  // Filters — default to 'all' so rejected/approved requests never disappear from view
+  const [statusFilter, setStatusFilter] = useState<'all' | BillingRequestStatus>('all');
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -178,17 +188,20 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/super-admin/billing/overview', { headers: authHeaders });
-      const data = (await res.json().catch(() => ({}))) as Partial<OverviewResponse> & {
+      const res = await fetch('/api/super-admin/billing/overview?compact=1', {
+        headers: authHeaders,
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<CompactSuperAdminOverviewResponse> & {
         error?: string;
       };
-      if (!res.ok || !data.stats || !data.config) {
+      if (!res.ok || !data.st || !data.c) {
         throw new Error(data.error || 'Unable to load Super Admin billing overview.');
       }
-      setStats(data.stats);
-      setRequests(Array.isArray(data.requests) ? data.requests : []);
-      setInstitutes(Array.isArray(data.institutes) ? data.institutes : []);
-      setConfigDraft(data.config);
+      const nextConfig = unpackBillingConfig(data.c);
+      setStats(unpackOverviewStats(data.st));
+      setRequests(unpackBillingRequestsTable(data.rq, nextConfig));
+      setInstitutes(unpackInstituteSummaryTable(data.ins, nextConfig));
+      setConfigDraft(nextConfig);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load billing overview.');
     } finally {
@@ -250,19 +263,55 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
     setNotice(null);
     try {
       const res = await fetch(
-        `/api/super-admin/billing/requests/${encodeURIComponent(req.id)}/approve`,
+        `/api/super-admin/billing/requests/${encodeURIComponent(req.id)}/approve?compact=1`,
         {
           method: 'POST',
           headers: authHeaders,
         },
       );
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        r?: CompactBillingRequest;
+        s?: CompactSubTuple;
+        error?: string;
+      };
       if (!res.ok) {
         throw new Error(data.error || 'Approval failed.');
       }
+      const updatedReq = data.r
+        ? unpackBillingRequest(data.r, configDraft)
+        : { ...req, status: 'approved' as const, reviewedAt: new Date().toISOString() };
+      const updatedSub = data.s ? unpackSubscription(data.s, configDraft) : null;
+      const nowMs = Date.now();
+
+      setRequests((prev) => prev.map((item) => (item.id === req.id ? updatedReq : item)));
+      if (updatedSub) {
+        setInstitutes((prev) =>
+          prev.map((inst) =>
+            inst.instituteId === req.instituteId
+              ? {
+                  ...inst,
+                  subscription: updatedSub,
+                  effectiveStudentLimit: getEffectiveStudentLimit(updatedSub, nowMs, configDraft),
+                  proDesignActive: isProDesignActive(updatedSub, nowMs),
+                  isExpiredPaidPlan: isExpiredPaidPlan(updatedSub, nowMs),
+                  pendingRequestCount: Math.max(0, inst.pendingRequestCount - 1),
+                  lastUpdatedAt: updatedSub.updatedAt,
+                }
+              : inst,
+          ),
+        );
+      }
+      setStats((prev) => ({
+        ...prev,
+        pendingRequests: Math.max(0, prev.pendingRequests - 1),
+        approvedRequests: prev.approvedRequests + 1,
+        totalApprovedRevenuePkr: prev.totalApprovedRevenuePkr + (req.quote.totalAmountPkr || 0),
+        totalSmsCreditsIssued: prev.totalSmsCreditsIssued + (req.quote.smsCreditsAdded || 0),
+        totalAiScanCreditsIssued:
+          prev.totalAiScanCreditsIssued + (req.quote.aiScanCreditsAdded || 0),
+      }));
       setNotice(`Approved ${req.instituteName} (${formatPkr(req.quote.totalAmountPkr)}).`);
       if (proofRequest?.id === req.id) closeProofViewer();
-      await loadOverview();
       onSubscriptionChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Approval failed.');
@@ -274,26 +323,55 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
   const handleRejectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectTarget) return;
-    setBusyId(rejectTarget.id);
+    const target = rejectTarget;
+    const reasonText = rejectReason.trim();
+    setBusyId(target.id);
     setError(null);
     setNotice(null);
     try {
       const res = await fetch(
-        `/api/super-admin/billing/requests/${encodeURIComponent(rejectTarget.id)}/reject`,
+        `/api/super-admin/billing/requests/${encodeURIComponent(target.id)}/reject?compact=1`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify({ reason: rejectReason.trim() }),
+          body: JSON.stringify({ rr: reasonText }),
         },
       );
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        r?: CompactBillingRequest;
+        error?: string;
+      };
       if (!res.ok) {
         throw new Error(data.error || 'Rejection failed.');
       }
-      setNotice(`Rejected payment request for ${rejectTarget.instituteName}.`);
+      const updatedReq = data.r
+        ? unpackBillingRequest(data.r, configDraft)
+        : {
+            ...target,
+            status: 'rejected' as const,
+            rejectionReason: reasonText,
+            reviewedAt: new Date().toISOString(),
+          };
+      // Patch local state directly (0 extra overview reads) and keep rejected row visible
+      setRequests((prev) => prev.map((item) => (item.id === target.id ? updatedReq : item)));
+      setInstitutes((prev) =>
+        prev.map((inst) =>
+          inst.instituteId === target.instituteId
+            ? { ...inst, pendingRequestCount: Math.max(0, inst.pendingRequestCount - 1) }
+            : inst,
+        ),
+      );
+      setStats((prev) => ({
+        ...prev,
+        pendingRequests: Math.max(0, prev.pendingRequests - 1),
+        rejectedRequests: prev.rejectedRequests + 1,
+      }));
+      if (statusFilter === 'pending') {
+        setStatusFilter('all');
+      }
+      setNotice(`Rejected payment request for ${target.instituteName}. Kept in Rejected tab.`);
       setRejectTarget(null);
       setRejectReason('');
-      await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Rejection failed.');
     } finally {
@@ -317,34 +395,28 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
   const handleSaveOverride = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!overrideTarget) return;
+    const target = overrideTarget;
     setSavingOverride(true);
     setError(null);
     setNotice(null);
     try {
-      const body: {
-        planId: PlanId;
-        studentLimit: number | null;
-        expiresAt: string | null;
-        proDesignExpiresAt: string | null;
-        smsCreditsDelta?: number;
-        aiScanCreditsDelta?: number;
-      } = {
-        planId: overridePlanId,
-        studentLimit: overrideUnlimited
+      const body: Record<string, unknown> = {
+        p: PLAN_TO_CODE[overridePlanId],
+        sl: overrideUnlimited
           ? null
           : Math.max(1, Number(overrideLimit) || configDraft.freeStudentLimit),
-        expiresAt: overrideExpiry ? new Date(`${overrideExpiry}T23:59:59.000Z`).toISOString() : null,
-        proDesignExpiresAt: overrideProExpiry
+        ex: overrideExpiry ? new Date(`${overrideExpiry}T23:59:59.000Z`).toISOString() : null,
+        pe: overrideProExpiry
           ? new Date(`${overrideProExpiry}T23:59:59.000Z`).toISOString()
           : null,
       };
       const smsDelta = Math.round(Number(overrideSmsDelta) || 0);
       const aiDelta = Math.round(Number(overrideAiDelta) || 0);
-      if (smsDelta !== 0) body.smsCreditsDelta = smsDelta;
-      if (aiDelta !== 0) body.aiScanCreditsDelta = aiDelta;
+      if (smsDelta !== 0) body.sd = smsDelta;
+      if (aiDelta !== 0) body.ad = aiDelta;
 
       const res = await fetch(
-        `/api/super-admin/billing/institutes/${encodeURIComponent(overrideTarget.instituteId)}`,
+        `/api/super-admin/billing/institutes/${encodeURIComponent(target.instituteId)}?compact=1`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json', ...authHeaders },
@@ -352,15 +424,43 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
         },
       );
       const data = (await res.json().catch(() => ({}))) as {
-        subscription?: InstituteSubscription;
+        s?: CompactSubTuple;
         error?: string;
       };
       if (!res.ok) {
         throw new Error(data.error || 'Failed to update institute subscription.');
       }
-      setNotice(`Updated subscription for ${overrideTarget.name}.`);
+      if (data.s) {
+        const nextSub = unpackSubscription(data.s, configDraft);
+        const nowMs = Date.now();
+        const wasPaid = isPaidPlanActive(target.subscription, nowMs);
+        const nowPaid = isPaidPlanActive(nextSub, nowMs);
+        setInstitutes((prev) =>
+          prev.map((inst) =>
+            inst.instituteId === target.instituteId
+              ? {
+                  ...inst,
+                  subscription: nextSub,
+                  effectiveStudentLimit: getEffectiveStudentLimit(nextSub, nowMs, configDraft),
+                  proDesignActive: isProDesignActive(nextSub, nowMs),
+                  isExpiredPaidPlan: isExpiredPaidPlan(nextSub, nowMs),
+                  lastUpdatedAt: nextSub.updatedAt,
+                }
+              : inst,
+          ),
+        );
+        setStats((prev) => ({
+          ...prev,
+          activePaidInstitutes: Math.max(
+            0,
+            prev.activePaidInstitutes + (nowPaid ? 1 : 0) - (wasPaid ? 1 : 0),
+          ),
+          totalSmsCreditsIssued: prev.totalSmsCreditsIssued + Math.max(0, smsDelta),
+          totalAiScanCreditsIssued: prev.totalAiScanCreditsIssued + Math.max(0, aiDelta),
+        }));
+      }
+      setNotice(`Updated subscription for ${target.name}.`);
       setOverrideTarget(null);
-      await loadOverview();
       onSubscriptionChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save override.');
@@ -375,19 +475,19 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch('/api/super-admin/billing/config', {
+      const res = await fetch('/api/super-admin/billing/config?compact=1', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify(configDraft),
+        body: JSON.stringify(packBillingConfig(configDraft)),
       });
       const data = (await res.json().catch(() => ({}))) as {
-        config?: PlatformBillingConfig;
+        c?: CompactBillingConfig;
         error?: string;
       };
-      if (!res.ok || !data.config) {
+      if (!res.ok || !data.c) {
         throw new Error(data.error || 'Unable to save billing configuration.');
       }
-      setConfigDraft(data.config);
+      setConfigDraft(unpackBillingConfig(data.c));
       setNotice('Updated payment accounts and PKR pricing catalog.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save configuration.');
@@ -574,17 +674,29 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
         {subTab !== 'config' && (
           <div className="flex flex-wrap items-center gap-2">
             {subTab === 'requests' && (
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'all' | BillingRequestStatus)}
-                aria-label="Filter payment requests by status"
-                className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px]"
-              >
-                <option value="all">All Statuses</option>
-                <option value="pending">Pending</option>
-                <option value="approved">Approved</option>
-                <option value="rejected">Rejected</option>
-              </select>
+              <div className="inline-flex flex-wrap rounded-xl bg-[#F3EFE6] p-1 gap-0.5">
+                {(
+                  [
+                    { id: 'all', label: `All (${requests.length})` },
+                    { id: 'pending', label: `Pending (${stats.pendingRequests})` },
+                    { id: 'approved', label: `Approved (${stats.approvedRequests})` },
+                    { id: 'rejected', label: `Rejected (${stats.rejectedRequests})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`whitespace-nowrap px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors min-h-[34px] ${
+                      statusFilter === tab.id
+                        ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
+                        : 'text-[#526071] hover:text-[#1E293B]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             )}
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -639,6 +751,17 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                       <td className="px-4 py-3 text-[#1E293B]">
                         <div className="font-medium">{formatOrderLabel(req)}</div>
                         <div className="text-[11px] text-[#526071]">Sender: {req.senderName}</div>
+                        {req.status === 'rejected' && req.rejectionReason && (
+                          <div className="text-[11px] text-red-700 mt-0.5">
+                            Rejected reason: {req.rejectionReason}
+                          </div>
+                        )}
+                        {req.reviewedAt && (
+                          <div className="text-[10px] text-[#526071] mt-0.5">
+                            Reviewed {formatDateTime(req.reviewedAt)}
+                            {req.reviewedByEmail ? ` · ${req.reviewedByEmail}` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="capitalize font-medium text-[#1E293B]">{req.paymentMethod}</div>

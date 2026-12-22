@@ -1236,6 +1236,14 @@ export function applyInstituteMutation(
                   : undefined
                 : existing?.monthlyFee,
             sectionHistory: nextSectionHistory,
+            loginEnabled:
+              user.role === 'admin' && typeof rec.loginEnabled === 'boolean'
+                ? rec.loginEnabled
+                : existing?.loginEnabled ?? false,
+            parentLoginEnabled:
+              user.role === 'admin' && typeof rec.parentLoginEnabled === 'boolean'
+                ? rec.parentLoginEnabled
+                : existing?.parentLoginEnabled ?? false,
             status: rec.status === 'inactive' ? 'inactive' : 'active',
           },
           { keepEmptyStrings: ['guardianEmail', 'guardianPhone', 'address'] }
@@ -1611,6 +1619,10 @@ export function applyInstituteMutation(
             baseSalary,
             allowances,
             deductions,
+            loginEnabled:
+              user.role === 'admin' && typeof rec.loginEnabled === 'boolean'
+                ? rec.loginEnabled
+                : existing?.loginEnabled ?? false,
             status: rec.status === 'on_leave' ? 'on_leave' : 'active',
           },
           { keepEmptyStrings: ['email', 'phone'] }

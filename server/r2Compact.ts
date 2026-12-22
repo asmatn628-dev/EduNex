@@ -4,6 +4,11 @@ import type {
   SeenReceipt,
   UserRole,
 } from '../src/types/school.ts';
+import {
+  type CompactSubTuple,
+  packSubscription,
+  unpackSubscription,
+} from '../src/utils/billingCompact.ts';
 import type { StoredPushSubscription, StoredUser } from './seedData.ts';
 
 export const R2_CHUNK_TARGET_BYTES = 1_500_000; // 1.5 MB target per chunk (10x safety margin under 15 MB limit)
@@ -105,6 +110,7 @@ export const SPEC_TEACHER: FieldSpec = [
   ['baseSalary', 'bs'],
   ['allowances', 'al'],
   ['deductions', 'dd'],
+  ['loginEnabled', 'le'],
   ['status', 'st'],
 ];
 
@@ -141,6 +147,8 @@ export const SPEC_STUDENT: FieldSpec = [
   ['guardianCaste', 'gca'],
   ['guardianMotherTongue', 'gm'],
   ['guardianAddress', 'ga'],
+  ['loginEnabled', 'le'],
+  ['parentLoginEnabled', 'ple'],
 ];
 
 export const SPEC_TIMETABLE: FieldSpec = [
@@ -661,7 +669,7 @@ export type CompactInstituteTuple = [
   tagline?: string | null,
   academicYear?: string | null,
   portalLoginAccess?: [0 | 1, 0 | 1, 0 | 1] | null, // [teacher, parent, student]
-  subscription?: Institute['subscription'] | null,
+  subscription?: CompactSubTuple | Institute['subscription'] | null,
 ];
 
 export function packInstituteMetaTuple(
@@ -675,7 +683,7 @@ export function packInstituteMetaTuple(
   const plaTuple: [0 | 1, 0 | 1, 0 | 1] | null = pla
     ? [pla.teacher ? 1 : 0, pla.parent ? 1 : 0, pla.student ? 1 : 0]
     : null;
-  const sub = inst.subscription || null;
+  const sub = inst.subscription ? packSubscription(inst.subscription) : null;
   const row: CompactInstituteTuple = [
     inst.name,
     inst.instituteType || 'School',
@@ -730,7 +738,7 @@ export function unpackInstituteMetaTuple(id: string, raw: CompactInstituteTuple)
             },
           }
         : {}),
-      ...(sub ? { subscription: sub } : {}),
+      ...(sub ? { subscription: unpackSubscription(sub) } : {}),
       createdAt: raw[6] || '',
     },
     counts: {

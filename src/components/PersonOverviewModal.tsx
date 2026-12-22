@@ -746,7 +746,16 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     {showStuTemp && (
                       <div className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2">
                         <div>
-                          <div className="font-semibold text-[#1E293B]">Student Login</div>
+                          <div className="font-semibold text-[#1E293B] flex items-center gap-2">
+                            <span>Student Login</span>
+                            <span
+                              className={`text-[10px] font-semibold ${
+                                stu.loginEnabled === true ? 'text-[#16A34A]' : 'text-[#526071]'
+                              }`}
+                            >
+                              {stu.loginEnabled === true ? 'Enabled' : 'Disabled'}
+                            </span>
+                          </div>
                           <div className="text-slate-600">
                             {stu.phone || stu.guardianPhone || 'No phone set'} · Temp password:{' '}
                             <code className="font-mono font-bold text-[#1B4332]">{stuTempPw}</code>
@@ -768,7 +777,16 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                     {showParTemp && (
                       <div className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2">
                         <div>
-                          <div className="font-semibold text-[#1E293B]">{relLabel} Login</div>
+                          <div className="font-semibold text-[#1E293B] flex items-center gap-2">
+                            <span>{relLabel} Login</span>
+                            <span
+                              className={`text-[10px] font-semibold ${
+                                stu.parentLoginEnabled === true ? 'text-[#16A34A]' : 'text-[#526071]'
+                              }`}
+                            >
+                              {stu.parentLoginEnabled === true ? 'Enabled' : 'Disabled'}
+                            </span>
+                          </div>
                           <div className="text-slate-600">
                             {stu.guardianPhone || stu.phone || 'No phone set'} · Temp password:{' '}
                             <code className="font-mono font-bold text-[#1B4332]">{parTempPw}</code>
@@ -1297,7 +1315,14 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                 <div className="rounded-2xl border border-[#1E293B]/10 bg-white p-4">
                   <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#1E293B]">
                     <KeyRound className="h-4 w-4 text-[#1B4332]" />
-                    Temporary Login Password
+                    <span>Temporary Login Password</span>
+                    <span
+                      className={`text-[10px] font-semibold ${
+                        tch.loginEnabled === true ? 'text-[#16A34A]' : 'text-[#526071]'
+                      }`}
+                    >
+                      {tch.loginEnabled === true ? 'Enabled' : 'Disabled'}
+                    </span>
                   </h3>
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2 text-xs">
                     <div>

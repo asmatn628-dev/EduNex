@@ -13,7 +13,6 @@ import {
   History,
   KeyRound,
   RefreshCw,
-  ShieldCheck,
   Upload,
 } from 'lucide-react';
 import type {
@@ -40,7 +39,6 @@ import type {
 } from '../services/notifications';
 import { FormModal } from './FormModal';
 import { BillingAndPlansPanel } from './BillingAndPlansPanel';
-import { normalizePortalLoginAccess, type NonAdminRole } from '../utils/portalAccess';
 
 interface AuditLogEntry {
   id: string;
@@ -779,174 +777,6 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
               </FormModal>
             </div>
           )}
-
-          {/* Portal Login Access (Default OFF for Teachers, Parents, and Students) */}
-          {isAdmin && (() => {
-            const access = normalizePortalLoginAccess(bundle.institute.portalLoginAccess);
-            const items: Array<{ key: NonAdminRole; label: string; desc: string }> = [
-              {
-                key: 'teacher',
-                label: 'Teacher Login',
-                desc: 'Allow teachers to sign in with their registered phone number.',
-              },
-              {
-                key: 'parent',
-                label: 'Parent Login',
-                desc: 'Allow parents and guardians to sign in and view child updates.',
-              },
-              {
-                key: 'student',
-                label: 'Student Login',
-                desc: 'Allow students to sign in to check homework, tests, and ID cards.',
-              },
-            ];
-            return (
-              <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-5 h-5 text-[#1B4332] mt-0.5 shrink-0" />
-                  <div>
-                    <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                      Portal Login Access
-                    </h2>
-                    <p className="text-xs text-[#526071] mt-0.5">
-                      Turn login on or off for each portal. Off by default for teachers, parents, and students.
-                    </p>
-                  </div>
-                </div>
-                <div className="space-y-2.5">
-                  {items.map((item) => {
-                    const enabled = access[item.key];
-                    return (
-                      <label
-                        key={item.key}
-                        className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 cursor-pointer transition-colors ${
-                          enabled
-                            ? 'border-[#1B4332]/30 bg-emerald-50/40'
-                            : 'border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6]/70'
-                        }`}
-                      >
-                        <div className="flex items-start gap-3 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={enabled}
-                            onChange={(e) => {
-                              const nextChecked = e.target.checked;
-                              onUpdateInstitute({
-                                portalLoginAccess: {
-                                  ...access,
-                                  [item.key]: nextChecked,
-                                },
-                              });
-                            }}
-                            className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold text-[#1E293B]">
-                              {item.label}
-                            </div>
-                            <div className="text-[11px] text-[#526071] mt-0.5">
-                              {item.desc}
-                            </div>
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-semibold shrink-0 pt-0.5 ${
-                            enabled ? 'text-[#16A34A]' : 'text-[#526071]'
-                          }`}
-                        >
-                          {enabled ? 'Enabled' : 'Off'}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* Portal Login Access (Default OFF for Teachers, Parents, and Students) */}
-          {isAdmin && (() => {
-            const access = normalizePortalLoginAccess(bundle.institute.portalLoginAccess);
-            const items: Array<{ key: NonAdminRole; label: string; desc: string }> = [
-              {
-                key: 'teacher',
-                label: 'Teacher Login',
-                desc: 'Allow teachers to sign in with their registered phone number.',
-              },
-              {
-                key: 'parent',
-                label: 'Parent Login',
-                desc: 'Allow parents and guardians to sign in and view child updates.',
-              },
-              {
-                key: 'student',
-                label: 'Student Login',
-                desc: 'Allow students to sign in to check homework, tests, and ID cards.',
-              },
-            ];
-            return (
-              <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-4">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-5 h-5 text-[#1B4332] mt-0.5 shrink-0" />
-                  <div>
-                    <h2 className="font-display text-lg font-semibold text-[#1E293B]">
-                      Portal Login Access
-                    </h2>
-                    <p className="text-xs text-[#526071] mt-0.5">
-                      Turn login on or off for each portal. Off by default for teachers, parents, and students.
-                    </p>
-                  </div>
-                </div>
-                <div className="space-y-2.5">
-                  {items.map((item) => {
-                    const enabled = access[item.key];
-                    return (
-                      <label
-                        key={item.key}
-                        className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 cursor-pointer transition-colors ${
-                          enabled
-                            ? 'border-[#1B4332]/30 bg-emerald-50/40'
-                            : 'border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6]/70'
-                        }`}
-                      >
-                        <div className="flex items-start gap-3 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={enabled}
-                            onChange={(e) => {
-                              const nextChecked = e.target.checked;
-                              onUpdateInstitute({
-                                portalLoginAccess: {
-                                  ...access,
-                                  [item.key]: nextChecked,
-                                },
-                              });
-                            }}
-                            className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold text-[#1E293B]">
-                              {item.label}
-                            </div>
-                            <div className="text-[11px] text-[#526071] mt-0.5">
-                              {item.desc}
-                            </div>
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-semibold shrink-0 pt-0.5 ${
-                            enabled ? 'text-[#16A34A]' : 'text-[#526071]'
-                          }`}
-                        >
-                          {enabled ? 'Enabled' : 'Off'}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })()}
 
           {/* Campus Summary Card */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-6 space-y-3">

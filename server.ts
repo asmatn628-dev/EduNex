@@ -66,7 +66,7 @@ import type {
 import {
   DEFAULT_PORTAL_LOGIN_ACCESS,
   getLoginDisabledMessage,
-  isRoleLoginEnabled,
+  isAccountLoginEnabled,
 } from './src/utils/portalAccess.ts';
 import {
   extractYearMonth,
@@ -85,6 +85,7 @@ import {
   consumeInstituteAiScanCredit,
   createBillingRequest,
   getBillingRequestById,
+  getBillingStateSnapshot,
   getOwnerInstituteDetails,
   getPlatformBillingConfig,
   isSuperAdminEmail,
@@ -100,6 +101,21 @@ import {
   isProDesignActive,
   normalizeSubscription,
 } from './src/utils/billing.ts';
+import {
+  CODE_TO_CYCLE,
+  CODE_TO_METHOD,
+  CODE_TO_PLAN,
+  packBillingConfig,
+  packBillingRequest,
+  packBillingRequestsTable,
+  packInstituteSummaryTable,
+  packOverviewStats,
+  packSubscription,
+  unpackBillingConfig,
+  type CompactBillingConfig,
+  type CompactBillingMeResponse,
+  type CompactSuperAdminOverviewResponse,
+} from './src/utils/billingCompact.ts';
 import type {
   BillingCycle,
   BillingRequestStatus,
@@ -574,8 +590,14 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
       payload.role === user.role
     ) {
       if (user.role !== 'admin') {
-        const inst = await getInstituteMetaOnly(user.instituteId);
-        if (!isRoleLoginEnabled(inst, user.role)) {
+        const snap = await loadInstituteSnapshot(user.instituteId);
+        const allowed = snap
+          ? isAccountLoginEnabled(user, {
+              students: snap.bucket.students,
+              teachers: snap.bucket.teachers,
+            })
+          : false;
+        if (!allowed) {
           clearSessionCookie(req, res);
           res.status(403).json({
             error: getLoginDisabledMessage(user.role),
@@ -1059,9 +1081,23 @@ export function createApiApp() {
       return;
     }
 
-    const enabledChoices = uniqueChoices.filter((c) =>
-      isRoleLoginEnabled(c.institute, c.user.role)
-    );
+    const enabledChoices: Array<{ user: StoredUser; institute: Institute }> = [];
+    for (const choice of uniqueChoices) {
+      if (choice.user.role === 'admin') {
+        enabledChoices.push(choice);
+        continue;
+      }
+      const snap = await loadInstituteSnapshot(choice.institute.id);
+      if (
+        snap &&
+        isAccountLoginEnabled(choice.user, {
+          students: snap.bucket.students,
+          teachers: snap.bucket.teachers,
+        })
+      ) {
+        enabledChoices.push(choice);
+      }
+    }
     if (enabledChoices.length === 0) {
       const blockedRole = uniqueChoices[0].user.role;
       res.status(403).json({
@@ -1135,12 +1171,21 @@ export function createApiApp() {
       res.status(404).json({ error: 'Institute workspace or user account not found.' });
       return;
     }
-    if (!isRoleLoginEnabled(institute, matchedUser.role)) {
-      res.status(403).json({
-        error: getLoginDisabledMessage(matchedUser.role),
-        code: 'PORTAL_LOGIN_DISABLED',
-      });
-      return;
+    if (matchedUser.role !== 'admin') {
+      const snap = await loadInstituteSnapshot(chosen.instituteId);
+      const allowed = snap
+        ? isAccountLoginEnabled(matchedUser, {
+            students: snap.bucket.students,
+            teachers: snap.bucket.teachers,
+          })
+        : false;
+      if (!allowed) {
+        res.status(403).json({
+          error: getLoginDisabledMessage(matchedUser.role),
+          code: 'PORTAL_LOGIN_DISABLED',
+        });
+        return;
+      }
     }
 
     const googleVerified = Boolean(payload.googleVerified);
@@ -1397,7 +1442,13 @@ export function createApiApp() {
       res.status(403).json({ error: 'Account is not registered or authorized for this institute.' });
       return;
     }
-    if (matchedUser.role !== 'admin' && !isRoleLoginEnabled(snap.bucket.institute, matchedUser.role)) {
+    if (
+      matchedUser.role !== 'admin' &&
+      !isAccountLoginEnabled(matchedUser, {
+        students: snap.bucket.students,
+        teachers: snap.bucket.teachers,
+      })
+    ) {
       res.status(403).json({
         error: getLoginDisabledMessage(matchedUser.role),
         code: 'PORTAL_LOGIN_DISABLED',
@@ -1492,14 +1543,23 @@ export function createApiApp() {
         return;
       }
       const institute = await getInstituteMetaOnly(user.instituteId);
-      if (user.role !== 'admin' && !isRoleLoginEnabled(institute, user.role)) {
-        clearSessionCookie(req, res);
-        res.json({
-          authenticated: false,
-          code: 'PORTAL_LOGIN_DISABLED',
-          error: getLoginDisabledMessage(user.role),
-        });
-        return;
+      if (user.role !== 'admin') {
+        const snap = await loadInstituteSnapshot(user.instituteId);
+        const allowed = snap
+          ? isAccountLoginEnabled(user, {
+              students: snap.bucket.students,
+              teachers: snap.bucket.teachers,
+            })
+          : false;
+        if (!allowed) {
+          clearSessionCookie(req, res);
+          res.json({
+            authenticated: false,
+            code: 'PORTAL_LOGIN_DISABLED',
+            error: getLoginDisabledMessage(user.role),
+          });
+          return;
+        }
       }
       const googleVerified = Boolean(payload.googleVerified);
       const refreshedToken = issueSessionToken(user, {
@@ -1662,12 +1722,21 @@ export function createApiApp() {
       res.status(404).json({ error: 'Target institute account not found.' });
       return;
     }
-    if (!isRoleLoginEnabled(institute, targetUser.role)) {
-      res.status(403).json({
-        error: getLoginDisabledMessage(targetUser.role),
-        code: 'PORTAL_LOGIN_DISABLED',
-      });
-      return;
+    if (targetUser.role !== 'admin') {
+      const snap = await loadInstituteSnapshot(target.instituteId);
+      const allowed = snap
+        ? isAccountLoginEnabled(targetUser, {
+            students: snap.bucket.students,
+            teachers: snap.bucket.teachers,
+          })
+        : false;
+      if (!allowed) {
+        res.status(403).json({
+          error: getLoginDisabledMessage(targetUser.role),
+          code: 'PORTAL_LOGIN_DISABLED',
+        });
+        return;
+      }
     }
     const token = issueSessionToken(targetUser);
     setSessionCookie(req, res, token);
@@ -2755,14 +2824,17 @@ export function createApiApp() {
           })
           .filter((s) => s.name.length > 0);
 
-        const snap = await loadInstituteSnapshot(user.instituteId);
+        const [snap, billingConfig] = await Promise.all([
+          loadInstituteSnapshot(user.instituteId),
+          getPlatformBillingConfig(),
+        ]);
         if (!snap) {
           res.status(404).json({ error: 'Institute workspace not found.' });
           return;
         }
         const currentSub = normalizeSubscription(
           snap.bucket.institute.subscription,
-          getPlatformBillingConfig(),
+          billingConfig,
         );
         if (currentSub.aiScanCredits < 1) {
           res.status(402).json({
@@ -2810,33 +2882,67 @@ export function createApiApp() {
   );
 
   // ── Subscription Plans, Add-Ons & Manual PKR Billing ────────────────────────
-  app.get('/api/billing/catalog', (_req, res) => {
-    const config = getPlatformBillingConfig();
-    res.json({ config });
+  app.get('/api/billing/catalog', async (req, res) => {
+    try {
+      const config = await getPlatformBillingConfig();
+      if (req.query.compact === '1') {
+        res.json({ c: packBillingConfig(config) });
+        return;
+      }
+      res.json({ config });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load billing catalog.',
+      });
+    }
   });
 
   app.get('/api/billing/me', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const user = req.authUser!;
-      const config = getPlatformBillingConfig();
-      const snap = await loadInstituteSnapshot(user.instituteId);
+      const [billingSnap, snap] = await Promise.all([
+        getBillingStateSnapshot(
+          user.role === 'admin' ? { instituteId: user.instituteId } : undefined,
+        ),
+        loadInstituteSnapshot(user.instituteId),
+      ]);
       if (!snap) {
         res.status(404).json({ error: 'Institute workspace not found.' });
         return;
       }
+      const config = billingSnap.config;
       const subscription = normalizeSubscription(snap.bucket.institute.subscription, config);
       const studentCount = snap.bucket.students.length;
-      const requests =
-        user.role === 'admin' ? listBillingRequests({ instituteId: user.instituteId }) : [];
+      const requests = user.role === 'admin' ? billingSnap.requests : [];
+      const effectiveStudentLimit = getEffectiveStudentLimit(subscription, Date.now(), config);
+      const proDesignActive = isProDesignActive(subscription);
+      const expiredPaid = isExpiredPaidPlan(subscription);
+      const isSuperAdmin = isVerifiedSuperAdminRequest(user, req.authTokenPayload);
+
+      if (req.query.compact === '1') {
+        const payload: CompactBillingMeResponse = {
+          c: packBillingConfig(config),
+          s: packSubscription(subscription, config),
+          n: studentCount,
+          l: effectiveStudentLimit,
+          pd: proDesignActive ? 1 : 0,
+          ex: expiredPaid ? 1 : 0,
+          rq: packBillingRequestsTable(requests),
+          sa: isSuperAdmin ? 1 : 0,
+        };
+        res.json(payload);
+        return;
+      }
+
       res.json({
         config,
         subscription,
         studentCount,
-        effectiveStudentLimit: getEffectiveStudentLimit(subscription, Date.now(), config),
-        proDesignActive: isProDesignActive(subscription),
-        isExpiredPaidPlan: isExpiredPaidPlan(subscription),
+        effectiveStudentLimit,
+        proDesignActive,
+        isExpiredPaidPlan: expiredPaid,
         requests,
-        isSuperAdmin: isVerifiedSuperAdminRequest(user, req.authTokenPayload),
+        isSuperAdmin,
       });
     } catch (err) {
       res.status(500).json({
@@ -2857,42 +2963,35 @@ export function createApiApp() {
         res.status(404).json({ error: 'Institute workspace not found.' });
         return;
       }
-      const body = (req.body || {}) as {
-        planId?: unknown;
-        billingCycle?: unknown;
-        smsPackId?: unknown;
-        includeProDesign?: unknown;
-        aiScanPackId?: unknown;
-        paymentMethod?: unknown;
-        transactionRef?: unknown;
-        senderName?: unknown;
-        senderPhone?: unknown;
-        note?: unknown;
-        proofKey?: unknown;
-        proofMimeType?: unknown;
-        proofFileName?: unknown;
-      };
+      const body = (req.body || {}) as Record<string, unknown>;
+      const compactMode = req.query.compact === '1';
 
       const validPaidPlans = new Set(['standard', 'growth', 'unlimited']);
-      const planIdRaw = typeof body.planId === 'string' ? body.planId.trim() : '';
+      const rawPlan = typeof body.p === 'string' ? CODE_TO_PLAN[body.p] || body.p : body.planId;
+      const planIdRaw = typeof rawPlan === 'string' ? rawPlan.trim() : '';
       const planId = validPaidPlans.has(planIdRaw)
         ? (planIdRaw as Exclude<PlanId, 'free'>)
         : null;
 
       const validCycles = new Set(['none', '3m', '6m', '12m']);
-      const cycleRaw = typeof body.billingCycle === 'string' ? body.billingCycle.trim() : '3m';
+      const rawCycle =
+        typeof body.cy === 'string' ? CODE_TO_CYCLE[body.cy] || body.cy : body.billingCycle;
+      const cycleRaw = typeof rawCycle === 'string' ? rawCycle.trim() : '3m';
       const billingCycle = (validCycles.has(cycleRaw) ? cycleRaw : '3m') as BillingCycle;
 
       const validMethods = new Set(['jazzcash', 'easypaisa', 'bank']);
-      const methodRaw = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim() : '';
+      const rawMethod =
+        typeof body.m === 'string' ? CODE_TO_METHOD[body.m] || body.m : body.paymentMethod;
+      const methodRaw = typeof rawMethod === 'string' ? rawMethod.trim() : '';
       if (!validMethods.has(methodRaw)) {
         res.status(400).json({ error: 'Select a valid payment method (JazzCash, EasyPaisa, or Bank).' });
         return;
       }
 
+      const rawProofKey = body.pk ?? body.proofKey;
       let proofKey: string | undefined;
-      if (typeof body.proofKey === 'string' && body.proofKey.trim()) {
-        const candidate = body.proofKey.trim();
+      if (typeof rawProofKey === 'string' && rawProofKey.trim()) {
+        const candidate = rawProofKey.trim();
         const parts = candidate.split('/');
         if (
           !isKeyOwnedByInstitute(candidate, user.instituteId) ||
@@ -2905,6 +3004,16 @@ export function createApiApp() {
         proofKey = candidate;
       }
 
+      const smsRaw = body.sm ?? body.smsPackId;
+      const aiRaw = body.ai ?? body.aiScanPackId;
+      const pdRaw = body.pd ?? body.includeProDesign;
+      const txRaw = body.t ?? body.transactionRef;
+      const rnRaw = body.rn ?? body.senderName;
+      const rpRaw = body.rp ?? body.senderPhone;
+      const nRaw = body.n ?? body.note;
+      const pmRaw = body.pm ?? body.proofMimeType;
+      const pfRaw = body.pf ?? body.proofFileName;
+
       const request = await createBillingRequest({
         instituteId: user.instituteId,
         instituteName: snap.bucket.institute.name,
@@ -2915,26 +3024,29 @@ export function createApiApp() {
         quoteInput: {
           planId,
           billingCycle,
-          smsPackId: typeof body.smsPackId === 'string' && body.smsPackId.trim() ? body.smsPackId.trim() : null,
-          includeProDesign: Boolean(body.includeProDesign),
-          aiScanPackId:
-            typeof body.aiScanPackId === 'string' && body.aiScanPackId.trim()
-              ? body.aiScanPackId.trim()
-              : null,
+          smsPackId: typeof smsRaw === 'string' && smsRaw.trim() ? smsRaw.trim() : null,
+          includeProDesign: pdRaw === true || pdRaw === 1,
+          aiScanPackId: typeof aiRaw === 'string' && aiRaw.trim() ? aiRaw.trim() : null,
         },
         paymentMethod: methodRaw as PaymentMethod,
-        transactionRef: typeof body.transactionRef === 'string' ? body.transactionRef : '',
-        senderName: typeof body.senderName === 'string' ? body.senderName : '',
-        senderPhone: typeof body.senderPhone === 'string' ? body.senderPhone : undefined,
-        note: typeof body.note === 'string' ? body.note : undefined,
+        transactionRef: typeof txRaw === 'string' ? txRaw : '',
+        senderName: typeof rnRaw === 'string' ? rnRaw : '',
+        senderPhone: typeof rpRaw === 'string' ? rpRaw : undefined,
+        note: typeof nRaw === 'string' ? nRaw : undefined,
         proofKey,
-        proofMimeType: typeof body.proofMimeType === 'string' ? body.proofMimeType : undefined,
-        proofFileName: typeof body.proofFileName === 'string' ? body.proofFileName : undefined,
+        proofMimeType: typeof pmRaw === 'string' ? pmRaw : undefined,
+        proofFileName: typeof pfRaw === 'string' ? pfRaw : undefined,
       });
+
+      if (compactMode) {
+        // Return only the newly created record (0 extra reads, minimal payload)
+        res.status(201).json({ r: packBillingRequest(request) });
+        return;
+      }
 
       res.status(201).json({
         request,
-        requests: listBillingRequests({ instituteId: user.instituteId }),
+        requests: await listBillingRequests({ instituteId: user.instituteId }),
       });
     } catch (err) {
       res.status(400).json({
@@ -2951,6 +3063,18 @@ export function createApiApp() {
       const filteredRequests = validStatuses.includes(statusFilter as BillingRequestStatus)
         ? overview.requests.filter((r) => r.status === statusFilter)
         : overview.requests;
+
+      if (req.query.compact === '1') {
+        const payload: CompactSuperAdminOverviewResponse = {
+          st: packOverviewStats(overview.stats),
+          c: packBillingConfig(overview.config),
+          rq: packBillingRequestsTable(filteredRequests),
+          ins: packInstituteSummaryTable(overview.institutes, overview.config),
+        };
+        res.json(payload);
+        return;
+      }
+
       res.json({
         ...overview,
         requests: filteredRequests,
@@ -2964,7 +3088,7 @@ export function createApiApp() {
 
   app.get('/api/super-admin/billing/proof/:requestId', requireSuperAdmin, async (req: AuthedRequest, res) => {
     try {
-      const request = getBillingRequestById(String(req.params.requestId || ''));
+      const request = await getBillingRequestById(String(req.params.requestId || ''));
       if (!request || !request.proofKey) {
         res.status(404).json({ error: 'Receipt proof not found for this request.' });
         return;
@@ -3029,6 +3153,13 @@ export function createApiApp() {
         reviewer.email,
         reviewer.id,
       );
+      if (req.query.compact === '1') {
+        res.json({
+          r: packBillingRequest(result.request),
+          s: packSubscription(result.subscription),
+        });
+        return;
+      }
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -3040,12 +3171,18 @@ export function createApiApp() {
   app.post('/api/super-admin/billing/requests/:requestId/reject', requireSuperAdmin, async (req: AuthedRequest, res) => {
     try {
       const reviewer = req.authUser!;
-      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const body = (req.body || {}) as { reason?: unknown; rr?: unknown };
+      const reasonRaw = body.rr ?? body.reason;
+      const reason = typeof reasonRaw === 'string' ? reasonRaw : '';
       const request = await rejectBillingRequest(
         String(req.params.requestId || ''),
         reason,
         reviewer.email,
       );
+      if (req.query.compact === '1') {
+        res.json({ r: packBillingRequest(request) });
+        return;
+      }
       res.json({ request });
     } catch (err) {
       res.status(400).json({
@@ -3063,6 +3200,12 @@ export function createApiApp() {
         return;
       }
       const body = (req.body || {}) as {
+        p?: string;
+        sl?: number | null;
+        ex?: string | null;
+        pe?: string | null;
+        sd?: number;
+        ad?: number;
         planId?: PlanId;
         studentLimit?: number | null;
         expiresAt?: string | null;
@@ -3072,19 +3215,27 @@ export function createApiApp() {
         aiScanCredits?: number;
         aiScanCreditsDelta?: number;
       };
+      const planId =
+        typeof body.p === 'string'
+          ? (CODE_TO_PLAN[body.p] || body.p) as PlanId
+          : body.planId;
       const subscription = await overrideInstituteSubscription({
         instituteId,
         reviewedByEmail: reviewer.email,
         reviewedByUserId: reviewer.id,
-        planId: body.planId,
-        studentLimit: body.studentLimit,
-        expiresAt: body.expiresAt,
-        proDesignExpiresAt: body.proDesignExpiresAt,
+        planId,
+        studentLimit: body.sl !== undefined ? body.sl : body.studentLimit,
+        expiresAt: body.ex !== undefined ? body.ex : body.expiresAt,
+        proDesignExpiresAt: body.pe !== undefined ? body.pe : body.proDesignExpiresAt,
         smsCredits: body.smsCredits,
-        smsCreditsDelta: body.smsCreditsDelta,
+        smsCreditsDelta: body.sd !== undefined ? body.sd : body.smsCreditsDelta,
         aiScanCredits: body.aiScanCredits,
-        aiScanCreditsDelta: body.aiScanCreditsDelta,
+        aiScanCreditsDelta: body.ad !== undefined ? body.ad : body.aiScanCreditsDelta,
       });
+      if (req.query.compact === '1') {
+        res.json({ s: packSubscription(subscription) });
+        return;
+      }
       res.json({ subscription });
     } catch (err) {
       res.status(400).json({
@@ -3096,7 +3247,16 @@ export function createApiApp() {
   app.put('/api/super-admin/billing/config', requireSuperAdmin, async (req: AuthedRequest, res) => {
     try {
       const reviewer = req.authUser!;
-      const config = await updatePlatformBillingConfig(req.body || {}, reviewer.email);
+      const rawBody = (req.body || {}) as Record<string, unknown>;
+      const patch =
+        'fl' in rawBody && Array.isArray(rawBody.p)
+          ? unpackBillingConfig(rawBody as unknown as CompactBillingConfig)
+          : rawBody;
+      const config = await updatePlatformBillingConfig(patch, reviewer.email);
+      if (req.query.compact === '1') {
+        res.json({ c: packBillingConfig(config) });
+        return;
+      }
       res.json({ config });
     } catch (err) {
       res.status(400).json({

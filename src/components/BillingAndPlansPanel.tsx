@@ -19,6 +19,7 @@ import {
 import type {
   BillingCycle,
   BillingPaymentRequest,
+  BillingRequestStatus,
   InstituteSubscription,
   PaymentMethod,
   PlanId,
@@ -35,17 +36,17 @@ import {
   isProDesignActive,
   normalizeSubscription,
 } from '../utils/billing';
-
-interface BillingMeResponse {
-  config: PlatformBillingConfig;
-  subscription: InstituteSubscription;
-  studentCount: number;
-  effectiveStudentLimit: number | null;
-  proDesignActive: boolean;
-  isExpiredPaidPlan: boolean;
-  requests: BillingPaymentRequest[];
-  isSuperAdmin: boolean;
-}
+import {
+  CYCLE_TO_CODE,
+  METHOD_TO_CODE,
+  PLAN_TO_CODE,
+  unpackBillingConfig,
+  unpackBillingRequest,
+  unpackBillingRequestsTable,
+  unpackSubscription,
+  type CompactBillingMeResponse,
+  type CompactBillingRequest,
+} from '../utils/billingCompact';
 
 interface BillingAndPlansPanelProps {
   token: string | null;
@@ -123,7 +124,9 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<'all' | BillingRequestStatus>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const proofFormRef = useRef<HTMLFormElement | null>(null);
 
   const onSubscriptionSyncRef = useRef(onSubscriptionSync);
   useEffect(() => {
@@ -140,21 +143,22 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch('/api/billing/me', { headers: authHeaders });
-      const data = (await res.json().catch(() => ({}))) as Partial<BillingMeResponse> & {
+      const res = await fetch('/api/billing/me?compact=1', { headers: authHeaders });
+      const data = (await res.json().catch(() => ({}))) as Partial<CompactBillingMeResponse> & {
         error?: string;
       };
-      if (!res.ok || !data.config || !data.subscription) {
+      if (!res.ok || !data.c || !data.s) {
         throw new Error(data.error || 'Unable to load plan and billing details.');
       }
-      setConfig(data.config);
-      setSubscription(data.subscription);
-      setStudentCount((prev) =>
-        typeof data.studentCount === 'number' ? data.studentCount : prev,
-      );
-      setRequests(Array.isArray(data.requests) ? data.requests : []);
-      setIsSuperAdmin(Boolean(data.isSuperAdmin));
-      onSubscriptionSyncRef.current?.(data.subscription);
+      const nextConfig = unpackBillingConfig(data.c);
+      const nextSub = unpackSubscription(data.s, nextConfig);
+      const nextReqs = unpackBillingRequestsTable(data.rq, nextConfig);
+      setConfig(nextConfig);
+      setSubscription(nextSub);
+      setStudentCount((prev) => (typeof data.n === 'number' ? data.n : prev));
+      setRequests(nextReqs);
+      setIsSuperAdmin(data.sa === 1);
+      onSubscriptionSyncRef.current?.(nextSub);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load billing information.');
     } finally {
@@ -199,6 +203,51 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     effectiveLimit && effectiveLimit > 0
       ? Math.min(100, Math.round((studentCount / effectiveLimit) * 100))
       : 0;
+
+  const requestCounts = useMemo(() => {
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    for (const r of requests) {
+      if (r.status === 'pending') pending += 1;
+      else if (r.status === 'approved') approved += 1;
+      else if (r.status === 'rejected') rejected += 1;
+    }
+    return { all: requests.length, pending, approved, rejected };
+  }, [requests]);
+
+  const latestRejected = useMemo(
+    () => requests.find((r) => r.status === 'rejected') || null,
+    [requests],
+  );
+
+  const visibleRequests = useMemo(
+    () =>
+      historyFilter === 'all'
+        ? requests
+        : requests.filter((r) => r.status === historyFilter),
+    [requests, historyFilter],
+  );
+
+  const handlePrefillResubmit = (req: BillingPaymentRequest) => {
+    setSelectedPlan(req.quote.planId);
+    if (req.quote.billingCycle !== 'none') {
+      setSelectedCycle(req.quote.billingCycle);
+    }
+    setSelectedSmsPackId(req.quote.smsPackId);
+    setIncludeProDesign(req.quote.includeProDesign);
+    setSelectedAiPackId(req.quote.aiScanPackId);
+    setPaymentMethod(req.paymentMethod);
+    setTransactionRef(req.transactionRef);
+    setSenderName(req.senderName);
+    setSenderPhone(req.senderPhone || '');
+    setProofKey('');
+    setProofFileName('');
+    setProofMimeType('');
+    setFormError(null);
+    setFormSuccess(null);
+    proofFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const handleCopy = async (label: string, value: string) => {
     try {
@@ -260,37 +309,41 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/billing/requests', {
+      const cycleToSend = selectedPlan || includeProDesign ? selectedCycle : 'none';
+      const compactBody: Record<string, unknown> = {
+        cy: CYCLE_TO_CODE[cycleToSend],
+        m: METHOD_TO_CODE[paymentMethod],
+        t: transactionRef.trim(),
+        rn: senderName.trim(),
+      };
+      if (selectedPlan) compactBody.p = PLAN_TO_CODE[selectedPlan];
+      if (selectedSmsPackId) compactBody.sm = selectedSmsPackId;
+      if (includeProDesign) compactBody.pd = 1;
+      if (selectedAiPackId) compactBody.ai = selectedAiPackId;
+      if (senderPhone.trim()) compactBody.rp = senderPhone.trim();
+      if (note.trim()) compactBody.n = note.trim();
+      if (proofKey) compactBody.pk = proofKey;
+      if (proofMimeType) compactBody.pm = proofMimeType;
+      if (proofFileName) compactBody.pf = proofFileName;
+
+      const res = await fetch('/api/billing/requests?compact=1', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
         },
-        body: JSON.stringify({
-          planId: selectedPlan,
-          billingCycle: selectedPlan || includeProDesign ? selectedCycle : 'none',
-          smsPackId: selectedSmsPackId,
-          includeProDesign,
-          aiScanPackId: selectedAiPackId,
-          paymentMethod,
-          transactionRef: transactionRef.trim(),
-          senderName: senderName.trim(),
-          senderPhone: senderPhone.trim() || undefined,
-          note: note.trim() || undefined,
-          proofKey: proofKey || undefined,
-          proofMimeType: proofMimeType || undefined,
-          proofFileName: proofFileName || undefined,
-        }),
+        body: JSON.stringify(compactBody),
       });
       const data = (await res.json().catch(() => ({}))) as {
-        requests?: BillingPaymentRequest[];
+        r?: CompactBillingRequest;
         error?: string;
       };
       if (!res.ok) {
         throw new Error(data.error || 'Could not submit payment request.');
       }
-      if (Array.isArray(data.requests)) {
-        setRequests(data.requests);
+      if (data.r) {
+        const created = unpackBillingRequest(data.r, config);
+        setRequests((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
       } else {
         await fetchBillingState();
       }
@@ -455,6 +508,34 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
             student, attendance, grade, and fee records remain readable and editable. Select a higher
             plan below to keep admitting new students.
           </div>
+        </div>
+      )}
+
+      {/* Prominent rejected request banner */}
+      {latestRejected && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-950 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-semibold">
+                Payment request rejected ({formatPkr(latestRejected.quote.totalAmountPkr)} · TID{' '}
+                <span className="font-mono">{latestRejected.transactionRef}</span>)
+              </div>
+              {latestRejected.rejectionReason && (
+                <div className="text-red-800">Reason: {latestRejected.rejectionReason}</div>
+              )}
+              <div className="text-[11px] text-red-700">
+                {requestCounts.rejected} rejected request{requestCounts.rejected === 1 ? '' : 's'} kept in Payment History below.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => handlePrefillResubmit(latestRejected)}
+            className="whitespace-nowrap shrink-0 rounded-lg border border-red-300 bg-white hover:bg-red-100 px-3 py-1.5 text-xs font-semibold text-red-800"
+          >
+            Fix &amp; Resubmit
+          </button>
         </div>
       )}
 
@@ -848,6 +929,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
         {/* Manual Proof Submission Form */}
         <form
+          ref={proofFormRef}
           onSubmit={(e) => void handleSubmitRequest(e)}
           className="xl:col-span-7 rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-4"
         >
@@ -991,21 +1073,47 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
       {/* Billing History */}
       <div className="rounded-xl border border-[#E5DFD3] bg-white overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E5DFD3] flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
           <div>
             <h4 className="font-display text-base font-semibold text-[#1E293B]">
-              Payment History
+              Payment History ({requestCounts.all})
             </h4>
             <p className="text-xs text-[#526071]">
-              Track verification status for your submitted JazzCash, EasyPaisa, and Bank proofs.
+              All pending, approved, and rejected JazzCash, EasyPaisa, and Bank proofs stay recorded here.
             </p>
           </div>
+          {requests.length > 0 && (
+            <div className="inline-flex flex-wrap rounded-xl bg-[#F3EFE6] p-1 gap-0.5">
+              {(
+                [
+                  { id: 'all', label: `All (${requestCounts.all})` },
+                  { id: 'pending', label: `Pending (${requestCounts.pending})` },
+                  { id: 'approved', label: `Approved (${requestCounts.approved})` },
+                  { id: 'rejected', label: `Rejected (${requestCounts.rejected})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setHistoryFilter(tab.id)}
+                  className={`whitespace-nowrap px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                    historyFilter === tab.id
+                      ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
+                      : 'text-[#526071] hover:text-[#1E293B]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {requests.length === 0 ? (
+        {visibleRequests.length === 0 ? (
           <div className="p-8 text-center text-sm text-[#526071]">
-            No payment requests submitted yet. Your Free Starter plan includes up to{' '}
-            {config.freeStudentLimit} students with no expiry.
+            {requests.length === 0
+              ? `No payment requests submitted yet. Your Free Starter plan includes up to ${config.freeStudentLimit} students with no expiry.`
+              : `No ${historyFilter} payment requests found.`}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1017,10 +1125,11 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                   <th className="px-4 py-3 whitespace-nowrap">Method / TID</th>
                   <th className="px-4 py-3 whitespace-nowrap text-right">Amount</th>
                   <th className="px-4 py-3 whitespace-nowrap">Status</th>
+                  <th className="px-4 py-3 whitespace-nowrap text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5DFD3]">
-                {requests.map((req) => (
+                {visibleRequests.map((req) => (
                   <tr key={req.id} className="hover:bg-[#FAF8F4]/70">
                     <td className="px-4 py-3 whitespace-nowrap font-mono tabular-nums text-[#526071]">
                       {formatDateShort(req.createdAt)}
@@ -1030,6 +1139,11 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                       {req.status === 'rejected' && req.rejectionReason && (
                         <div className="text-[11px] text-red-700 mt-0.5">
                           Reason: {req.rejectionReason}
+                        </div>
+                      )}
+                      {req.reviewedAt && (
+                        <div className="text-[10px] text-[#526071] mt-0.5">
+                          Reviewed {formatDateShort(req.reviewedAt)}
                         </div>
                       )}
                     </td>
@@ -1056,6 +1170,19 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                       >
                         {req.status}
                       </span>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap text-right">
+                      {req.status === 'rejected' ? (
+                        <button
+                          type="button"
+                          onClick={() => handlePrefillResubmit(req)}
+                          className="rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 px-2.5 py-1 text-[11px] font-semibold text-red-700"
+                        >
+                          Resubmit
+                        </button>
+                      ) : (
+                        <span className="text-[#94A3B8]">—</span>
+                      )}
                     </td>
                   </tr>
                 ))}

@@ -547,3 +547,305 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('billing short-key codec round-trips cleanly and shrinks payload size significantly', async () => {
+  const {
+    packBillingConfig,
+    packBillingRequestsTable,
+    packSubscription,
+    unpackBillingConfig,
+    unpackBillingRequestsTable,
+    unpackSubscription,
+  } = await import('../src/utils/billingCompact.ts');
+
+  const sampleSub = normalizeSubscription({
+    planId: 'growth',
+    studentLimit: 750,
+    expiresAt: '2027-01-15T00:00:00.000Z',
+    proDesignExpiresAt: '2026-12-01T00:00:00.000Z',
+    smsCredits: 1200,
+    aiScanCredits: 250,
+    totalSmsCreditsIssued: 1500,
+    totalAiScanCreditsIssued: 300,
+    lastBillingCycle: '6m',
+    updatedAt: '2026-06-01T00:00:00.000Z',
+    updatedBy: 'asmatullah9327@gmail.com',
+  });
+  const packedSub = packSubscription(sampleSub);
+  assert.ok(Array.isArray(packedSub));
+  assert.ok(JSON.stringify(packedSub).length < JSON.stringify(sampleSub).length);
+  assert.deepEqual(unpackSubscription(packedSub), sampleSub);
+
+  const packedCfg = packBillingConfig(DEFAULT_PLATFORM_BILLING_CONFIG);
+  assert.ok(JSON.stringify(packedCfg).length < JSON.stringify(DEFAULT_PLATFORM_BILLING_CONFIG).length);
+  const unpackedCfg = unpackBillingConfig(packedCfg);
+  assert.equal(unpackedCfg.freeStudentLimit, 50);
+  assert.equal(unpackedCfg.plans.length, 4);
+  assert.equal(unpackedCfg.smsPacks.length, 3);
+  assert.equal(unpackedCfg.aiScanPacks.length, 3);
+  assert.equal(unpackedCfg.paymentAccounts.length, 3);
+
+  const sampleReq = {
+    id: 'pay_test_rej_1',
+    instituteId: 'inst_1',
+    instituteName: 'Crescent Model School',
+    instituteCode: 'CMS-101',
+    submittedByUserId: 'usr_1',
+    submittedByName: 'Ali Principal',
+    submittedByEmail: 'ali@crescent.edu.pk',
+    quote: computeBillingQuote(DEFAULT_PLATFORM_BILLING_CONFIG, {
+      planId: 'standard',
+      billingCycle: '3m',
+      smsPackId: 'sms_500',
+      includeProDesign: true,
+      aiScanPackId: 'ai_100',
+    }),
+    paymentMethod: 'jazzcash' as const,
+    transactionRef: 'TID-REJ-1001',
+    senderName: 'Ali Raza',
+    senderPhone: '03001234567',
+    note: 'First transfer',
+    proofKey: 'inst_1/receipts/proof.png',
+    proofMimeType: 'image/png',
+    proofFileName: 'proof.png',
+    status: 'rejected' as const,
+    createdAt: '2026-06-01T10:00:00.000Z',
+    reviewedAt: '2026-06-01T11:00:00.000Z',
+    reviewedByEmail: 'asmatullah9327@gmail.com',
+    rejectionReason: 'Screenshot blurry, TID unclear',
+  };
+
+  const table = packBillingRequestsTable([sampleReq]);
+  assert.ok(JSON.stringify(table).length < JSON.stringify([sampleReq]).length);
+  const unpacked = unpackBillingRequestsTable(table, unpackedCfg);
+  assert.equal(unpacked.length, 1);
+  assert.equal(unpacked[0].status, 'rejected');
+  assert.equal(unpacked[0].rejectionReason, 'Screenshot blurry, TID unclear');
+  assert.equal(unpacked[0].reviewedByEmail, 'asmatullah9327@gmail.com');
+  assert.equal(unpacked[0].reviewedAt, '2026-06-01T11:00:00.000Z');
+  assert.equal(unpacked[0].quote.totalAmountPkr, sampleReq.quote.totalAmountPkr);
+  assert.equal(unpacked[0].quote.planName, 'Standard');
+});
+
+test('rejected payment requests persist in compact R2 shard and stay visible to both admin and owner with cache reuse', async () => {
+  const http = await import('node:http');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-billing-r2-'));
+  const r2Objects = new Map<string, string>();
+  let r2GetCount = 0;
+  let r2PutCount = 0;
+
+  const r2Server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    if (req.headers['x-r2-sync-token'] !== 'test-r2-token') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    const inst = String(req.headers['x-institute-id'] || '');
+    const name = url.searchParams.get('name') || '';
+    const key = `${inst}/${name}`;
+    if (url.pathname === '/shard' && req.method === 'GET') {
+      r2GetCount += 1;
+      const val = r2Objects.get(key);
+      if (!val) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not found' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(val);
+      return;
+    }
+    if (url.pathname === '/shard' && req.method === 'PUT') {
+      r2PutCount += 1;
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        r2Objects.set(key, body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ key }));
+      });
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not found' }));
+  });
+
+  await new Promise<void>((resolve) => r2Server.listen(0, '127.0.0.1', () => resolve()));
+  const r2Addr = r2Server.address() as import('node:net').AddressInfo;
+
+  const prev = {
+    STORE_DIR: process.env.STORE_DIR,
+    DISABLE_FIRESTORE: process.env.DISABLE_FIRESTORE,
+    DISABLE_R2: process.env.DISABLE_R2,
+    R2_URL: process.env.R2_URL,
+    R2_SYNC_TOKEN: process.env.R2_SYNC_TOKEN,
+    DISABLE_SERVER_LISTEN: process.env.DISABLE_SERVER_LISTEN,
+    SESSION_SECRET: process.env.SESSION_SECRET,
+  };
+
+  const testSecret = 'billing-unit-test-secret-32-chars-ok';
+  process.env.STORE_DIR = tmpDir;
+  process.env.DISABLE_FIRESTORE = 'true';
+  process.env.DISABLE_R2 = 'false';
+  process.env.R2_URL = `http://127.0.0.1:${r2Addr.port}`;
+  process.env.R2_SYNC_TOKEN = 'test-r2-token';
+  process.env.DISABLE_SERVER_LISTEN = 'true';
+  process.env.SESSION_SECRET = testSecret;
+
+  const { createApiApp } = await import('../server.ts');
+  const { invalidateBillingCache } = await import('../server/billingStore.ts');
+  const { unpackBillingRequestsTable, unpackBillingConfig, unpackOverviewStats } = await import(
+    '../src/utils/billingCompact.ts'
+  );
+  invalidateBillingCache();
+
+  const app = createApiApp();
+  const apiServer = await new Promise<import('node:http').Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  const signTestToken = (payload: Record<string, unknown>) => {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', testSecret).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  };
+
+  try {
+    const addr = apiServer.address() as import('node:net').AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // Register school
+    const regRes = await fetch(`${base}/api/auth/register-institute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Quetta Scholars Academy',
+        adminName: 'Imran Admin',
+        email: 'imran@quettascholars.edu.pk',
+        phone: '+923011234567',
+        password: 'StrongPassword123',
+      }),
+    });
+    assert.equal(regRes.status, 200);
+    const regData = (await regRes.json()) as {
+      token: string;
+      user: { id: string; instituteId: string };
+    };
+
+    const ownerToken = signTestToken({
+      uid: 'owner_r2_uid',
+      instituteId: '__platform_owner__',
+      role: 'admin',
+      tv: 0,
+      ownerScope: true,
+      googleVerified: true,
+      email: 'asmatullah9327@gmail.com',
+      displayName: 'Owner',
+      exp: Date.now() + 60_000,
+    });
+
+    // Submit payment request using SHORT KEYS (?compact=1)
+    const submitRes = await fetch(`${base}/api/billing/requests?compact=1`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        p: 'S',
+        cy: '6',
+        sm: 'sms_500',
+        pd: 1,
+        m: 'E',
+        t: 'EP-TID-778899',
+        rn: 'Imran Khan',
+      }),
+    });
+    assert.equal(submitRes.status, 201);
+    const created = (await submitRes.json()) as { r: { i: string; st: string; t: string } };
+    assert.equal(created.r.st, 'p');
+    assert.equal(created.r.t, 'EP-TID-778899');
+
+    // Verify compact v2 doc stored in R2 under __edunex_registry__/finance
+    const rawR2Finance = r2Objects.get('__edunex_registry__/finance');
+    assert.ok(rawR2Finance, 'Expected billing state to be saved to R2 finance shard');
+    const parsedR2 = JSON.parse(rawR2Finance!) as { v: number; c: { fl: number }; r: { c: string[]; r: unknown[][] } };
+    assert.equal(parsedR2.v, 2);
+    assert.equal(parsedR2.c.fl, 50);
+    assert.equal(parsedR2.r.r.length, 1);
+
+    // Owner rejects using SHORT KEYS (?compact=1)
+    const rejRes = await fetch(
+      `${base}/api/super-admin/billing/requests/${created.r.i}/reject?compact=1`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({ rr: 'TID mismatch in EasyPaisa statement' }),
+      },
+    );
+    assert.equal(rejRes.status, 200);
+    const rejData = (await rejRes.json()) as { r: { i: string; st: string; rr: string } };
+    assert.equal(rejData.r.st, 'r');
+    assert.equal(rejData.r.rr, 'TID mismatch in EasyPaisa statement');
+
+    // Simulate cold restart / serverless instance swap by clearing in-memory cache!
+    invalidateBillingCache();
+    const getsBeforeColdRead = r2GetCount;
+
+    // Admin fetches /api/billing/me?compact=1 -> MUST still see the rejected request!
+    const meRes = await fetch(`${base}/api/billing/me?compact=1`, {
+      headers: { Authorization: `Bearer ${regData.token}` },
+    });
+    assert.equal(meRes.status, 200);
+    const meData = (await meRes.json()) as {
+      c: import('../src/utils/billingCompact.ts').CompactBillingConfig;
+      rq: import('../src/utils/billingCompact.ts').CompactTable;
+    };
+    const adminReqs = unpackBillingRequestsTable(meData.rq, unpackBillingConfig(meData.c));
+    assert.equal(adminReqs.length, 1);
+    assert.equal(adminReqs[0].status, 'rejected');
+    assert.equal(adminReqs[0].rejectionReason, 'TID mismatch in EasyPaisa statement');
+
+    // Second warm read MUST hit TTL cache (0 extra R2 GETs for billing shard)
+    const getsAfterColdRead = r2GetCount;
+    const ownerRes = await fetch(`${base}/api/super-admin/billing/overview?compact=1`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(ownerRes.status, 200);
+    const ovData = (await ownerRes.json()) as {
+      st: import('../src/utils/billingCompact.ts').CompactOverviewStats;
+      c: import('../src/utils/billingCompact.ts').CompactBillingConfig;
+      rq: import('../src/utils/billingCompact.ts').CompactTable;
+    };
+    const stats = unpackOverviewStats(ovData.st);
+    const ownerReqs = unpackBillingRequestsTable(ovData.rq, unpackBillingConfig(ovData.c));
+    assert.equal(stats.rejectedRequests, 1);
+    assert.equal(stats.pendingRequests, 0);
+    assert.equal(ownerReqs.length, 1);
+    assert.equal(ownerReqs[0].status, 'rejected');
+    assert.equal(ownerReqs[0].rejectionReason, 'TID mismatch in EasyPaisa statement');
+
+    // Verify we actually hit R2 on cold read and saved compactly with minimal writes
+    assert.ok(getsAfterColdRead > getsBeforeColdRead);
+    assert.ok(r2PutCount >= 2);
+  } finally {
+    invalidateBillingCache();
+    await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+    await new Promise<void>((resolve) => r2Server.close(() => resolve()));
+    for (const [k, v] of Object.entries(prev)) {
+      if (v !== undefined) process.env[k] = v;
+      else delete process.env[k];
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

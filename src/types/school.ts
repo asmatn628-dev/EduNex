@@ -185,6 +185,8 @@ export interface StudentRecord {
   photoKey?: string;
   monthlyFee?: number;
   sectionHistory?: StudentSectionHistoryEntry[];
+  loginEnabled?: boolean;
+  parentLoginEnabled?: boolean;
   status: 'active' | 'inactive';
 }
 
@@ -306,6 +308,7 @@ export interface TeacherProfile {
   baseSalary: number;
   allowances: number;
   deductions: number;
+  loginEnabled?: boolean;
   status: 'active' | 'on_leave';
 }
 

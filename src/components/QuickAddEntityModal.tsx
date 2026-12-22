@@ -138,6 +138,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [tchCustomSubject, setTchCustomSubject] = useState('');
   const [tchBaseSalary, setTchBaseSalary] = useState(String(DEFAULT_TEACHER_BASE_SALARY));
   const [tchClassTeacherSectionIds, setTchClassTeacherSectionIds] = useState<string[]>([]);
+  const [tchLoginEnabled, setTchLoginEnabled] = useState(false);
 
   // Student mode state
   const [stuFullName, setStuFullName] = useState('');
@@ -160,6 +161,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   const [stuFeeSource, setStuFeeSource] = useState<'configured' | 'previous' | 'default' | null>(null);
   const [stuPhotoUrl, setStuPhotoUrl] = useState('');
   const [stuPhotoKey, setStuPhotoKey] = useState('');
+  const [stuLoginEnabled, setStuLoginEnabled] = useState(false);
+  const [stuParentLoginEnabled, setStuParentLoginEnabled] = useState(false);
   // Inline sub-creators inside QuickAddEntityModal selects
   const [secAddingTeacher, setSecAddingTeacher] = useState(false);
   const [inlineTchName, setInlineTchName] = useState('');
@@ -207,6 +210,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       setTchCustomSubject('');
       setTchBaseSalary(String(DEFAULT_TEACHER_BASE_SALARY));
       setTchClassTeacherSectionIds([]);
+      setTchLoginEnabled(false);
     } else if (mode === 'student') {
       const targetSec =
         (presetClassId ? bundle.classes.find((c) => c.id === presetClassId) : undefined) ||
@@ -251,6 +255,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
       }
       setStuPhotoUrl('');
       setStuPhotoKey('');
+      setStuLoginEnabled(false);
+      setStuParentLoginEnabled(false);
       setStuGuardianEmail('');
       setStuOptionalFields(EMPTY_OPTIONAL_STUDENT_FIELDS);
       setStuAddingSection(false);
@@ -396,6 +402,7 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
           baseSalary: Number(tchBaseSalary) || DEFAULT_TEACHER_BASE_SALARY,
           allowances: 0,
           deductions: 0,
+          loginEnabled: tchLoginEnabled,
           status: 'active',
           classTeacherSectionIds: tchClassTeacherSectionIds,
         },
@@ -458,6 +465,8 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
               }) ?? getDefaultStudentFeeForClass(pickedClass.gradeLevel || stuGradeLevel),
           photoUrl: stuPhotoUrl,
           photoKey: stuPhotoKey,
+          loginEnabled: stuLoginEnabled,
+          parentLoginEnabled: stuParentLoginEnabled,
           status: 'active',
         },
         `Student "${fullName}" added.`,
@@ -1054,6 +1063,31 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                   </div>
                 </div>
               )}
+              <label className="flex items-start justify-between gap-2.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={tchLoginEnabled}
+                    onChange={(e) => setTchLoginEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#1E293B]">
+                      Enable Teacher Login
+                    </div>
+                    <div className="text-[11px] text-[#526071]">
+                      Off by default for this teacher.
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-[10px] font-semibold shrink-0 pt-0.5 ${
+                    tchLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
+                  }`}
+                >
+                  {tchLoginEnabled ? 'Enabled' : 'Off'}
+                </span>
+              </label>
             </div>
           )}
 
@@ -1457,6 +1491,52 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                   setStuPhotoKey(next.photoKey);
                 }}
               />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex items-start justify-between gap-2.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 cursor-pointer">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={stuLoginEnabled}
+                      onChange={(e) => setStuLoginEnabled(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#1E293B]">Student Login</div>
+                      <div className="text-[10px] text-[#526071]">Off by default</div>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[10px] font-semibold shrink-0 pt-0.5 ${
+                      stuLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
+                    }`}
+                  >
+                    {stuLoginEnabled ? 'On' : 'Off'}
+                  </span>
+                </label>
+                <label className="flex items-start justify-between gap-2.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3 py-2.5 cursor-pointer">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={stuParentLoginEnabled}
+                      onChange={(e) => setStuParentLoginEnabled(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#1E293B]">
+                        {getGuardianRelationLabel(stuGuardianRelation)} Login
+                      </div>
+                      <div className="text-[10px] text-[#526071]">Off by default</div>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[10px] font-semibold shrink-0 pt-0.5 ${
+                      stuParentLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
+                    }`}
+                  >
+                    {stuParentLoginEnabled ? 'On' : 'Off'}
+                  </span>
+                </label>
+              </div>
             </div>
           )}
 

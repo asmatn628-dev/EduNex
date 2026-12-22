@@ -455,7 +455,7 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
     );
   });
 
-  it('blocks teacher/parent/student login by default on the server API and allows after admin ticks enable', async () => {
+  it('blocks teacher/parent/student login by default on the server API and allows per-profile after admin ticks enable', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-portal-access-'));
     process.env.STORE_DIR = tmpDir;
     process.env.DISABLE_SERVER_LISTEN = 'true';
@@ -483,16 +483,11 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
       assert.equal(regRes.status, 200);
       const regData = (await regRes.json()) as {
         token: string;
-        institute: { id: string; portalLoginAccess?: Record<string, boolean> };
+        institute: { id: string };
       };
-      assert.deepEqual(regData.institute.portalLoginAccess, {
-        teacher: false,
-        parent: false,
-        student: false,
-      });
 
-      // Add a teacher via /api/institute/sync
-      const syncTeacher = await fetch(`http://127.0.0.1:${port}/api/institute/sync`, {
+      // Add a class, two teachers, and a student (login flags omitted -> default OFF)
+      const syncInitial = await fetch(`http://127.0.0.1:${port}/api/institute/sync`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -500,6 +495,12 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
         },
         body: JSON.stringify({
           mutations: [
+            {
+              mutationId: 'add-cls-1',
+              type: 'UPSERT_CLASS',
+              payload: { id: 'cls-access-1', gradeLevel: 'Grade 1', section: 'A' },
+              queuedAt: new Date().toISOString(),
+            },
             {
               mutationId: 'add-tch-1',
               type: 'UPSERT_TEACHER',
@@ -517,10 +518,41 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
               },
               queuedAt: new Date().toISOString(),
             },
+            {
+              mutationId: 'add-tch-2',
+              type: 'UPSERT_TEACHER',
+              payload: {
+                id: 'tch-access-2',
+                fullName: 'Zain Raza',
+                phone: '03004446666',
+                email: 'zain@example.com',
+                department: 'Math',
+                subjects: ['Math'],
+                baseSalary: 5000,
+                allowances: 0,
+                deductions: 0,
+                status: 'active',
+              },
+              queuedAt: new Date().toISOString(),
+            },
+            {
+              mutationId: 'add-stu-1',
+              type: 'UPSERT_STUDENT',
+              payload: {
+                id: 'stu-access-1',
+                fullName: 'Ayaan Khan',
+                classId: 'cls-access-1',
+                rollNo: '1',
+                phone: '03005551111',
+                guardianName: 'Tariq Khan',
+                guardianPhone: '03005552222',
+              },
+              queuedAt: new Date().toISOString(),
+            },
           ],
         }),
       });
-      assert.equal(syncTeacher.status, 200);
+      assert.equal(syncInitial.status, 200);
 
       // Default OFF: teacher login must return 403 PORTAL_LOGIN_DISABLED
       const blockedLogin = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
@@ -536,8 +568,8 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
       const blockedJson = (await blockedLogin.json()) as { code?: string };
       assert.equal(blockedJson.code, 'PORTAL_LOGIN_DISABLED');
 
-      // Admin enables Teacher Login
-      const enableTeacher = await fetch(`http://127.0.0.1:${port}/api/institute/sync`, {
+      // Admin enables login ONLY for Sara (not Zain) and ONLY for Parent (not Student)
+      const enableIndividual = await fetch(`http://127.0.0.1:${port}/api/institute/sync`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -546,19 +578,34 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
         body: JSON.stringify({
           mutations: [
             {
-              mutationId: 'enable-tch',
-              type: 'UPDATE_INSTITUTE',
+              mutationId: 'enable-tch-1',
+              type: 'UPSERT_TEACHER',
               payload: {
-                portalLoginAccess: { teacher: true, parent: false, student: false },
+                id: 'tch-access-1',
+                fullName: 'Sara Malik',
+                loginEnabled: true,
+              },
+              queuedAt: new Date().toISOString(),
+            },
+            {
+              mutationId: 'enable-par-1',
+              type: 'UPSERT_STUDENT',
+              payload: {
+                id: 'stu-access-1',
+                fullName: 'Ayaan Khan',
+                classId: 'cls-access-1',
+                rollNo: '1',
+                loginEnabled: false,
+                parentLoginEnabled: true,
               },
               queuedAt: new Date().toISOString(),
             },
           ],
         }),
       });
-      assert.equal(enableTeacher.status, 200);
+      assert.equal(enableIndividual.status, 200);
 
-      // Now teacher login succeeds
+      // Sara's login succeeds
       const allowedLogin = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -571,7 +618,43 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
       assert.equal(allowedLogin.status, 200);
       const allowedJson = (await allowedLogin.json()) as { token: string };
 
-      // Admin turns Teacher Login back OFF -> existing teacher token is immediately blocked
+      // Zain's login remains blocked (per-profile isolation)
+      const otherTeacherBlocked = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: '03004446666',
+          password: '5000Zain',
+          role: 'teacher',
+        }),
+      });
+      assert.equal(otherTeacherBlocked.status, 403);
+
+      // Student login remains blocked while parentLoginEnabled is true
+      const stuBlocked = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: '03005551111',
+          password: '101Ayaan',
+          role: 'student',
+        }),
+      });
+      assert.equal(stuBlocked.status, 403);
+
+      // Parent login succeeds
+      const parAllowed = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: '03005552222',
+          password: '101Tariq',
+          role: 'parent',
+        }),
+      });
+      assert.equal(parAllowed.status, 200);
+
+      // Admin turns Sara's login back OFF -> existing teacher token is immediately blocked
       const disableTeacher = await fetch(`http://127.0.0.1:${port}/api/institute/sync`, {
         method: 'POST',
         headers: {
@@ -581,10 +664,12 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
         body: JSON.stringify({
           mutations: [
             {
-              mutationId: 'disable-tch',
-              type: 'UPDATE_INSTITUTE',
+              mutationId: 'disable-tch-1',
+              type: 'UPSERT_TEACHER',
               payload: {
-                portalLoginAccess: { teacher: false },
+                id: 'tch-access-1',
+                fullName: 'Sara Malik',
+                loginEnabled: false,
               },
               queuedAt: new Date().toISOString(),
             },
