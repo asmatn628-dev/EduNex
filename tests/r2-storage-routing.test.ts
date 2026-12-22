@@ -6,6 +6,7 @@ import test from 'node:test';
 import { ALLOWED_R2_SHARDS, isValidR2ShardName } from '../R2/r2Config.ts';
 import worker from '../R2/worker.ts';
 import { authBucketForKey, splitIntoByteChunks } from '../server/r2Compact.ts';
+import type { InstituteDataBucket } from '../server/seedData.ts';
 
 function createMockR2Env() {
   const objects = new Map<string, string>();
@@ -570,5 +571,288 @@ test('r2PartitionStore auto-splits large rosters into multi-file chunks, skips u
     else process.env.R2_SYNC_TOKEN = prevR2Token;
     if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
     else process.env.DISABLE_R2 = prevDisableR2;
+  }
+});
+
+test('Revision 2: nested tuple codecs strip repeated keys, deferred receipt batching coalesces R2 writes, and bucket/institute locks prevent concurrent lost updates', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-r2-rev2-'));
+  const prevStoreDir = process.env.STORE_DIR;
+  const prevR2Url = process.env.R2_URL;
+  const prevR2Token = process.env.R2_SYNC_TOKEN;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevDisableFs = process.env.DISABLE_FIRESTORE;
+  const prevFetch = globalThis.fetch;
+
+  process.env.STORE_DIR = tmpDir;
+  process.env.R2_URL = 'https://mock-r2.local';
+  process.env.R2_SYNC_TOKEN = 'secret-test-token';
+  process.env.DISABLE_FIRESTORE = 'true';
+  delete process.env.DISABLE_R2;
+
+  const r2Shards = new Map<string, unknown>();
+  const putCounts = new Map<string, number>();
+
+  globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const shardName = url.searchParams.get('name') || '';
+    const instId = (init?.headers as Record<string, string> | undefined)?.['X-Institute-Id'] || '';
+    const key = `${instId}:${shardName}`;
+
+    if (init?.method === 'PUT') {
+      await new Promise((r) => setTimeout(r, 5));
+      putCounts.set(shardName, (putCounts.get(shardName) || 0) + 1);
+      r2Shards.set(key, JSON.parse(String(init.body || '{}')));
+      return new Response(JSON.stringify({ ok: true, key }), { status: 200 });
+    }
+    if (!r2Shards.has(key)) {
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }
+    return new Response(JSON.stringify(r2Shards.get(key)), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const partitionStore = await import('../server/r2PartitionStore.ts');
+    partitionStore.clearR2PartitionCaches();
+    const cloudStore = await import('../server/cloudStore.ts');
+
+    const instId = 'inst-rev2-tuples';
+    const user = {
+      id: 'u-adm',
+      instituteId: instId,
+      role: 'admin' as const,
+      displayName: 'Principal',
+      email: 'p@test.edu',
+      phone: '03005551111',
+      passwordHash: 's:h',
+      linkedStudentIds: [],
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+    const bucket: InstituteDataBucket = {
+      institute: {
+        id: instId,
+        name: 'Tuple High',
+        instituteType: 'School' as const,
+        code: 'TUP01',
+        tagline: '',
+        address: '',
+        phone: '',
+        email: '',
+        createdAt: '2026-12-21T00:00:00.000Z',
+      },
+      classes: [],
+      subjects: [],
+      teachers: [],
+      students: [
+        {
+          id: 'stu-1',
+          instituteId: instId,
+          admissionNo: 'A-1',
+          fullName: 'Zain',
+          classId: 'c-2',
+          section: 'A',
+          rollNo: '1',
+          guardianRelation: 'parent' as const,
+          guardianName: 'Tariq',
+          guardianEmail: '',
+          guardianPhone: '03005552222',
+          bloodGroup: 'A+',
+          dob: '2011-01-01',
+          address: '',
+          status: 'active' as const,
+          sectionHistory: [{ classId: 'c-1', from: '2025-01', to: '2026-03' }],
+        },
+      ],
+      timetable: [],
+      attendance: [],
+      teacherAttendance: [],
+      leaveRequests: [],
+      classTests: [
+        {
+          id: 'ct-1',
+          instituteId: instId,
+          classId: 'c-2',
+          title: 'Midterm',
+          assessmentType: 'midterm' as const,
+          term: 'Term 1',
+          testDate: '2026-12-18',
+          subjects: [
+            { subject: 'Physics', maxScore: 100 },
+            { subject: 'Chemistry', maxScore: 75 },
+          ],
+          status: 'scheduled' as const,
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      grades: [],
+      homework: [
+        {
+          id: 'hw-1',
+          instituteId: instId,
+          classId: 'c-2',
+          subject: 'Physics',
+          title: 'Optics Sheet',
+          description: 'Complete problems 1-5',
+          dueDate: '2026-12-22',
+          teacherId: 'tch-1',
+          teacherName: 'Ms. Noor',
+          submissions: {
+            'stu-1': { status: 'submitted' as const, submittedAt: '2026-12-20T14:00:00.000Z', note: 'PDF attached' },
+            'stu-2': { status: 'pending' as const },
+          },
+          createdAt: '2026-12-19T00:00:00.000Z',
+        },
+      ],
+      fees: [],
+      payroll: [],
+      calendarEvents: [],
+      announcements: [],
+      processedMutationIds: [],
+    };
+
+    await cloudStore.saveInstituteSnapshot({
+      instituteId: instId,
+      nextBucket: bucket,
+      prevUsers: [],
+      nextUsers: [user],
+      changedShards: ['roster', 'accounts', 'grades'],
+    });
+
+    // 1. Nested tuples leave ZERO verbose nested keys in stored JSON
+    const rosterJson = JSON.stringify(r2Shards.get(`${instId}:roster`));
+    assert.equal(rosterJson.includes('"classId"'), false, 'sectionHistory should not repeat "classId" key');
+    const gradesJson = JSON.stringify(r2Shards.get(`${instId}:grades/2026-12`));
+    assert.equal(gradesJson.includes('"submittedAt"'), false, 'submissions should not repeat "submittedAt" key');
+    assert.equal(gradesJson.includes('"maxScore"'), false, 'test subjects should not repeat "maxScore" key');
+
+    const decPutsBefore = putCounts.get('grades/2026-12') || 0;
+
+    // 2. Deferred read-receipts update RAM immediately without triggering immediate R2 PUTs
+    const updatedBucket1 = structuredClone(bucket);
+    updatedBucket1.homework[0].seenBy = {
+      'stu-1': { seenAt: '2026-12-21T08:00:00.000Z', seenByRole: 'student', seenByName: 'Zain' },
+    };
+    await cloudStore.queueDeferredReceiptSave({
+      instituteId: instId,
+      nextBucket: updatedBucket1,
+      users: [user],
+    });
+
+    const updatedBucket2 = structuredClone(updatedBucket1);
+    updatedBucket2.classTests![0].seenBy = {
+      'stu-1': { seenAt: '2026-12-21T08:01:00.000Z', seenByRole: 'parent', seenByName: 'Tariq' },
+    };
+    await cloudStore.queueDeferredReceiptSave({
+      instituteId: instId,
+      nextBucket: updatedBucket2,
+      users: [user],
+    });
+
+    assert.equal(putCounts.get('grades/2026-12'), decPutsBefore, 'Deferred receipts should not immediately PUT to R2');
+    const immediateSnap = await cloudStore.loadInstituteSnapshot(instId);
+    assert.equal(immediateSnap?.bucket.homework[0].seenBy?.['stu-1']?.seenByName, 'Zain');
+    assert.equal(immediateSnap?.bucket.classTests?.[0].seenBy?.['stu-1']?.seenByName, 'Tariq');
+
+    // Flushing writes coalesced batch once
+    await cloudStore.flushPendingReceiptSaves(instId);
+    assert.equal(putCounts.get('grades/2026-12'), decPutsBefore + 1, 'Flush should write batched receipts in a single PUT');
+
+    // Verify nested tuple round-trip after flush
+    const loadedGrades = await partitionStore.loadGradesPartitioned(
+      instId,
+      r2Shards.get(`${instId}:grades`) as Parameters<typeof partitionStore.loadGradesPartitioned>[1]
+    );
+    assert.deepEqual(loadedGrades.classTests[0].subjects, [
+      { subject: 'Physics', maxScore: 100 },
+      { subject: 'Chemistry', maxScore: 75 },
+    ]);
+    assert.equal(loadedGrades.homework[0].submissions['stu-1']?.status, 'submitted');
+    assert.equal(loadedGrades.homework[0].submissions['stu-1']?.note, 'PDF attached');
+    assert.equal(loadedGrades.homework[0].seenBy?.['stu-1']?.seenByName, 'Zain');
+
+    const loadedRoster = await partitionStore.loadRosterPartitioned(
+      instId,
+      bucket.institute,
+      r2Shards.get(`${instId}:roster`) as Parameters<typeof partitionStore.loadRosterPartitioned>[2]
+    );
+    assert.deepEqual(loadedRoster.students[0].sectionHistory, [{ classId: 'c-1', from: '2025-01', to: '2026-03' }]);
+
+    // 3. Concurrent auth bucket writes to the SAME bucket hash must not clobber each other
+    const baseBucket = authBucketForKey('p10_3000000001');
+    let collideKey = '';
+    for (let i = 2; i < 5000; i++) {
+      const candidate = `p10_${String(3000000000 + i)}`;
+      if (authBucketForKey(candidate) === baseBucket) {
+        collideKey = candidate;
+        break;
+      }
+    }
+    assert.ok(collideKey, 'Expected two keys sharing one of 256 auth buckets');
+
+    await Promise.all([
+      partitionStore.applyAuthBucketMutations([
+        {
+          key: 'p10_3000000001',
+          upsertUser: {
+            id: 'u-col-1',
+            instituteId: instId,
+            role: 'student',
+            displayName: 'Col One',
+            email: '',
+            phone: '03000000001',
+            passwordHash: 's:h',
+            linkedStudentIds: [],
+          },
+        },
+      ]),
+      partitionStore.applyAuthBucketMutations([
+        {
+          key: collideKey,
+          upsertUser: {
+            id: 'u-col-2',
+            instituteId: instId,
+            role: 'student',
+            displayName: 'Col Two',
+            email: '',
+            phone: collideKey.replace('p10_', '0'),
+            passwordHash: 's:h',
+            linkedStudentIds: [],
+          },
+        },
+      ]),
+    ]);
+
+    const hit1 = await partitionStore.lookupAuthInR2Buckets('p10_3000000001');
+    const hit2 = await partitionStore.lookupAuthInR2Buckets(collideKey);
+    assert.equal(hit1[0]?.id, 'u-col-1');
+    assert.equal(hit2[0]?.id, 'u-col-2');
+
+    // 4. Institute write lock serializes concurrent updates cleanly
+    const trace: string[] = [];
+    await Promise.all([
+      cloudStore.withInstituteLock(instId, async () => {
+        trace.push('a:start');
+        await new Promise((r) => setTimeout(r, 15));
+        trace.push('a:end');
+      }),
+      cloudStore.withInstituteLock(instId, async () => {
+        trace.push('b:start');
+        trace.push('b:end');
+      }),
+    ]);
+    assert.deepEqual(trace, ['a:start', 'a:end', 'b:start', 'b:end']);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevStoreDir === undefined) delete process.env.STORE_DIR;
+    else process.env.STORE_DIR = prevStoreDir;
+    if (prevR2Url === undefined) delete process.env.R2_URL;
+    else process.env.R2_URL = prevR2Url;
+    if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
+    else process.env.R2_SYNC_TOKEN = prevR2Token;
+    if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
+    else process.env.DISABLE_R2 = prevDisableR2;
+    if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;
+    else process.env.DISABLE_FIRESTORE = prevDisableFs;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

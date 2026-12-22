@@ -355,6 +355,112 @@ export function unpackSeenMap(raw: unknown): Record<string, SeenReceipt> | undef
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+// ── Homework Submission Tuple: [statusCode('P'|'S'|'R'), submittedAt?, note?] ─────
+type SubmissionStatusCode = 'P' | 'S' | 'R';
+export type SubmissionTuple = [SubmissionStatusCode, (string | null)?, (string | null)?];
+
+export function packSubmissionsMap(
+  submissions?: Record<string, { status: 'pending' | 'submitted' | 'reviewed'; submittedAt?: string; note?: string }>
+): Record<string, SubmissionTuple> | undefined {
+  if (!submissions) return undefined;
+  const out: Record<string, SubmissionTuple> = {};
+  for (const [sid, sub] of Object.entries(submissions)) {
+    if (!sub) continue;
+    const sc: SubmissionStatusCode =
+      sub.status === 'reviewed' ? 'R' : sub.status === 'submitted' ? 'S' : 'P';
+    const row: SubmissionTuple = [sc];
+    if (sub.submittedAt || sub.note) row.push(sub.submittedAt || null);
+    if (sub.note) row.push(sub.note);
+    out[sid] = row;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function unpackSubmissionsMap(
+  raw: unknown
+): Record<string, { status: 'pending' | 'submitted' | 'reviewed'; submittedAt?: string; note?: string }> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, { status: 'pending' | 'submitted' | 'reviewed'; submittedAt?: string; note?: string }> = {};
+  for (const [sid, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(val)) {
+      const status = val[0] === 'R' ? 'reviewed' : val[0] === 'S' ? 'submitted' : 'pending';
+      out[sid] = {
+        status,
+        ...(typeof val[1] === 'string' && val[1] ? { submittedAt: val[1] } : {}),
+        ...(typeof val[2] === 'string' && val[2] ? { note: val[2] } : {}),
+      };
+    } else if (val && typeof val === 'object') {
+      const obj = val as { status?: 'pending' | 'submitted' | 'reviewed'; submittedAt?: string; note?: string };
+      out[sid] = {
+        status: obj.status || 'pending',
+        ...(obj.submittedAt ? { submittedAt: obj.submittedAt } : {}),
+        ...(obj.note ? { note: obj.note } : {}),
+      };
+    }
+  }
+  return out;
+}
+
+// ── ClassTest Subject Tuple: [subject, maxScore] ─────────────────────────────────
+export type TestSubjectTuple = [string, number];
+
+export function packTestSubjects(
+  subjects?: Array<{ subject: string; maxScore: number }>
+): TestSubjectTuple[] | undefined {
+  if (!Array.isArray(subjects) || subjects.length === 0) return undefined;
+  return subjects.map((s) => [s.subject, s.maxScore]);
+}
+
+export function unpackTestSubjects(raw: unknown): Array<{ subject: string; maxScore: number }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ subject: string; maxScore: number }> = [];
+  for (const item of raw) {
+    if (Array.isArray(item) && typeof item[0] === 'string') {
+      out.push({ subject: item[0], maxScore: Number(item[1] ?? 100) });
+    } else if (item && typeof item === 'object') {
+      const obj = item as { subject?: string; maxScore?: number };
+      if (obj.subject) out.push({ subject: obj.subject, maxScore: Number(obj.maxScore ?? 100) });
+    }
+  }
+  return out;
+}
+
+// ── Student SectionHistory Tuple: [classId, from, to?] ───────────────────────────
+export type SectionHistoryTuple = [string, string] | [string, string, string];
+
+export function packSectionHistory(
+  history?: Array<{ classId: string; from: string; to?: string }>
+): SectionHistoryTuple[] | undefined {
+  if (!Array.isArray(history) || history.length === 0) return undefined;
+  return history.map((h) => (h.to ? [h.classId, h.from || '', h.to] : [h.classId, h.from || '']));
+}
+
+export function unpackSectionHistory(
+  raw: unknown
+): Array<{ classId: string; from: string; to?: string }> | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: Array<{ classId: string; from: string; to?: string }> = [];
+  for (const item of raw) {
+    if (Array.isArray(item) && typeof item[0] === 'string') {
+      out.push({
+        classId: item[0],
+        from: typeof item[1] === 'string' ? item[1] : '',
+        ...(typeof item[2] === 'string' && item[2] ? { to: item[2] } : {}),
+      });
+    } else if (item && typeof item === 'object') {
+      const obj = item as { classId?: string; from?: string; to?: string };
+      if (obj.classId) {
+        out.push({
+          classId: obj.classId,
+          from: obj.from || '',
+          ...(obj.to ? { to: obj.to } : {}),
+        });
+      }
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 // ── Push Subscription Tuple: [id, userId, roleCode, endpoint, p256dh, auth, updatedAt] ──
 export type PushTuple = [string, string, RoleCode, string, string, string, string];
 

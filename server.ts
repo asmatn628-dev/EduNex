@@ -18,6 +18,7 @@ import {
   type CoreShardName,
   createInstituteSnapshot,
   findInstituteUserById,
+  flushPendingReceiptSaves,
   getCloudStorageStatus,
   getInstituteMetaOnly,
   isInstituteCodeTaken,
@@ -30,9 +31,11 @@ import {
   lookupAdminAccountsByGoogle,
   lookupAuthAccountsByIdentifier,
   lookupParentProfileByPhone,
+  queueDeferredReceiptSave,
   removeInstitutePushSubscriptions,
   saveInstituteSnapshot,
   upsertUserPushSubscription,
+  withInstituteLock,
 } from './server/cloudStore.ts';
 import {
   applyInstituteMutation,
@@ -977,58 +980,57 @@ export function createApiApp() {
       return;
     }
 
-    const snap = await loadInstituteSnapshot(sessionUser.instituteId);
-    if (!snap) {
-      res.status(404).json({ error: 'Account workspace not found.' });
-      return;
-    }
-
-    const prevUsers = structuredClone(snap.users);
-    const user = snap.users.find(
-      (u) => u.id === sessionUser.id && u.instituteId === sessionUser.instituteId
-    );
-    if (!user) {
-      res.status(404).json({ error: 'Account not found.' });
-      return;
-    }
-
     const trimmedNew = newPassword.trim();
-    if (!user.mustChangePassword) {
-      if (typeof currentPassword !== 'string' || !verifyPassword(currentPassword, user.passwordHash)) {
-        res.status(401).json({ error: 'Current password is incorrect.' });
-        return;
-      }
-    } else if (typeof currentPassword === 'string' && currentPassword.length > 0) {
-      if (!verifyPassword(currentPassword, user.passwordHash)) {
-        res.status(401).json({ error: 'Temporary password does not match.' });
-        return;
-      }
-    }
+    const outcome = await withInstituteLock(sessionUser.instituteId, async () => {
+      const snap = await loadInstituteSnapshot(sessionUser.instituteId);
+      if (!snap) return { status: 404 as const, error: 'Account workspace not found.' };
 
-    if (verifyPassword(trimmedNew, user.passwordHash)) {
-      res.status(400).json({
-        error: 'Please choose a new password that is different from your temporary password.',
+      const prevUsers = structuredClone(snap.users);
+      const user = snap.users.find(
+        (u) => u.id === sessionUser.id && u.instituteId === sessionUser.instituteId
+      );
+      if (!user) return { status: 404 as const, error: 'Account not found.' };
+
+      if (!user.mustChangePassword) {
+        if (typeof currentPassword !== 'string' || !verifyPassword(currentPassword, user.passwordHash)) {
+          return { status: 401 as const, error: 'Current password is incorrect.' };
+        }
+      } else if (typeof currentPassword === 'string' && currentPassword.length > 0) {
+        if (!verifyPassword(currentPassword, user.passwordHash)) {
+          return { status: 401 as const, error: 'Temporary password does not match.' };
+        }
+      }
+
+      if (verifyPassword(trimmedNew, user.passwordHash)) {
+        return {
+          status: 400 as const,
+          error: 'Please choose a new password that is different from your temporary password.',
+        };
+      }
+
+      user.passwordHash = hashPassword(trimmedNew);
+      user.mustChangePassword = false;
+
+      await saveInstituteSnapshot({
+        instituteId: sessionUser.instituteId,
+        nextBucket: snap.bucket,
+        prevUsers,
+        nextUsers: snap.users,
+        changedShards: ['accounts'],
+        auditEvent: {
+          action: 'PASSWORD_CHANGED',
+          actorId: user.id,
+          summary: `Password updated for ${user.displayName} (${user.role})`,
+        },
       });
-      return;
-    }
-
-    user.passwordHash = hashPassword(trimmedNew);
-    user.mustChangePassword = false;
-
-    await saveInstituteSnapshot({
-      instituteId: sessionUser.instituteId,
-      nextBucket: snap.bucket,
-      prevUsers,
-      nextUsers: snap.users,
-      changedShards: ['accounts'],
-      auditEvent: {
-        action: 'PASSWORD_CHANGED',
-        actorId: user.id,
-        summary: `Password updated for ${user.displayName} (${user.role})`,
-      },
+      return { status: 200 as const, user };
     });
 
-    res.json({ user: toSessionUser(user) });
+    if (outcome.status !== 200) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+    res.json({ user: toSessionUser(outcome.user) });
   });
 
   // Firebase Google Sign-In for Principals & Administrators
@@ -1069,23 +1071,26 @@ export function createApiApp() {
           seenInst.add(candidate.instituteId);
           // Link firebaseUid / avatarUrl if first Google login for this admin
           if (!candidate.firebaseUid || (!candidate.avatarUrl && fb.photoUrl)) {
-            const snap = await loadInstituteSnapshot(candidate.instituteId);
-            if (snap) {
+            const linked = await withInstituteLock(candidate.instituteId, async () => {
+              const snap = await loadInstituteSnapshot(candidate.instituteId);
+              if (!snap) return null;
               const prevUsers = structuredClone(snap.users);
               const target = snap.users.find((u) => u.id === candidate.id);
-              if (target) {
-                target.firebaseUid = target.firebaseUid || fb.uid;
-                if (!target.avatarUrl && fb.photoUrl) target.avatarUrl = fb.photoUrl;
-                await saveInstituteSnapshot({
-                  instituteId: candidate.instituteId,
-                  nextBucket: snap.bucket,
-                  prevUsers,
-                  nextUsers: snap.users,
-                  changedShards: ['accounts'],
-                });
-                uniqueChoices.push({ user: target, institute: inst });
-                continue;
-              }
+              if (!target) return null;
+              target.firebaseUid = target.firebaseUid || fb.uid;
+              if (!target.avatarUrl && fb.photoUrl) target.avatarUrl = fb.photoUrl;
+              await saveInstituteSnapshot({
+                instituteId: candidate.instituteId,
+                nextBucket: snap.bucket,
+                prevUsers,
+                nextUsers: snap.users,
+                changedShards: ['accounts'],
+              });
+              return target;
+            });
+            if (linked) {
+              uniqueChoices.push({ user: linked, institute: inst });
+              continue;
             }
           }
           uniqueChoices.push({ user: candidate, institute: inst });
@@ -1543,108 +1548,109 @@ export function createApiApp() {
     }
 
     try {
-      const snap = await loadInstituteSnapshot(user.instituteId);
-      if (!snap) {
-        res.status(404).json({ error: 'Institute workspace not found' });
-        return;
-      }
+      const outcome = await withInstituteLock(user.instituteId, async () => {
+        const snap = await loadInstituteSnapshot(user.instituteId);
+        if (!snap) {
+          return { status: 404 as const, error: 'Institute workspace not found' };
+        }
 
-      const nextBucket = structuredClone(snap.bucket);
-      const prevUsers = structuredClone(snap.users);
-      const nextUsers = structuredClone(snap.users);
-      const scopedStore: PersistedStore = {
-        schemaVersion: 3,
-        institutes: { [user.instituteId]: nextBucket },
-        users: nextUsers,
-      };
+        const nextBucket = structuredClone(snap.bucket);
+        const prevUsers = structuredClone(snap.users);
+        const nextUsers = structuredClone(snap.users);
+        const scopedStore: PersistedStore = {
+          schemaVersion: 3,
+          institutes: { [user.instituteId]: nextBucket },
+          users: nextUsers,
+        };
 
-      const ackedIds: string[] = [];
-      const appliedMutations: PendingSyncMutation[] = [];
-      const touchedShards = new Set<CoreShardName>();
-      let mutated = false;
+        const ackedIds: string[] = [];
+        const appliedMutations: PendingSyncMutation[] = [];
+        const touchedShards = new Set<CoreShardName>();
+        let mutated = false;
 
-      for (const m of mutations.slice(0, 100)) {
-        if (!m || typeof m.mutationId !== 'string') continue;
-        if (nextBucket.processedMutationIds.includes(m.mutationId)) {
+        for (const m of mutations.slice(0, 100)) {
+          if (!m || typeof m.mutationId !== 'string') continue;
+          if (nextBucket.processedMutationIds.includes(m.mutationId)) {
+            ackedIds.push(m.mutationId);
+            continue;
+          }
+          const feeCountBefore = nextBucket.fees.length;
+          applyInstituteMutation(nextBucket, user, m);
+          touchedShards.add(mapMutationToShard(m.type));
+          if (nextBucket.fees.length !== feeCountBefore) {
+            touchedShards.add('finance');
+          }
+          nextBucket.processedMutationIds.push(m.mutationId);
+          if (nextBucket.processedMutationIds.length > 128) {
+            nextBucket.processedMutationIds = nextBucket.processedMutationIds.slice(-64);
+          }
           ackedIds.push(m.mutationId);
-          continue;
+          appliedMutations.push(m);
+          mutated = true;
         }
-        const feeCountBefore = nextBucket.fees.length;
-        applyInstituteMutation(nextBucket, user, m);
-        touchedShards.add(mapMutationToShard(m.type));
-        if (nextBucket.fees.length !== feeCountBefore) {
-          touchedShards.add('finance');
+
+        if (!mutated) {
+          return {
+            status: 200 as const,
+            body: {
+              ackedIds,
+              unchanged: true,
+              syncVersion: snap.versionKey,
+            },
+          };
         }
-        nextBucket.processedMutationIds.push(m.mutationId);
-        if (nextBucket.processedMutationIds.length > 128) {
-          nextBucket.processedMutationIds = nextBucket.processedMutationIds.slice(-64);
+
+        // Only reconcile user accounts when teachers/students/classes changed
+        if (touchedShards.has('roster')) {
+          syncInstituteAccounts(scopedStore, nextBucket, hashPassword);
         }
-        ackedIds.push(m.mutationId);
-        appliedMutations.push(m);
-        mutated = true;
-      }
 
-      if (!mutated) {
-        res.json({
-          ackedIds,
-          unchanged: true,
-          syncVersion: snap.versionKey,
-        });
-        return;
-      }
+        const appliedTypes = mutations
+          .filter((m) => m && ackedIds.includes(m.mutationId))
+          .map((m) => m.type);
+        const uniqueTypes = Array.from(new Set(appliedTypes));
+        const auditCategory =
+          uniqueTypes.some((t) => t.includes('FEE') || t.includes('PAYROLL'))
+            ? 'Finance'
+            : uniqueTypes.some((t) => t.includes('GRADE') || t.includes('TEST') || t.includes('HOMEWORK'))
+            ? 'Academics'
+            : uniqueTypes.some((t) => t.includes('ATTENDANCE') || t.includes('LEAVE'))
+            ? 'Attendance'
+            : uniqueTypes.some((t) => t === 'UPDATE_INSTITUTE')
+            ? 'Settings'
+            : 'Campus';
+        const labelFor = (t: string) =>
+          t
+            .replace(/^UPSERT_/, 'updated ')
+            .replace(/^DELETE_/, 'removed ')
+            .replace(/^RECORD_/, 'recorded ')
+            .replace(/^CREATE_/, 'created ')
+            .replace(/^UPDATE_/, 'updated ')
+            .replace(/^SUBMIT_/, 'submitted ')
+            .replace(/^REVIEW_/, 'reviewed ')
+            .replace(/^TOGGLE_/, 'updated ')
+            .toLowerCase()
+            .replace(/_/g, ' ');
+        const auditSummary =
+          appliedTypes.length === 1
+            ? `${user.displayName} ${labelFor(appliedTypes[0])}`
+            : `${user.displayName} saved ${appliedTypes.length} updates (${uniqueTypes
+                .slice(0, 3)
+                .map(labelFor)
+                .join(', ')}${uniqueTypes.length > 3 ? ', ...' : ''})`;
 
-      // Only reconcile user accounts when teachers/students/classes changed
-      if (touchedShards.has('roster')) {
-        syncInstituteAccounts(scopedStore, nextBucket, hashPassword);
-      }
+        const hasNonReceiptMutation = uniqueTypes.some(
+          (t) => t !== 'MARK_HOMEWORK_SEEN' && t !== 'MARK_CLASS_TEST_SEEN'
+        );
 
-      const appliedTypes = mutations
-        .filter((m) => m && ackedIds.includes(m.mutationId))
-        .map((m) => m.type);
-      const uniqueTypes = Array.from(new Set(appliedTypes));
-      const auditCategory =
-        uniqueTypes.some((t) => t.includes('FEE') || t.includes('PAYROLL'))
-          ? 'Finance'
-          : uniqueTypes.some((t) => t.includes('GRADE') || t.includes('TEST') || t.includes('HOMEWORK'))
-          ? 'Academics'
-          : uniqueTypes.some((t) => t.includes('ATTENDANCE') || t.includes('LEAVE'))
-          ? 'Attendance'
-          : uniqueTypes.some((t) => t === 'UPDATE_INSTITUTE')
-          ? 'Settings'
-          : 'Campus';
-      const labelFor = (t: string) =>
-        t
-          .replace(/^UPSERT_/, 'updated ')
-          .replace(/^DELETE_/, 'removed ')
-          .replace(/^RECORD_/, 'recorded ')
-          .replace(/^CREATE_/, 'created ')
-          .replace(/^UPDATE_/, 'updated ')
-          .replace(/^SUBMIT_/, 'submitted ')
-          .replace(/^REVIEW_/, 'reviewed ')
-          .replace(/^TOGGLE_/, 'updated ')
-          .toLowerCase()
-          .replace(/_/g, ' ');
-      const auditSummary =
-        appliedTypes.length === 1
-          ? `${user.displayName} ${labelFor(appliedTypes[0])}`
-          : `${user.displayName} saved ${appliedTypes.length} updates (${uniqueTypes
-              .slice(0, 3)
-              .map(labelFor)
-              .join(', ')}${uniqueTypes.length > 3 ? ', ...' : ''})`;
-
-      const hasNonReceiptMutation = uniqueTypes.some(
-        (t) => t !== 'MARK_HOMEWORK_SEEN' && t !== 'MARK_CLASS_TEST_SEEN'
-      );
-
-      const nextVersion = await saveInstituteSnapshot({
-        instituteId: user.instituteId,
-        prevBucket: snap.bucket,
-        nextBucket,
-        prevUsers,
-        nextUsers: scopedStore.users,
-        changedShards: Array.from(touchedShards),
-        ...(hasNonReceiptMutation
-          ? {
+        const nextVersion = hasNonReceiptMutation
+          ? await saveInstituteSnapshot({
+              instituteId: user.instituteId,
+              prevBucket: snap.bucket,
+              nextBucket,
+              prevUsers,
+              nextUsers: scopedStore.users,
+              changedShards: Array.from(touchedShards),
               auditEvent: {
                 action: 'DATA_UPDATED' as const,
                 actorId: user.id,
@@ -1653,55 +1659,76 @@ export function createApiApp() {
                 category: auditCategory,
                 summary: auditSummary.slice(0, 220),
               },
-            }
-          : {}),
+            })
+          : await queueDeferredReceiptSave({
+              instituteId: user.instituteId,
+              nextBucket,
+              users: scopedStore.users,
+              count: appliedMutations.length,
+            });
+
+        return {
+          status: 200 as const,
+          prevBucket: snap.bucket,
+          nextBucket,
+          scopedStore,
+          appliedMutations,
+          body: {
+            ackedIds,
+            bundle: buildRoleScopedBundle(
+              nextBucket,
+              user,
+              getR2Config().isConfigured,
+              scopedStore,
+              nextVersion || snap.versionKey
+            ),
+          },
+        };
       });
 
-      // Best-effort Web Push delivery for announcements, attendance alerts, fees, homework & leaves
-      try {
-        const pushCfg = getWebPushConfig();
-        const subscriptions = nextBucket.pushSubscriptions || [];
-        if (pushCfg.configured && subscriptions.length > 0 && appliedMutations.length > 0) {
-          const jobs = buildPushJobsFromSyncMutations({
-            mutations: appliedMutations,
-            prevBucket: snap.bucket,
-            nextBucket,
-            users: scopedStore.users,
-            actorUser: user,
-          });
-          if (jobs.length > 0) {
-            const expiredSet = new Set<string>();
-            await Promise.all(
-              jobs.map(async (job) => {
-                const targetSet = new Set(job.targetUserIds);
-                const matchingSubs = subscriptions.filter((sub) => targetSet.has(sub.userId));
-                if (matchingSubs.length === 0) return;
-                const delivery = await sendWebPushToSubscriptions(matchingSubs, job.payload);
-                delivery.expiredEndpoints.forEach((ep) => expiredSet.add(ep));
-              })
-            );
-            if (expiredSet.size > 0) {
-              await removeInstitutePushSubscriptions({
-                instituteId: user.instituteId,
-                endpoints: Array.from(expiredSet),
-              });
-            }
-          }
-        }
-      } catch {
-        // Non-blocking: Web Push failures never reject sync
+      if (outcome.status !== 200) {
+        res.status(outcome.status).json({ error: outcome.error });
+        return;
       }
 
-      res.json({
-        ackedIds,
-        bundle: buildRoleScopedBundle(
-          nextBucket,
-          user,
-          getR2Config().isConfigured,
-          scopedStore,
-          nextVersion || snap.versionKey
-        ),
-      });
+      if ('appliedMutations' in outcome && outcome.appliedMutations) {
+        // Best-effort Web Push delivery outside the write lock
+        try {
+          const pushCfg = getWebPushConfig();
+          const subscriptions = outcome.nextBucket.pushSubscriptions || [];
+          if (pushCfg.configured && subscriptions.length > 0 && outcome.appliedMutations.length > 0) {
+            const jobs = buildPushJobsFromSyncMutations({
+              mutations: outcome.appliedMutations,
+              prevBucket: outcome.prevBucket,
+              nextBucket: outcome.nextBucket,
+              users: outcome.scopedStore.users,
+              actorUser: user,
+            });
+            if (jobs.length > 0) {
+              const expiredSet = new Set<string>();
+              await Promise.all(
+                jobs.map(async (job) => {
+                  const targetSet = new Set(job.targetUserIds);
+                  const matchingSubs = subscriptions.filter((sub) => targetSet.has(sub.userId));
+                  if (matchingSubs.length === 0) return;
+                  const delivery = await sendWebPushToSubscriptions(matchingSubs, job.payload);
+                  delivery.expiredEndpoints.forEach((ep) => expiredSet.add(ep));
+                })
+              );
+              if (expiredSet.size > 0) {
+                await removeInstitutePushSubscriptions({
+                  instituteId: user.instituteId,
+                  endpoints: Array.from(expiredSet),
+                });
+              }
+            }
+          }
+        } catch {
+          // Non-blocking: Web Push failures never reject sync
+        }
+      }
+
+      res.json(outcome.body);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync mutation rejected';
       console.error('[sync] Failed to sync institute mutations:', err);
@@ -1737,32 +1764,81 @@ export function createApiApp() {
       return;
     }
 
-    const snap = await loadInstituteSnapshot(actor.instituteId);
-    if (!snap) {
-      res.status(404).json({ error: 'Institute workspace not found.' });
-      return;
-    }
+    const outcome = await withInstituteLock(actor.instituteId, async () => {
+      const snap = await loadInstituteSnapshot(actor.instituteId);
+      if (!snap) return { status: 404 as const, error: 'Institute workspace not found.' };
 
-    const prevUsers = structuredClone(snap.users);
-    const nextUsers = structuredClone(snap.users);
+      const prevUsers = structuredClone(snap.users);
+      const nextUsers = structuredClone(snap.users);
 
-    if (typeof id === 'string' && id.trim()) {
-      const existing = nextUsers.find(
-        (u) => u.id === id && u.instituteId === actor.instituteId && u.role === 'admin'
+      if (typeof id === 'string' && id.trim()) {
+        const existing = nextUsers.find(
+          (u) => u.id === id && u.instituteId === actor.instituteId && u.role === 'admin'
+        );
+        if (!existing) return { status: 404 as const, error: 'Administrator account not found.' };
+
+        existing.displayName = displayName.trim().slice(0, 80);
+        existing.title =
+          typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : existing.title;
+        if (normEmail) existing.email = normEmail;
+        if (normPhone !== undefined) existing.phone = normPhone;
+        if (typeof password === 'string' && password.trim().length >= 6) {
+          existing.passwordHash = hashPassword(password.trim());
+          existing.mustChangePassword = existing.id !== actor.id;
+        }
+
+        await saveInstituteSnapshot({
+          instituteId: actor.instituteId,
+          nextBucket: snap.bucket,
+          prevUsers,
+          nextUsers,
+          changedShards: ['accounts'],
+        });
+
+        const scopedStore: PersistedStore = {
+          schemaVersion: 3,
+          institutes: { [actor.instituteId]: snap.bucket },
+          users: nextUsers,
+        };
+        return {
+          status: 200 as const,
+          bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
+        };
+      }
+
+      if (typeof password !== 'string' || password.trim().length < 6) {
+        return {
+          status: 400 as const,
+          error: 'Initial password (min 6 characters) is required for a new admin.',
+        };
+      }
+
+      const duplicate = nextUsers.find(
+        (u) =>
+          u.instituteId === actor.instituteId &&
+          ((normEmail && u.email === normEmail) || (normPhone && phonesMatch(u.phone, normPhone)))
       );
-      if (!existing) {
-        res.status(404).json({ error: 'Administrator account not found.' });
-        return;
+      if (duplicate) {
+        return {
+          status: 409 as const,
+          error: 'An account with this email or phone already exists in this institute.',
+        };
       }
-      existing.displayName = displayName.trim().slice(0, 80);
-      existing.title =
-        typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : existing.title;
-      if (normEmail) existing.email = normEmail;
-      if (normPhone !== undefined) existing.phone = normPhone;
-      if (typeof password === 'string' && password.trim().length >= 6) {
-        existing.passwordHash = hashPassword(password.trim());
-        existing.mustChangePassword = existing.id !== actor.id;
-      }
+
+      const newAdminName = displayName.trim().slice(0, 80);
+      nextUsers.push({
+        id: `usr-adm-${Date.now()}`,
+        instituteId: actor.instituteId,
+        displayName: newAdminName,
+        title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : 'Administrator',
+        email: normEmail,
+        phone: normPhone,
+        passwordHash: hashPassword(password.trim()),
+        role: 'admin',
+        linkedStudentIds: [],
+        mustChangePassword: true,
+        createdAt: new Date().toISOString(),
+      });
 
       await saveInstituteSnapshot({
         instituteId: actor.instituteId,
@@ -1770,6 +1846,11 @@ export function createApiApp() {
         prevUsers,
         nextUsers,
         changedShards: ['accounts'],
+        auditEvent: {
+          action: 'ADMIN_ADDED',
+          actorId: actor.id,
+          summary: `Added administrator ${newAdminName}`,
+        },
       });
 
       const scopedStore: PersistedStore = {
@@ -1777,67 +1858,17 @@ export function createApiApp() {
         institutes: { [actor.instituteId]: snap.bucket },
         users: nextUsers,
       };
-      res.json({
+      return {
+        status: 200 as const,
         bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
-      });
-      return;
-    }
-
-    if (typeof password !== 'string' || password.trim().length < 6) {
-      res.status(400).json({
-        error: 'Initial password (min 6 characters) is required for a new admin.',
-      });
-      return;
-    }
-
-    const duplicate = nextUsers.find(
-      (u) =>
-        u.instituteId === actor.instituteId &&
-        ((normEmail && u.email === normEmail) || (normPhone && phonesMatch(u.phone, normPhone)))
-    );
-    if (duplicate) {
-      res.status(409).json({
-        error: 'An account with this email or phone already exists in this institute.',
-      });
-      return;
-    }
-
-    const newAdminName = displayName.trim().slice(0, 80);
-    nextUsers.push({
-      id: `usr-adm-${Date.now()}`,
-      instituteId: actor.instituteId,
-      displayName: newAdminName,
-      title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 40) : 'Administrator',
-      email: normEmail,
-      phone: normPhone,
-      passwordHash: hashPassword(password.trim()),
-      role: 'admin',
-      linkedStudentIds: [],
-      mustChangePassword: true,
-      createdAt: new Date().toISOString(),
+      };
     });
 
-    await saveInstituteSnapshot({
-      instituteId: actor.instituteId,
-      nextBucket: snap.bucket,
-      prevUsers,
-      nextUsers,
-      changedShards: ['accounts'],
-      auditEvent: {
-        action: 'ADMIN_ADDED',
-        actorId: actor.id,
-        summary: `Added administrator ${newAdminName}`,
-      },
-    });
-
-    const scopedStore: PersistedStore = {
-      schemaVersion: 3,
-      institutes: { [actor.instituteId]: snap.bucket },
-      users: nextUsers,
-    };
-    res.json({
-      bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
-    });
+    if (outcome.status !== 200) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+    res.json({ bundle: outcome.bundle });
   });
 
   // Admin: Remove another Administrator account
@@ -1853,46 +1884,51 @@ export function createApiApp() {
       return;
     }
 
-    const snap = await loadInstituteSnapshot(actor.instituteId);
-    if (!snap) {
-      res.status(404).json({ error: 'Institute workspace not found.' });
-      return;
-    }
+    const outcome = await withInstituteLock(actor.instituteId, async () => {
+      const snap = await loadInstituteSnapshot(actor.instituteId);
+      if (!snap) return { status: 404 as const, error: 'Institute workspace not found.' };
 
-    const prevUsers = structuredClone(snap.users);
-    const instituteAdmins = prevUsers.filter(
-      (u) => u.instituteId === actor.instituteId && u.role === 'admin'
-    );
-    if (instituteAdmins.length <= 1) {
-      res.status(400).json({ error: 'Institute must retain at least one administrator account.' });
-      return;
-    }
+      const prevUsers = structuredClone(snap.users);
+      const instituteAdmins = prevUsers.filter(
+        (u) => u.instituteId === actor.instituteId && u.role === 'admin'
+      );
+      if (instituteAdmins.length <= 1) {
+        return { status: 400 as const, error: 'Institute must retain at least one administrator account.' };
+      }
 
-    const nextUsers = prevUsers.filter(
-      (u) => !(u.id === adminId && u.instituteId === actor.instituteId && u.role === 'admin')
-    );
+      const nextUsers = prevUsers.filter(
+        (u) => !(u.id === adminId && u.instituteId === actor.instituteId && u.role === 'admin')
+      );
 
-    await saveInstituteSnapshot({
-      instituteId: actor.instituteId,
-      nextBucket: snap.bucket,
-      prevUsers,
-      nextUsers,
-      changedShards: ['accounts'],
-      auditEvent: {
-        action: 'ADMIN_REMOVED',
-        actorId: actor.id,
-        summary: `Removed administrator ${adminId}`,
-      },
+      await saveInstituteSnapshot({
+        instituteId: actor.instituteId,
+        nextBucket: snap.bucket,
+        prevUsers,
+        nextUsers,
+        changedShards: ['accounts'],
+        auditEvent: {
+          action: 'ADMIN_REMOVED',
+          actorId: actor.id,
+          summary: `Removed administrator ${adminId}`,
+        },
+      });
+
+      const scopedStore: PersistedStore = {
+        schemaVersion: 3,
+        institutes: { [actor.instituteId]: snap.bucket },
+        users: nextUsers,
+      };
+      return {
+        status: 200 as const,
+        bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
+      };
     });
 
-    const scopedStore: PersistedStore = {
-      schemaVersion: 3,
-      institutes: { [actor.instituteId]: snap.bucket },
-      users: nextUsers,
-    };
-    res.json({
-      bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
-    });
+    if (outcome.status !== 200) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+    res.json({ bundle: outcome.bundle });
   });
 
   // Admin: Reset a student, parent, or teacher password back to their temporary formula password
@@ -1908,50 +1944,54 @@ export function createApiApp() {
       return;
     }
 
-    const snap = await loadInstituteSnapshot(actor.instituteId);
-    if (!snap) {
-      res.status(404).json({ error: 'Institute workspace not found.' });
-      return;
-    }
+    const outcome = await withInstituteLock(actor.instituteId, async () => {
+      const snap = await loadInstituteSnapshot(actor.instituteId);
+      if (!snap) return { status: 404 as const, error: 'Institute workspace not found.' };
 
-    const prevUsers = structuredClone(snap.users);
-    const nextUsers = structuredClone(snap.users);
-    const scopedStore: PersistedStore = {
-      schemaVersion: 3,
-      institutes: { [actor.instituteId]: snap.bucket },
-      users: nextUsers,
-    };
+      const prevUsers = structuredClone(snap.users);
+      const nextUsers = structuredClone(snap.users);
+      const scopedStore: PersistedStore = {
+        schemaVersion: 3,
+        institutes: { [actor.instituteId]: snap.bucket },
+        users: nextUsers,
+      };
 
-    const result = resetAccountToTempPassword(
-      scopedStore,
-      snap.bucket,
-      targetRole as 'student' | 'parent' | 'teacher',
-      targetId,
-      hashPassword
-    );
-    if (!result) {
-      res.status(404).json({ error: 'Target account not found.' });
-      return;
-    }
+      const result = resetAccountToTempPassword(
+        scopedStore,
+        snap.bucket,
+        targetRole as 'student' | 'parent' | 'teacher',
+        targetId,
+        hashPassword
+      );
+      if (!result) return { status: 404 as const, error: 'Target account not found.' };
 
-    await saveInstituteSnapshot({
-      instituteId: actor.instituteId,
-      nextBucket: snap.bucket,
-      prevUsers,
-      nextUsers: scopedStore.users,
-      changedShards: ['accounts'],
-      auditEvent: {
-        action: 'PASSWORD_RESET',
-        actorId: actor.id,
-        summary: `Reset temporary password for ${targetRole} ${targetId}`,
-      },
+      await saveInstituteSnapshot({
+        instituteId: actor.instituteId,
+        nextBucket: snap.bucket,
+        prevUsers,
+        nextUsers: scopedStore.users,
+        changedShards: ['accounts'],
+        auditEvent: {
+          action: 'PASSWORD_RESET',
+          actorId: actor.id,
+          summary: `Reset temporary password for ${targetRole} ${targetId}`,
+        },
+      });
+      return {
+        status: 200 as const,
+        payload: {
+          tempPassword: result.tempPassword,
+          phone: result.user.phone || '',
+          bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
+        },
+      };
     });
 
-    res.json({
-      tempPassword: result.tempPassword,
-      phone: result.user.phone || '',
-      bundle: buildRoleScopedBundle(snap.bucket, actor, getR2Config().isConfigured, scopedStore),
-    });
+    if (outcome.status !== 200) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome.payload);
   });
 
   // Admin: Activity Audit Log (recent account, grade, fee, payroll, and campus edits)
@@ -2270,6 +2310,12 @@ async function startServer() {
     fs.mkdirSync(path.resolve(process.cwd(), 'data'), { recursive: true });
     console.log(`Campus server running on http://0.0.0.0:${PORT}`);
   });
+
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(sig, () => {
+      void flushPendingReceiptSaves().finally(() => process.exit(0));
+    });
+  }
 }
 
 if (!process.env.VERCEL && process.env.DISABLE_SERVER_LISTEN !== 'true') {

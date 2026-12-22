@@ -168,15 +168,47 @@ function addUniqueSorted(list: string[] | undefined, value: string): string[] {
   return Array.from(set).sort();
 }
 
+const ATTENDANCE_MAX_CONCURRENCY = 8;
+const ATTENDANCE_INDEX_TTL_MS = 15_000;
+const attendanceIndexCache = new Map<string, { index: AttendanceShardIndex; loadedAt: number }>();
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
 export async function readAttendanceIndex(
   instituteId: string,
   useR2: boolean
 ): Promise<AttendanceShardIndex | null> {
-  return readDynamicShard<AttendanceShardIndex>({
+  const cacheKey = `${instituteId}:${useR2 ? 'r2' : 'local'}`;
+  const cached = attendanceIndexCache.get(cacheKey);
+  if (cached && Date.now() - cached.loadedAt < ATTENDANCE_INDEX_TTL_MS) {
+    return cached.index;
+  }
+  const index = await readDynamicShard<AttendanceShardIndex>({
     instituteId,
     shardName: 'attendance-index',
     useR2,
   });
+  if (index) {
+    attendanceIndexCache.set(cacheKey, { index, loadedAt: Date.now() });
+  }
+  return index;
 }
 
 /**
@@ -220,7 +252,7 @@ export async function syncPartitionedAttendanceShards(params: {
   }
 
   const dirtyMonths = new Set<string>();
-  const writeTasks: Array<Promise<void>> = [];
+  const writeJobs: Array<() => Promise<void>> = [];
 
   for (const key of allSecMonthKeys) {
     const nextEntry = nextSecMonths.get(key);
@@ -267,10 +299,11 @@ export async function syncPartitionedAttendanceShards(params: {
 
     dirtyMonths.add(month);
     nextIndex.sectionMonths[sectionId] = addUniqueSorted(nextIndex.sectionMonths[sectionId], month);
-    writeTasks.push(
+    const targetShardName = sectionAttendanceShardName(sectionId, month) as R2ShardName;
+    writeJobs.push(() =>
       writeDynamicShard({
         instituteId,
-        shardName: sectionAttendanceShardName(sectionId, month) as R2ShardName,
+        shardName: targetShardName,
         data: nextPacked,
         useR2,
       })
@@ -280,10 +313,11 @@ export async function syncPartitionedAttendanceShards(params: {
   for (const month of dirtyMonths) {
     const summary = buildMonthlySummaryShard(month, nextBucket.attendance || []);
     nextIndex.summaryMonths = addUniqueSorted(nextIndex.summaryMonths, month);
-    writeTasks.push(
+    const targetSummaryName = summaryShardName(month) as R2ShardName;
+    writeJobs.push(() =>
       writeDynamicShard({
         instituteId,
-        shardName: summaryShardName(month) as R2ShardName,
+        shardName: targetSummaryName,
         data: summary,
         useR2,
       })
@@ -322,10 +356,11 @@ export async function syncPartitionedAttendanceShards(params: {
       continue;
     }
     nextIndex.teacherMonths = addUniqueSorted(nextIndex.teacherMonths, month);
-    writeTasks.push(
+    const targetTeacherShard = teacherAttendanceShardName(month) as R2ShardName;
+    writeJobs.push(() =>
       writeDynamicShard({
         instituteId,
-        shardName: teacherAttendanceShardName(month) as R2ShardName,
+        shardName: targetTeacherShard,
         data: nextPacked,
         useR2,
       })
@@ -364,23 +399,28 @@ export async function syncPartitionedAttendanceShards(params: {
       continue;
     }
     nextIndex.leaveMonths = addUniqueSorted(nextIndex.leaveMonths, month);
-    writeTasks.push(
+    const targetLeaveShard = leaveShardName(month) as R2ShardName;
+    writeJobs.push(() =>
       writeDynamicShard({
         instituteId,
-        shardName: leaveShardName(month) as R2ShardName,
+        shardName: targetLeaveShard,
         data: nextPacked,
         useR2,
       })
     );
   }
 
-  if (writeTasks.length > 0 || !existingIndex.sectionMonths) {
-    await Promise.all(writeTasks);
+  if (writeJobs.length > 0 || !existingIndex.sectionMonths) {
+    await mapWithConcurrency(writeJobs, ATTENDANCE_MAX_CONCURRENCY, (job) => job());
     await writeDynamicShard({
       instituteId,
       shardName: 'attendance-index',
       data: nextIndex,
       useR2,
+    });
+    attendanceIndexCache.set(`${instituteId}:${useR2 ? 'r2' : 'local'}`, {
+      index: nextIndex,
+      loadedAt: Date.now(),
     });
   }
 
@@ -414,6 +454,10 @@ export async function loadPartitionedAttendanceForSnapshot(params: {
     };
   }
 
+  const totalSections = Object.keys(index.sectionMonths || {}).length;
+  const effectiveRecentMonths =
+    totalSections > 150 && maxRecentMonths > 1 ? 1 : maxRecentMonths;
+
   const allMonthsSet = new Set<string>([
     ...Object.values(index.sectionMonths || {}).flat(),
     ...(index.teacherMonths || []),
@@ -421,47 +465,42 @@ export async function loadPartitionedAttendanceForSnapshot(params: {
   ]);
   const sortedMonths = Array.from(allMonthsSet).sort();
   const recentMonths = new Set(
-    maxRecentMonths > 0 ? sortedMonths.slice(-maxRecentMonths) : sortedMonths
+    effectiveRecentMonths > 0 ? sortedMonths.slice(-effectiveRecentMonths) : sortedMonths
   );
 
-  const secReads: Array<Promise<SectionMonthlyAttendanceShard | null>> = [];
+  const secTargets: Array<{ secId: string; month: string }> = [];
   for (const [secId, months] of Object.entries(index.sectionMonths || {})) {
     for (const month of months) {
       if (!recentMonths.has(month)) continue;
-      secReads.push(
-        readDynamicShard<SectionMonthlyAttendanceShard>({
-          instituteId,
-          shardName: sectionAttendanceShardName(secId, month) as R2ShardName,
-          useR2,
-        })
-      );
+      secTargets.push({ secId, month });
     }
   }
 
-  const teacherReads = (index.teacherMonths || [])
-    .filter((m) => recentMonths.has(m))
-    .map((m) =>
+  const teacherMonthsToLoad = (index.teacherMonths || []).filter((m) => recentMonths.has(m));
+  const leaveMonthsToLoad = (index.leaveMonths || []).filter((m) => recentMonths.has(m));
+
+  const [secShards, teacherShards, leaveShards] = await Promise.all([
+    mapWithConcurrency(secTargets, ATTENDANCE_MAX_CONCURRENCY, ({ secId, month }) =>
+      readDynamicShard<SectionMonthlyAttendanceShard>({
+        instituteId,
+        shardName: sectionAttendanceShardName(secId, month) as R2ShardName,
+        useR2,
+      })
+    ),
+    mapWithConcurrency(teacherMonthsToLoad, ATTENDANCE_MAX_CONCURRENCY, (m) =>
       readDynamicShard<TeacherMonthlyAttendanceShard>({
         instituteId,
         shardName: teacherAttendanceShardName(m) as R2ShardName,
         useR2,
       })
-    );
-
-  const leaveReads = (index.leaveMonths || [])
-    .filter((m) => recentMonths.has(m))
-    .map((m) =>
+    ),
+    mapWithConcurrency(leaveMonthsToLoad, ATTENDANCE_MAX_CONCURRENCY, (m) =>
       readDynamicShard<MonthlyLeaveShard>({
         instituteId,
         shardName: leaveShardName(m) as R2ShardName,
         useR2,
       })
-    );
-
-  const [secShards, teacherShards, leaveShards] = await Promise.all([
-    Promise.all(secReads),
-    Promise.all(teacherReads),
-    Promise.all(leaveReads),
+    ),
   ]);
 
   const attendance: AttendanceRecord[] = [];
@@ -549,15 +588,16 @@ export async function queryAttendanceOnDemand(params: {
             .filter(([, months]) => months.includes(month))
             .map(([secId]) => secId);
 
-    const secShards = await Promise.all(
-      targetSections.map((secId) =>
+    const secShards = await mapWithConcurrency(
+      targetSections,
+      ATTENDANCE_MAX_CONCURRENCY,
+      (secId) =>
         readDynamicShard<SectionMonthlyAttendanceShard>({
           instituteId,
           shardName: sectionAttendanceShardName(secId, month) as R2ShardName,
           useR2,
           date,
         })
-      )
     );
 
     const attendance: AttendanceRecord[] = [];

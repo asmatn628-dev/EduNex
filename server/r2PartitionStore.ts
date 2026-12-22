@@ -30,8 +30,11 @@ import {
   packAuditTuple,
   packAuthTuple,
   packPushTuple,
+  packSectionHistory,
   packSeenMap,
   packShortTable,
+  packSubmissionsMap,
+  packTestSubjects,
   type PushTuple,
   R2_CHUNK_TARGET_BYTES,
   R2_MAX_AUDIT_PER_MONTH,
@@ -55,8 +58,11 @@ import {
   unpackAuditTuple,
   unpackAuthTuple,
   unpackPushTuple,
+  unpackSectionHistory,
   unpackSeenMap,
   unpackShortTable,
+  unpackSubmissionsMap,
+  unpackTestSubjects,
 } from './r2Compact.ts';
 import type { InstituteDataBucket, StoredPushSubscription, StoredUser } from './seedData.ts';
 
@@ -154,6 +160,26 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+function createKeyedMutex() {
+  const chains = new Map<string, Promise<unknown>>();
+  return async function withKeyLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = chains.get(key) || Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    const tail = run.catch(() => undefined);
+    chains.set(key, tail);
+    try {
+      return await run;
+    } finally {
+      if (chains.get(key) === tail) {
+        chains.delete(key);
+      }
+    }
+  };
+}
+
+const withAuditMonthLock = createKeyedMutex();
+const withAuthBucketLock = createKeyedMutex();
+
 // ── Shared inline / chunked serializer helpers ───────────────────────────────────
 function packUsersTable(users: StoredUser[]): ShortTable | undefined {
   const normalized = users.map((u) => ({
@@ -186,10 +212,11 @@ function unpackUsersTable(instituteId: string, tbl: ShortTable | undefined | nul
 
 function packClassTestsTable(tests: ClassTest[]): ShortTable | undefined {
   if (!tests.length) return undefined;
-  const compact = tests.map((t) => {
-    const sn = packSeenMap(t.seenBy);
-    return sn ? { ...t, seenBy: sn } : { ...t, seenBy: undefined };
-  });
+  const compact = tests.map((t) => ({
+    ...t,
+    subjects: packTestSubjects(t.subjects) as unknown as ClassTest['subjects'],
+    seenBy: packSeenMap(t.seenBy) as unknown as ClassTest['seenBy'],
+  }));
   return packShortTable(compact, SPEC_CLASS_TEST);
 }
 
@@ -199,23 +226,25 @@ function unpackClassTestsTable(instituteId: string, tbl: ShortTable | undefined 
     subjects: [],
     status: 'scheduled',
   }).map((t) => {
+    const subjects = unpackTestSubjects(t.subjects);
     const seenBy = unpackSeenMap(t.seenBy);
-    if (seenBy) return { ...t, seenBy };
+    if (seenBy) return { ...t, subjects, seenBy };
     if ('seenBy' in t) {
-      const rest = { ...t };
+      const rest = { ...t, subjects };
       delete rest.seenBy;
       return rest;
     }
-    return t;
+    return { ...t, subjects };
   });
 }
 
 function packHomeworkTable(items: HomeworkAssignment[]): ShortTable | undefined {
   if (!items.length) return undefined;
-  const compact = items.map((h) => {
-    const sn = packSeenMap(h.seenBy);
-    return sn ? { ...h, seenBy: sn } : { ...h, seenBy: undefined };
-  });
+  const compact = items.map((h) => ({
+    ...h,
+    submissions: packSubmissionsMap(h.submissions) as unknown as HomeworkAssignment['submissions'],
+    seenBy: packSeenMap(h.seenBy) as unknown as HomeworkAssignment['seenBy'],
+  }));
   return packShortTable(compact, SPEC_HOMEWORK);
 }
 
@@ -225,14 +254,15 @@ function unpackHomeworkTable(instituteId: string, tbl: ShortTable | undefined | 
     description: '',
     submissions: {},
   }).map((h) => {
+    const submissions = unpackSubmissionsMap(h.submissions);
     const seenBy = unpackSeenMap(h.seenBy);
-    if (seenBy) return { ...h, seenBy };
+    if (seenBy) return { ...h, submissions, seenBy };
     if ('seenBy' in h) {
-      const rest = { ...h };
+      const rest = { ...h, submissions };
       delete rest.seenBy;
       return rest;
     }
-    return h;
+    return { ...h, submissions };
   });
 }
 
@@ -270,11 +300,20 @@ export async function saveRosterPartitioned(
   if (tch) manifest.tch = tch;
   if (tt) manifest.tt = tt;
 
+  const packedStudents = bucket.students.map((s) =>
+    s.sectionHistory?.length
+      ? ({
+          ...s,
+          sectionHistory: packSectionHistory(s.sectionHistory) as unknown as StudentRecord['sectionHistory'],
+        } satisfies StudentRecord)
+      : s
+  );
+
   const hashes: Record<string, string> = {};
-  const inlineStu = packShortTable(bucket.students, SPEC_STUDENT);
+  const inlineStu = packShortTable(packedStudents, SPEC_STUDENT);
 
   if (inlineStu && byteSize(inlineStu) > R2_CHUNK_TARGET_BYTES && !isNewDynamicShardUnsupported()) {
-    const stuChunks = splitIntoByteChunks(bucket.students, R2_CHUNK_TARGET_BYTES);
+    const stuChunks = splitIntoByteChunks(packedStudents, R2_CHUNK_TARGET_BYTES);
     const partNames: string[] = [];
     const pendingWrites: Array<{ part: string; doc: StudentChunkDoc }> = [];
 
@@ -321,6 +360,23 @@ export async function loadRosterPartitioned(
   timetable: TimetableSlot[];
   studentHashes: Record<string, string>;
 }> {
+  const decodeStudentsTable = (tbl: ShortTable | undefined | null): StudentRecord[] =>
+    unpackShortTable<StudentRecord>(tbl, SPEC_STUDENT, {
+      instituteId,
+      guardianRelation: 'parent',
+      guardianEmail: '',
+      guardianPhone: '',
+      address: '',
+      status: 'active',
+    }).map((s) => {
+      if (!('sectionHistory' in s)) return s;
+      const sectionHistory = unpackSectionHistory(s.sectionHistory);
+      if (sectionHistory) return { ...s, sectionHistory };
+      const rest = { ...s };
+      delete rest.sectionHistory;
+      return rest;
+    });
+
   let students: StudentRecord[] = [];
   if (Array.isArray(manifest?.sp) && manifest.sp.length > 0) {
     const loaded = await mapWithConcurrency(manifest.sp, R2_MAX_CONCURRENCY, (part) =>
@@ -328,27 +384,11 @@ export async function loadRosterPartitioned(
     );
     for (const doc of loaded) {
       if (doc?.s) {
-        students.push(
-          ...unpackShortTable<StudentRecord>(doc.s, SPEC_STUDENT, {
-            instituteId,
-            guardianRelation: 'parent',
-            guardianEmail: '',
-            guardianPhone: '',
-            address: '',
-            status: 'active',
-          })
-        );
+        students.push(...decodeStudentsTable(doc.s));
       }
     }
   } else {
-    students = unpackShortTable<StudentRecord>(manifest?.stu, SPEC_STUDENT, {
-      instituteId,
-      guardianRelation: 'parent',
-      guardianEmail: '',
-      guardianPhone: '',
-      address: '',
-      status: 'active',
-    });
+    students = decodeStudentsTable(manifest?.stu);
   }
 
   const rawInst = manifest?.i || fallbackMetaInst;
@@ -844,25 +884,27 @@ export async function saveAuditEntryToR2Monthly(
   const ym = extractYearMonth(entry.createdAt);
   const shardName = `audit-logs/${ym}` as R2ShardName;
   const cacheKey = `${instituteId}::${ym}`;
-  const cached = auditMonthCache.get(cacheKey);
-  let prevList: AuditTuple[];
-  if (cached && Date.now() - cached.loadedAt < AUDIT_CACHE_TTL_MS) {
-    prevList = cached.tuples;
-  } else {
-    const existing = await tryFetchDynamicShard<AuditMonthShard>(instituteId, shardName);
-    if (isNewDynamicShardUnsupported()) return false;
-    prevList = Array.isArray(existing?.l) ? existing.l : [];
-  }
+  return withAuditMonthLock(cacheKey, async () => {
+    const cached = auditMonthCache.get(cacheKey);
+    let prevList: AuditTuple[];
+    if (cached && Date.now() - cached.loadedAt < AUDIT_CACHE_TTL_MS) {
+      prevList = cached.tuples;
+    } else {
+      const existing = await tryFetchDynamicShard<AuditMonthShard>(instituteId, shardName);
+      if (isNewDynamicShardUnsupported()) return false;
+      prevList = Array.isArray(existing?.l) ? existing.l : [];
+    }
 
-  const nextList = [
-    packAuditTuple(entry),
-    ...prevList.filter((t) => Array.isArray(t) && t[0] !== entry.id),
-  ].slice(0, R2_MAX_AUDIT_PER_MONTH);
-  const ok = await tryPutDynamicShard(instituteId, shardName, { l: nextList } satisfies AuditMonthShard);
-  if (ok) {
-    auditMonthCache.set(cacheKey, { tuples: nextList, loadedAt: Date.now() });
-  }
-  return ok;
+    const nextList = [
+      packAuditTuple(entry),
+      ...prevList.filter((t) => Array.isArray(t) && t[0] !== entry.id),
+    ].slice(0, R2_MAX_AUDIT_PER_MONTH);
+    const ok = await tryPutDynamicShard(instituteId, shardName, { l: nextList } satisfies AuditMonthShard);
+    if (ok) {
+      auditMonthCache.set(cacheKey, { tuples: nextList, loadedAt: Date.now() });
+    }
+    return ok;
+  });
 }
 
 export async function readAuditLogsFromR2Monthly(
@@ -963,46 +1005,48 @@ export async function applyAuthBucketMutations(mutations: AuthBucketMutation[]):
       Array.from(byBucket.entries()),
       R2_MAX_CONCURRENCY,
       async ([bucketShard, ops]) => {
-        if (isNewDynamicShardUnsupported()) {
-          fallbackNeeded = true;
-          return;
-        }
-        const existing =
-          (await tryFetchDynamicShard<AuthBucketDoc>(R2_REGISTRY_TENANT, bucketShard as R2ShardName)) ||
-          { a: {} };
-        if (isNewDynamicShardUnsupported()) {
-          fallbackNeeded = true;
-          return;
-        }
-        const map: Record<string, AuthTuple[]> = { ...(existing.a || {}) };
-        let dirty = false;
-
-        for (const op of ops) {
-          const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
-          const rmId = op.removeUserId || op.upsertUser?.id;
-          const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
-          const filtered =
-            rmId && rmInst ? cur.filter((t) => !(t[0] === rmId && t[1] === rmInst)) : cur;
-          if (op.upsertUser) {
-            filtered.push(packAuthTuple(op.upsertUser));
-            map[op.key] = filtered;
-            dirty = true;
-          } else if (filtered.length !== cur.length) {
-            if (filtered.length === 0) delete map[op.key];
-            else map[op.key] = filtered;
-            dirty = true;
-          }
-        }
-
-        if (dirty) {
-          const nextDoc: AuthBucketDoc = { a: map };
-          const ok = await tryPutDynamicShard(R2_REGISTRY_TENANT, bucketShard as R2ShardName, nextDoc);
-          if (!ok) {
+        await withAuthBucketLock(bucketShard, async () => {
+          if (isNewDynamicShardUnsupported()) {
             fallbackNeeded = true;
-          } else {
-            bucketCache.set(bucketShard, { doc: nextDoc, loadedAt: Date.now() });
+            return;
           }
-        }
+          const existing =
+            (await tryFetchDynamicShard<AuthBucketDoc>(R2_REGISTRY_TENANT, bucketShard as R2ShardName)) ||
+            { a: {} };
+          if (isNewDynamicShardUnsupported()) {
+            fallbackNeeded = true;
+            return;
+          }
+          const map: Record<string, AuthTuple[]> = { ...(existing.a || {}) };
+          let dirty = false;
+
+          for (const op of ops) {
+            const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
+            const rmId = op.removeUserId || op.upsertUser?.id;
+            const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
+            const filtered =
+              rmId && rmInst ? cur.filter((t) => !(t[0] === rmId && t[1] === rmInst)) : cur;
+            if (op.upsertUser) {
+              filtered.push(packAuthTuple(op.upsertUser));
+              map[op.key] = filtered;
+              dirty = true;
+            } else if (filtered.length !== cur.length) {
+              if (filtered.length === 0) delete map[op.key];
+              else map[op.key] = filtered;
+              dirty = true;
+            }
+          }
+
+          if (dirty) {
+            const nextDoc: AuthBucketDoc = { a: map };
+            const ok = await tryPutDynamicShard(R2_REGISTRY_TENANT, bucketShard as R2ShardName, nextDoc);
+            if (!ok) {
+              fallbackNeeded = true;
+            } else {
+              bucketCache.set(bucketShard, { doc: nextDoc, loadedAt: Date.now() });
+            }
+          }
+        });
       }
     );
 
@@ -1010,34 +1054,36 @@ export async function applyAuthBucketMutations(mutations: AuthBucketMutation[]):
   }
 
   // Fallback for older deployed Worker: compact tuple map in __edunex_registry__/accounts
-  const existing =
-    (await fetchInstituteShard<AuthBucketDoc>({
-      instituteId: R2_REGISTRY_TENANT,
-      shardName: 'accounts',
-    })) || { a: {} };
-  const map: Record<string, AuthTuple[]> = { ...(existing.a || {}) };
-  let dirty = false;
+  await withAuthBucketLock('__fallback_accounts__', async () => {
+    const existing =
+      (await fetchInstituteShard<AuthBucketDoc>({
+        instituteId: R2_REGISTRY_TENANT,
+        shardName: 'accounts',
+      })) || { a: {} };
+    const map: Record<string, AuthTuple[]> = { ...(existing.a || {}) };
+    let dirty = false;
 
-  for (const op of mutations) {
-    const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
-    const rmId = op.removeUserId || op.upsertUser?.id;
-    const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
-    const filtered =
-      rmId && rmInst ? cur.filter((t) => !(t[0] === rmId && t[1] === rmInst)) : cur;
-    if (op.upsertUser) {
-      filtered.push(packAuthTuple(op.upsertUser));
-      map[op.key] = filtered;
-      dirty = true;
-    } else if (filtered.length !== cur.length) {
-      if (filtered.length === 0) delete map[op.key];
-      else map[op.key] = filtered;
-      dirty = true;
+    for (const op of mutations) {
+      const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
+      const rmId = op.removeUserId || op.upsertUser?.id;
+      const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
+      const filtered =
+        rmId && rmInst ? cur.filter((t) => !(t[0] === rmId && t[1] === rmInst)) : cur;
+      if (op.upsertUser) {
+        filtered.push(packAuthTuple(op.upsertUser));
+        map[op.key] = filtered;
+        dirty = true;
+      } else if (filtered.length !== cur.length) {
+        if (filtered.length === 0) delete map[op.key];
+        else map[op.key] = filtered;
+        dirty = true;
+      }
     }
-  }
 
-  if (dirty) {
-    await putCheckedShard(R2_REGISTRY_TENANT, 'accounts', { a: map });
-  }
+    if (dirty) {
+      await putCheckedShard(R2_REGISTRY_TENANT, 'accounts', { a: map });
+    }
+  });
 }
 
 export function clearR2PartitionCaches(): void {
