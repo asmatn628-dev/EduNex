@@ -1,5 +1,5 @@
 import type { ClassSection, FeeInvoice, StudentRecord } from '../types/school';
-import { getCanonicalPhoneKey, phonesMatch } from './credentials';
+import { getCanonicalPhoneKey, phonesMatch } from './credentials.ts';
 
 const MONTH_NAMES = [
   'January',

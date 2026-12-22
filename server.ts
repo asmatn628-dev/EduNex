@@ -447,8 +447,9 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
       return;
     }
     res.status(401).json({ error: 'User session no longer valid' });
-  } catch {
-    res.status(500).json({ error: 'Unable to validate user session' });
+  } catch (err) {
+    console.error('[auth] Failed to validate user session:', err);
+    res.status(500).json({ error: 'Unable to validate user session. Please try again.' });
   }
 }
 
@@ -1215,35 +1216,45 @@ export function createApiApp() {
 
   // Role-scoped multi-institute workspace data bundle (supports ?version= conditional check)
   app.get('/api/institute/bundle', requireAuth, async (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    const clientVersion = typeof req.query.version === 'string' ? req.query.version : '';
-    const snap = await loadInstituteSnapshot(user.instituteId);
-    if (!snap) {
-      res.status(404).json({ error: 'Institute workspace not found' });
-      return;
+    try {
+      const user = req.authUser!;
+      const clientVersion = typeof req.query.version === 'string' ? req.query.version : '';
+      const snap = await loadInstituteSnapshot(user.instituteId);
+      if (!snap) {
+        res.status(404).json({ error: 'Institute workspace not found' });
+        return;
+      }
+      if (clientVersion && snap.versionKey && clientVersion === snap.versionKey) {
+        res.json({
+          unchanged: true,
+          syncVersion: snap.versionKey,
+          lastSyncedAt: new Date().toISOString(),
+        });
+        return;
+      }
+      const scopedStore: PersistedStore = {
+        schemaVersion: 3,
+        institutes: { [user.instituteId]: snap.bucket },
+        users: snap.users,
+      };
+      res.json(
+        buildRoleScopedBundle(
+          snap.bucket,
+          user,
+          getR2Config().isConfigured,
+          scopedStore,
+          snap.versionKey
+        )
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load institute workspace.';
+      console.error('[bundle] Failed to load workspace:', err);
+      const isStorageError =
+        /Cloudflare R2|R2 shard|R2 not configured|fetch failed|ECONNRESET|ETIMEDOUT|UNAVAILABLE|DEADLINE_EXCEEDED/i.test(
+          msg
+        );
+      res.status(isStorageError ? 503 : 500).json({ error: msg });
     }
-    if (clientVersion && snap.versionKey && clientVersion === snap.versionKey) {
-      res.json({
-        unchanged: true,
-        syncVersion: snap.versionKey,
-        lastSyncedAt: new Date().toISOString(),
-      });
-      return;
-    }
-    const scopedStore: PersistedStore = {
-      schemaVersion: 3,
-      institutes: { [user.instituteId]: snap.bucket },
-      users: snap.users,
-    };
-    res.json(
-      buildRoleScopedBundle(
-        snap.bucket,
-        user,
-        getR2Config().isConfigured,
-        scopedStore,
-        snap.versionKey
-      )
-    );
   });
 
   // Lookup existing parent/guardian profile by phone for fast auto-fill during enrollment (staff/admin only)
@@ -1456,27 +1467,27 @@ export function createApiApp() {
       return;
     }
 
-    const snap = await loadInstituteSnapshot(user.instituteId);
-    if (!snap) {
-      res.status(404).json({ error: 'Institute workspace not found' });
-      return;
-    }
-
-    const nextBucket = structuredClone(snap.bucket);
-    const prevUsers = structuredClone(snap.users);
-    const nextUsers = structuredClone(snap.users);
-    const scopedStore: PersistedStore = {
-      schemaVersion: 3,
-      institutes: { [user.instituteId]: nextBucket },
-      users: nextUsers,
-    };
-
-    const ackedIds: string[] = [];
-    const appliedMutations: PendingSyncMutation[] = [];
-    const touchedShards = new Set<CoreShardName>();
-    let mutated = false;
-
     try {
+      const snap = await loadInstituteSnapshot(user.instituteId);
+      if (!snap) {
+        res.status(404).json({ error: 'Institute workspace not found' });
+        return;
+      }
+
+      const nextBucket = structuredClone(snap.bucket);
+      const prevUsers = structuredClone(snap.users);
+      const nextUsers = structuredClone(snap.users);
+      const scopedStore: PersistedStore = {
+        schemaVersion: 3,
+        institutes: { [user.instituteId]: nextBucket },
+        users: nextUsers,
+      };
+
+      const ackedIds: string[] = [];
+      const appliedMutations: PendingSyncMutation[] = [];
+      const touchedShards = new Set<CoreShardName>();
+      let mutated = false;
+
       for (const m of mutations.slice(0, 100)) {
         if (!m || typeof m.mutationId !== 'string') continue;
         if (nextBucket.processedMutationIds.includes(m.mutationId)) {
@@ -1610,8 +1621,17 @@ export function createApiApp() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync mutation rejected';
-      const isStorageError = msg.includes('Cloudflare R2');
-      res.status(isStorageError ? 503 : 403).json({ error: msg });
+      console.error('[sync] Failed to sync institute mutations:', err);
+      const isStorageError =
+        /Cloudflare R2|R2 shard|R2 not configured|fetch failed|ECONNRESET|ETIMEDOUT|UNAVAILABLE|DEADLINE_EXCEEDED/i.test(
+          msg
+        );
+      const isPermissionOrValidation =
+        /privileges required|can only|cannot |not allowed|invalid |required|already in use|exceeds|must be/i.test(
+          msg
+        );
+      const status = isStorageError ? 503 : isPermissionOrValidation ? 403 : 500;
+      res.status(status).json({ error: msg });
     }
   });
 
