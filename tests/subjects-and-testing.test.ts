@@ -1895,6 +1895,15 @@ describe('Section Roll No prefill, +1 shifting & sorting', () => {
     } = await import('../src/utils/rollNo.ts');
 
     const { bucket, admin, store } = createFixtures();
+    bucket.institute.subscription = {
+      planId: 'tier_100',
+      studentLimit: 100,
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      proDesignExpiresAt: null,
+      smsCredits: 0,
+      aiScanCredits: 0,
+      updatedAt: new Date().toISOString(),
+    };
     // Replace students with 30 students in cls-10a (01..30) and 2 students in cls-10b (01, 09)
     bucket.students = Array.from({ length: 30 }, (_, i) => ({
       id: `s-${i + 1}`,
@@ -2048,6 +2057,15 @@ describe('Section Roll No prefill, +1 shifting & sorting', () => {
     } = await import('../src/utils/rollNo.ts');
 
     const { store, bucket, admin } = createFixtures();
+    bucket.institute.subscription = {
+      planId: 'tier_100',
+      studentLimit: 100,
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      proDesignExpiresAt: null,
+      smsCredits: 0,
+      aiScanCredits: 0,
+      updatedAt: new Date().toISOString(),
+    };
     bucket.classes = [
       { id: 'cls-10b', instituteId: bucket.institute.id, name: 'Grade 10 - B', gradeLevel: 'Grade 10', section: 'B', classTeacherId: '', room: '102', subjects: [], academicYear: '2026-2027' },
       { id: 'cls-9a', instituteId: bucket.institute.id, name: 'Grade 9 - A', gradeLevel: 'Grade 9', section: 'A', classTeacherId: '', room: '91', subjects: [], academicYear: '2026-2027' },

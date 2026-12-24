@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
-import { fetchGlobalEsheet } from '../R2/r2Client.ts';
+import { fetchGlobalEsheet } from './r2Client.ts';
 import {
   DEFAULT_ESHEET_COLORS,
   ESHEET_META,

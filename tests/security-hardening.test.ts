@@ -298,7 +298,7 @@ test('Express API blocks cross-origin CSRF mutations, rejects synthetic bridge t
 });
 
 test('Revision 2: magic-byte upload checks, storage download RBAC & sandbox headers, session revocation, and mutation validation', async () => {
-  const { matchesMimeMagicBytes, uploadInstituteObject } = await import('../R2/r2Client.ts');
+  const { matchesMimeMagicBytes, uploadInstituteObject } = await import('../server/r2Client.ts');
 
   // 1. Magic-byte validation rejects spoofed payloads and accepts genuine file headers
   const fakeHtmlAsPng = Buffer.from('<html><script>alert(1)</script></html>', 'utf8');
@@ -758,7 +758,7 @@ test('Revision 2: magic-byte upload checks, storage download RBAC & sandbox head
 });
 
 test('Revision 2: magic-byte upload checks, storage download RBAC & sandbox headers, session revocation, and mutation validation', async () => {
-  const { matchesMimeMagicBytes, uploadInstituteObject } = await import('../R2/r2Client.ts');
+  const { matchesMimeMagicBytes, uploadInstituteObject } = await import('../server/r2Client.ts');
 
   // 1. Magic-byte validation rejects spoofed payloads and accepts genuine file headers
   const fakeHtmlAsPng = Buffer.from('<html><script>alert(1)</script></html>', 'utf8');

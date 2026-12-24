@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { fetchInstituteShard, putInstituteShard } from '../R2/r2Client.ts';
-import { getR2Config } from '../R2/r2Config.ts';
+import { fetchInstituteShard, putInstituteShard } from './r2Client.ts';
+import { getR2Config } from './r2Config.ts';
 import type {
   BillingInstituteSummary,
   BillingOverviewStats,
@@ -23,10 +23,12 @@ import {
   cycleToMonths,
   DEFAULT_PLATFORM_BILLING_CONFIG,
   getEffectiveStudentLimit,
+  getSubscriptionAccessState,
   isExpiredPaidPlan,
   isPaidPlanActive,
   isProDesignActive,
   normalizeSubscription,
+  VALID_PLAN_IDS,
 } from '../src/utils/billing.ts';
 import {
   type CompactBillingShardDoc,
@@ -135,13 +137,22 @@ export function isSuperAdminEmail(email: string | undefined | null): boolean {
 
 function sanitizeLoadedConfig(raw: PlatformBillingConfig): PlatformBillingConfig {
   const defaults = cloneDefaultConfig();
+  const expectedIds = new Set<PlanId>(defaults.plans.map((p) => p.id));
+  const hasCurrentCatalog =
+    Array.isArray(raw.plans) &&
+    raw.plans.length === defaults.plans.length &&
+    raw.plans.every((p) => expectedIds.has(p.id));
   return {
     currency: 'PKR',
     freeStudentLimit:
       typeof raw.freeStudentLimit === 'number' && Number.isFinite(raw.freeStudentLimit) && raw.freeStudentLimit > 0
         ? Math.floor(raw.freeStudentLimit)
         : defaults.freeStudentLimit,
-    plans: Array.isArray(raw.plans) && raw.plans.length === 4 ? raw.plans : defaults.plans,
+    trialDays:
+      typeof raw.trialDays === 'number' && Number.isFinite(raw.trialDays) && raw.trialDays >= 1
+        ? Math.min(365, Math.floor(raw.trialDays))
+        : defaults.trialDays,
+    plans: hasCurrentCatalog ? raw.plans : defaults.plans,
     smsPacks: Array.isArray(raw.smsPacks) && raw.smsPacks.length > 0 ? raw.smsPacks : defaults.smsPacks,
     aiScanPacks:
       Array.isArray(raw.aiScanPacks) && raw.aiScanPacks.length > 0 ? raw.aiScanPacks : defaults.aiScanPacks,
@@ -367,18 +378,28 @@ export async function updatePlatformBillingConfig(
       1,
       10000,
     );
+    const trialDays = sanitizePositiveInt(
+      patch.trialDays,
+      current.trialDays || DEFAULT_PLATFORM_BILLING_CONFIG.trialDays,
+      1,
+      365,
+    );
 
     const plans = current.plans.map((existing) => {
       const incoming = Array.isArray(patch.plans)
         ? patch.plans.find((p) => p && p.id === existing.id)
         : undefined;
-      if (!incoming) return existing;
+      if (!incoming) {
+        return existing.id === 'free'
+          ? { ...existing, studentLimit: freeStudentLimit }
+          : existing;
+      }
       const studentLimit =
         existing.id === 'free'
           ? freeStudentLimit
           : incoming.studentLimit === null
             ? null
-            : sanitizePositiveInt(incoming.studentLimit, existing.studentLimit ?? 250, 1, 100000);
+            : sanitizePositiveInt(incoming.studentLimit, existing.studentLimit ?? 100, 1, 100000);
       return {
         ...existing,
         name: sanitizeShortText(incoming.name, 60) || existing.name,
@@ -472,6 +493,7 @@ export async function updatePlatformBillingConfig(
     const nextConfig: PlatformBillingConfig = {
       currency: 'PKR',
       freeStudentLimit,
+      trialDays,
       plans,
       smsPacks,
       aiScanPacks,
@@ -711,15 +733,14 @@ export async function overrideInstituteSubscription(params: {
       updatedBy: params.reviewedByEmail,
     };
 
-    const validPlans: PlanId[] = ['free', 'standard', 'growth', 'unlimited'];
-    if (params.planId && validPlans.includes(params.planId)) {
+    if (params.planId && VALID_PLAN_IDS.includes(params.planId)) {
       next.planId = params.planId;
       const planCfg = config.plans.find((p) => p.id === params.planId);
       if (params.studentLimit === undefined && planCfg) {
         next.studentLimit = planCfg.studentLimit;
       }
       if (params.planId === 'free' && params.expiresAt === undefined) {
-        next.expiresAt = null;
+        next.expiresAt = new Date(Date.now() + (config.trialDays || 7) * 86_400_000).toISOString();
       }
     }
 
@@ -727,7 +748,12 @@ export async function overrideInstituteSubscription(params: {
       next.studentLimit =
         params.studentLimit === null
           ? null
-          : sanitizePositiveInt(params.studentLimit, current.studentLimit ?? 50, 1, 100000);
+          : sanitizePositiveInt(
+              params.studentLimit,
+              current.studentLimit ?? config.freeStudentLimit,
+              1,
+              100000,
+            );
     }
 
     if (params.expiresAt !== undefined) {
@@ -925,6 +951,7 @@ export async function buildSuperAdminBillingOverview(): Promise<{
     totalSmsCreditsIssued += sub.totalSmsCreditsIssued ?? sub.smsCredits;
     totalAiScanCreditsIssued += sub.totalAiScanCreditsIssued ?? sub.aiScanCredits;
 
+    const access = getSubscriptionAccessState(sub, meta.institute.createdAt, nowMs, config);
     institutes.push({
       instituteId: meta.institute.id,
       name: meta.institute.name,
@@ -940,6 +967,7 @@ export async function buildSuperAdminBillingOverview(): Promise<{
       effectiveStudentLimit: getEffectiveStudentLimit(sub, nowMs, config),
       proDesignActive: isProDesignActive(sub, nowMs),
       isExpiredPaidPlan: isExpiredPaidPlan(sub, nowMs),
+      isTrialExpired: access.isTrialExpired,
       subscription: sub,
       pendingRequestCount: pendingByInst.get(meta.institute.id) || 0,
       lastUpdatedAt: meta.updatedAt || sub.updatedAt,

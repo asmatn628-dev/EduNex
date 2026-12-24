@@ -18,23 +18,31 @@ import {
   normalizeSubscription,
 } from './billing.ts';
 
-export type PlanCode = 'F' | 'S' | 'G' | 'U';
+export type PlanCode = 'F' | '1' | '2' | '3' | '4' | '5';
 export type CycleCode = '0' | '3' | '6' | '12';
 export type MethodCode = 'J' | 'E' | 'B';
 export type ReqStatusCode = 'p' | 'a' | 'r';
 
 export const PLAN_TO_CODE: Record<PlanId, PlanCode> = {
   free: 'F',
-  standard: 'S',
-  growth: 'G',
-  unlimited: 'U',
+  tier_100: '1',
+  tier_350: '2',
+  tier_500: '3',
+  tier_1000: '4',
+  tier_2000: '5',
 };
 
 export const CODE_TO_PLAN: Record<string, PlanId> = {
   F: 'free',
-  S: 'standard',
-  G: 'growth',
-  U: 'unlimited',
+  '1': 'tier_100',
+  '2': 'tier_350',
+  '3': 'tier_500',
+  '4': 'tier_1000',
+  '5': 'tier_2000',
+  // Legacy shard compatibility
+  S: 'tier_350',
+  G: 'tier_1000',
+  U: 'tier_2000',
 };
 
 export const CYCLE_TO_CODE: Record<BillingCycle, CycleCode> = {
@@ -236,6 +244,7 @@ export function unpackQuote(
 
 export interface CompactBillingConfig {
   fl: number;
+  td?: number;
   p: Array<[PlanCode, string, string, number | null, [number, number, number], string[]]>;
   sm: Array<[string, string, number, number]>;
   ai: Array<[string, string, number, number]>;
@@ -248,6 +257,7 @@ export interface CompactBillingConfig {
 export function packBillingConfig(cfg: PlatformBillingConfig): CompactBillingConfig {
   return {
     fl: cfg.freeStudentLimit,
+    td: cfg.trialDays || DEFAULT_PLATFORM_BILLING_CONFIG.trialDays,
     p: cfg.plans.map((pl) => [
       PLAN_TO_CODE[pl.id] || 'F',
       pl.name,
@@ -298,7 +308,7 @@ export function unpackBillingConfig(
       id: CODE_TO_PLAN[String(row[0] || 'F')] || 'free',
       name: String(row[1] || ''),
       tagline: String(row[2] || ''),
-      studentLimit: row[3] === null ? null : Number(row[3] ?? 50),
+      studentLimit: row[3] === null ? null : Number(row[3] ?? defaults.freeStudentLimit),
       pricing: {
         '3m': Number(row[4]?.[0] || 0),
         '6m': Number(row[4]?.[1] || 0),
@@ -320,13 +330,22 @@ export function unpackBillingConfig(
           };
         })
       : defaults.paymentAccounts;
+    const validExpectedIds = new Set<PlanId>(defaults.plans.map((pl) => pl.id));
+    const hasCurrentCatalog =
+      plans.length === defaults.plans.length &&
+      plans.every((pl) => validExpectedIds.has(pl.id));
+    const trialDays =
+      typeof c.td === 'number' && Number.isFinite(c.td) && c.td >= 1
+        ? Math.min(365, Math.floor(c.td))
+        : defaults.trialDays;
     return {
       currency: 'PKR',
       freeStudentLimit:
         typeof c.fl === 'number' && Number.isFinite(c.fl) && c.fl > 0
           ? Math.floor(c.fl)
           : defaults.freeStudentLimit,
-      plans: plans.length === 4 ? plans : defaults.plans,
+      trialDays,
+      plans: hasCurrentCatalog ? plans : defaults.plans,
       smsPacks: Array.isArray(c.sm)
         ? c.sm.map((pk) => ({
             id: String(pk[0] || ''),
@@ -361,13 +380,22 @@ export function unpackBillingConfig(
     };
   }
   const legacy = raw as Partial<PlatformBillingConfig>;
+  const validExpectedIds = new Set<PlanId>(defaults.plans.map((pl) => pl.id));
+  const legacyHasCurrentCatalog =
+    Array.isArray(legacy.plans) &&
+    legacy.plans.length === defaults.plans.length &&
+    legacy.plans.every((pl) => validExpectedIds.has(pl.id));
   return {
     currency: 'PKR',
     freeStudentLimit:
       typeof legacy.freeStudentLimit === 'number' && legacy.freeStudentLimit > 0
         ? Math.floor(legacy.freeStudentLimit)
         : defaults.freeStudentLimit,
-    plans: Array.isArray(legacy.plans) && legacy.plans.length === 4 ? legacy.plans : defaults.plans,
+    trialDays:
+      typeof legacy.trialDays === 'number' && Number.isFinite(legacy.trialDays) && legacy.trialDays >= 1
+        ? Math.min(365, Math.floor(legacy.trialDays))
+        : defaults.trialDays,
+    plans: legacyHasCurrentCatalog ? legacy.plans! : defaults.plans,
     smsPacks:
       Array.isArray(legacy.smsPacks) && legacy.smsPacks.length > 0
         ? legacy.smsPacks
@@ -695,6 +723,8 @@ export interface CompactBillingMeResponse {
   l: number | null; // effectiveStudentLimit
   pd: 0 | 1; // proDesignActive
   ex: 0 | 1; // isExpiredPaidPlan
+  te?: 0 | 1; // isTrialExpired
+  ca?: string; // instituteCreatedAt
   rq: CompactTable; // requests
   sa: 0 | 1; // isSuperAdmin
 }

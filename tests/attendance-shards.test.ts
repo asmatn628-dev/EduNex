@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { isValidR2ShardName } from '../R2/r2Config.ts';
+import { isValidR2ShardName } from '../server/r2Config.ts';
 import {
   appendStudentSectionHistory,
   buildMonthlySummaryShard,

@@ -32,7 +32,7 @@ import {
   formatPkr,
   getDaysRemaining,
   getPlanConfig,
-  isExpiredPaidPlan,
+  getSubscriptionAccessState,
   isProDesignActive,
   normalizeSubscription,
 } from '../utils/billing';
@@ -51,6 +51,7 @@ import {
 interface BillingAndPlansPanelProps {
   token: string | null;
   instituteName: string;
+  instituteCreatedAt?: string;
   currentStudentCount: number;
   initialSubscription?: InstituteSubscription;
   onSubscriptionSync?: (subscription: InstituteSubscription) => void;
@@ -88,6 +89,7 @@ function formatOrderSummary(req: BillingPaymentRequest): string {
 export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   token,
   instituteName,
+  instituteCreatedAt,
   currentStudentCount,
   initialSubscription,
   onSubscriptionSync,
@@ -99,13 +101,14 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   const [subscription, setSubscription] = useState<InstituteSubscription>(() =>
     normalizeSubscription(initialSubscription, DEFAULT_PLATFORM_BILLING_CONFIG),
   );
+  const [resolvedCreatedAt, setResolvedCreatedAt] = useState<string | undefined>(instituteCreatedAt);
   const [studentCount, setStudentCount] = useState<number>(currentStudentCount);
   const [requests, setRequests] = useState<BillingPaymentRequest[]>([]);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
 
   // Order builder state
   const [selectedCycle, setSelectedCycle] = useState<Exclude<BillingCycle, 'none'>>('3m');
-  const [selectedPlan, setSelectedPlan] = useState<Exclude<PlanId, 'free'> | null>('standard');
+  const [selectedPlan, setSelectedPlan] = useState<Exclude<PlanId, 'free'> | null>('tier_100');
   const [selectedSmsPackId, setSelectedSmsPackId] = useState<string | null>(null);
   const [includeProDesign, setIncludeProDesign] = useState(false);
   const [selectedAiPackId, setSelectedAiPackId] = useState<string | null>(null);
@@ -156,6 +159,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       setConfig(nextConfig);
       setSubscription(nextSub);
       setStudentCount((prev) => (typeof data.n === 'number' ? data.n : prev));
+      if (typeof data.ca === 'string' && data.ca) setResolvedCreatedAt(data.ca);
       setRequests(nextReqs);
       setIsSuperAdmin(data.sa === 1);
       onSubscriptionSyncRef.current?.(nextSub);
@@ -186,15 +190,15 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     () => getPlanConfig(subscription.planId, config),
     [subscription.planId, config],
   );
-  const expiredPaid = isExpiredPaidPlan(subscription);
+  const accessState = useMemo(
+    () => getSubscriptionAccessState(subscription, resolvedCreatedAt, Date.now(), config),
+    [subscription, resolvedCreatedAt, config],
+  );
+  const expiredPaid = accessState.isPaidExpired;
+  const expiredTrial = accessState.isTrialExpired;
   const proActive = isProDesignActive(subscription);
-  const effectiveLimit =
-    expiredPaid
-      ? config.freeStudentLimit
-      : subscription.planId === 'free'
-        ? subscription.studentLimit ?? config.freeStudentLimit
-        : subscription.studentLimit;
-  const planDaysLeft = getDaysRemaining(subscription.expiresAt);
+  const effectiveLimit = accessState.effectiveStudentLimit;
+  const planDaysLeft = accessState.daysRemaining;
   const proDaysLeft = getDaysRemaining(subscription.proDesignExpiresAt);
   const activePaymentAccount =
     config.paymentAccounts.find((a) => a.method === paymentMethod) || config.paymentAccounts[0];
@@ -425,13 +429,17 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
             {activePlanCfg.name}
           </div>
           <div className="mt-1 text-xs text-[#526071] font-mono tabular-nums">
-            {subscription.planId === 'free'
-              ? 'Never expires'
+            {expiredTrial
+              ? `Trial ended ${formatDateShort(accessState.expiresAt)}`
               : expiredPaid
-                ? 'Expired — reverted to 50 cap'
-                : subscription.expiresAt
-                  ? `Expires ${formatDateShort(subscription.expiresAt)}${planDaysLeft !== null ? ` (${planDaysLeft}d)` : ''}`
-                  : 'No expiry set'}
+                ? 'Expired — renew to unlock'
+                : subscription.planId === 'free'
+                  ? accessState.expiresAt
+                    ? `Trial ends ${formatDateShort(accessState.expiresAt)}${planDaysLeft !== null ? ` (${planDaysLeft}d left)` : ''}`
+                    : `${config.trialDays}-day trial`
+                  : accessState.expiresAt
+                    ? `Expires ${formatDateShort(accessState.expiresAt)}${planDaysLeft !== null ? ` (${planDaysLeft}d)` : ''}`
+                    : 'No expiry set'}
           </div>
         </div>
 
@@ -499,8 +507,23 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
         </div>
       </div>
 
+      {/* Trial / Plan Expiry Banner */}
+      {(expiredTrial || expiredPaid) && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-950 flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>
+              {expiredTrial
+                ? `Your ${config.trialDays}-day free trial has ended.`
+                : 'Your paid plan has expired.'}
+            </strong>{' '}
+            Your campus records are safe. Select a student plan below and submit payment proof to restore full access immediately upon verification.
+          </div>
+        </div>
+      )}
+
       {/* Soft-lock notice if limit reached */}
-      {effectiveLimit !== null && studentCount >= effectiveLimit && (
+      {!expiredTrial && !expiredPaid && effectiveLimit !== null && studentCount >= effectiveLimit && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 flex items-start gap-2.5">
           <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <div>
@@ -574,10 +597,10 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
           {config.plans.map((plan) => {
             const isFree = plan.id === 'free';
-            const isCurrent = subscription.planId === plan.id && !expiredPaid;
+            const isCurrent = subscription.planId === plan.id && !expiredPaid && !expiredTrial;
             const isSelected = !isFree && selectedPlan === plan.id;
             const price = isFree ? 0 : plan.pricing[selectedCycle];
             const monthlyEquivalent =
@@ -618,11 +641,11 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                     </div>
                     <div className="text-[11px] text-[#526071] font-mono tabular-nums mt-0.5">
                       {isFree
-                        ? `Up to ${config.freeStudentLimit} students · Forever`
+                        ? `Up to ${config.freeStudentLimit} students · ${config.trialDays} days`
                         : `${formatPkr(monthlyEquivalent)}/mo · ${
                             plan.studentLimit === null
                               ? 'Unlimited students'
-                              : `Up to ${plan.studentLimit} students`
+                              : `Up to ${plan.studentLimit.toLocaleString('en-PK')} students`
                           }`}
                     </div>
                   </div>
@@ -640,7 +663,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                 <div className="mt-4 pt-2 text-[11px] font-semibold text-[#1B4332]">
                   {isFree
                     ? selectedPlan === null
-                      ? 'Keep Current Plan / Add-Ons Only'
+                      ? 'Add-Ons Only'
                       : 'Switch to Add-Ons Only'
                     : isSelected
                       ? 'Selected'
@@ -659,7 +682,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
             2. Optional Add-Ons
           </h4>
           <p className="text-xs text-[#526071] mt-0.5">
-            Available on any plan, including Free Starter. Credit packs never expire.
+            Available with any student plan. Prepaid SMS and AI scan credit packs never expire.
           </p>
         </div>
 
@@ -1112,7 +1135,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
         {visibleRequests.length === 0 ? (
           <div className="p-8 text-center text-sm text-[#526071]">
             {requests.length === 0
-              ? `No payment requests submitted yet. Your Free Starter plan includes up to ${config.freeStudentLimit} students with no expiry.`
+              ? `No payment requests submitted yet. Your ${config.trialDays}-day trial allows up to ${config.freeStudentLimit} students.`
               : `No ${historyFilter} payment requests found.`}
           </div>
         ) : (

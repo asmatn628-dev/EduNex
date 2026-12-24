@@ -14,7 +14,10 @@
     "sync:android": "node scripts/syncAndroid.mjs android auto",
     "sync:android:status": "node scripts/syncAndroid.mjs android status",
     "sync:android:push": "node scripts/syncAndroid.mjs android push",
-    "sync:android:pull": "node scripts/syncAndroid.mjs android pull"
+    "sync:android:pull": "node scripts/syncAndroid.mjs android pull",
+    "sync:web": "node scripts/syncWeb.mjs push",
+    "sync:web:status": "node scripts/syncWeb.mjs status",
+    "sync:web:push": "node scripts/syncWeb.mjs push"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1194.0",
@@ -42,7 +45,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

@@ -43,7 +43,7 @@ import type { InstituteDataBucket, PersistedStore, StoredUser } from './seedData
 import { applyApprovedLeaveToAttendance } from '../src/utils/leaveAttendance.ts';
 import { getCanonicalPhoneKey, phonesMatch } from '../src/utils/credentials.ts';
 import { canAddNewStudents } from '../src/utils/billing.ts';
-import { isKeyOwnedByInstitute } from '../R2/r2Client.ts';
+import { isKeyOwnedByInstitute } from './r2Client.ts';
 import {
   allocateFamilyPayment,
   buildMonthlyFeeForStudent,

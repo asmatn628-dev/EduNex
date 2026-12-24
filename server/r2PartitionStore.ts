@@ -1,5 +1,5 @@
-import { deleteInstituteShard, fetchInstituteShard, putInstituteShard } from '../R2/r2Client.ts';
-import { getR2Config, type R2ShardName } from '../R2/r2Config.ts';
+import { deleteInstituteShard, fetchInstituteShard, putInstituteShard } from './r2Client.ts';
+import { getR2Config, type R2ShardName } from './r2Config.ts';
 import type {
   Announcement,
   CalendarEvent,

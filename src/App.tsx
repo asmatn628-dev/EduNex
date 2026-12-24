@@ -60,8 +60,18 @@ import {
   savePendingQueue,
   saveSavedSession,
 } from './services/offlineSync';
-import { isProDesignActive, normalizeSubscription } from './utils/billing';
+import {
+  getSubscriptionAccessState,
+  isProDesignActive,
+  normalizeSubscription,
+} from './utils/billing';
 import { ESHEET_ROUTE_PATH, isEsheetPathname } from './utils/esheet';
+import {
+  isLegalOrInfoPage,
+  PUBLIC_PAGE_PATHS,
+  resolvePublicPageFromPathname,
+  type PublicPageId,
+} from './utils/publicPages';
 import type {
   Institute,
   InstituteBundle,
@@ -155,9 +165,24 @@ const SuperAdminBillingPanel = React.lazy(() =>
     default: m.SuperAdminBillingPanel,
   }))
 );
+const BillingAndPlansPanel = React.lazy(() =>
+  import('./components/BillingAndPlansPanel').then((m) => ({
+    default: m.BillingAndPlansPanel,
+  }))
+);
 const PublicEsheetPage = React.lazy(() =>
   import('./components/PublicEsheetPage').then((m) => ({
     default: m.PublicEsheetPage,
+  }))
+);
+const PublicHomePage = React.lazy(() =>
+  import('./components/PublicHomePage').then((m) => ({
+    default: m.PublicHomePage,
+  }))
+);
+const PublicInfoPage = React.lazy(() =>
+  import('./components/PublicInfoPages').then((m) => ({
+    default: m.PublicInfoPage,
   }))
 );
 
@@ -215,6 +240,10 @@ export default function App() {
   const [showPublicEsheet, setShowPublicEsheet] = useState<boolean>(() =>
     typeof window !== 'undefined' ? isEsheetPathname(window.location.pathname) : false
   );
+  const [publicPage, setPublicPage] = useState<PublicPageId>(() =>
+    typeof window !== 'undefined' ? resolvePublicPageFromPathname(window.location.pathname) : 'home'
+  );
+  const [preferredLoginRole, setPreferredLoginRole] = useState<UserRole>('admin');
   const [token, setToken] = useState<string | null>(() => initialSession?.token ?? null);
   const [user, setUser] = useState<SessionUser | null>(() => initialSession?.user ?? null);
   const [bundle, setBundle] = useState<InstituteBundle | null>(() =>
@@ -1491,6 +1520,10 @@ export default function App() {
   }) => {
     explicitLogoutRef.current = false;
     setPendingGoogleSetup(null);
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.replaceState({ view: 'portal' }, '', '/');
+    }
+    setPublicPage('home');
     const nextMode = payload.authMode || 'server';
     setAuthMode(nextMode);
     authModeRef.current = nextMode;
@@ -2223,11 +2256,33 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPopState = () => {
-      setShowPublicEsheet(isEsheetPathname(window.location.pathname));
+      const nextEsheet = isEsheetPathname(window.location.pathname);
+      setShowPublicEsheet(nextEsheet);
+      if (!nextEsheet) {
+        setPublicPage(resolvePublicPageFromPathname(window.location.pathname));
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const navigatePublicPage = useCallback(
+    (nextPage: PublicPageId, options?: { role?: UserRole }) => {
+      if (options?.role) {
+        setPreferredLoginRole(options.role);
+      }
+      setShowPublicEsheet(false);
+      setPublicPage(nextPage);
+      if (typeof window !== 'undefined') {
+        const targetPath = PUBLIC_PAGE_PATHS[nextPage] || '/';
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({ view: nextPage }, '', targetPath);
+        }
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      }
+    },
+    []
+  );
 
   const openPublicEsheet = useCallback(() => {
     if (typeof window !== 'undefined' && !isEsheetPathname(window.location.pathname)) {
@@ -2242,6 +2297,7 @@ export default function App() {
       window.history.pushState({ view: 'portal' }, '', '/');
     }
     setShowPublicEsheet(false);
+    setPublicPage('home');
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
 
@@ -2259,12 +2315,44 @@ export default function App() {
   }
 
   if (!token || !user) {
+    if (!pendingGoogleSetup && publicPage === 'home') {
+      return (
+        <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+          <div key="public-home" className="animate-fade-in">
+            <PublicHomePage
+              onNavigate={navigatePublicPage}
+              onOpenEsheets={openPublicEsheet}
+              isOnline={isOnline}
+            />
+          </div>
+        </Suspense>
+      );
+    }
+
+    if (!pendingGoogleSetup && isLegalOrInfoPage(publicPage)) {
+      return (
+        <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+          <div key={`public-info-${publicPage}`} className="animate-fade-in">
+            <PublicInfoPage
+              page={publicPage}
+              onNavigate={navigatePublicPage}
+              onOpenEsheets={openPublicEsheet}
+              isOnline={isOnline}
+            />
+          </div>
+        </Suspense>
+      );
+    }
+
     return (
       <div key="auth-gate" className="animate-fade-in">
         <AuthGate
+          initialMode={publicPage === 'create' ? 'create' : 'login'}
+          initialRole={preferredLoginRole}
           initialGoogleProfile={pendingGoogleSetup}
           onClearPendingGoogleSetup={() => setPendingGoogleSetup(null)}
           onOpenEsheets={openPublicEsheet}
+          onNavigatePage={navigatePublicPage}
           onAuthenticated={handleAuthenticated}
         />
       </div>
@@ -2502,6 +2590,129 @@ export default function App() {
   };
 
   const isOwnerOnlySession = user.instituteId === '__platform_owner__';
+  const subscriptionAccess = getSubscriptionAccessState(
+    bundle.institute.subscription,
+    bundle.institute.createdAt,
+  );
+  const showPaywallGate =
+    !isOwnerOnlySession && !isSuperAdmin && subscriptionAccess.accessBlocked;
+
+  if (showPaywallGate) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B]">
+        <header className="sticky top-0 z-20 border-b border-[#E5DFD3] bg-[#FAF8F4]/95 backdrop-blur-sm">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#1B4332] text-[#FAF8F4] flex items-center justify-center shrink-0">
+                <CreditCard className="w-4.5 h-4.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display text-base font-semibold text-[#1E293B] truncate">
+                  {bundle.institute.name}
+                </div>
+                <div className="text-[11px] text-[#526071] truncate">
+                  {subscriptionAccess.isTrialExpired
+                    ? '7-day free trial expired — choose a plan to continue'
+                    : 'Paid plan expired — renew to restore campus access'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void flushSyncQueue(token, user, undefined, undefined, true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px] cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Check Status</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 px-3 py-2 text-xs font-semibold text-[#526071] min-h-[38px] cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+          {effectiveRole === 'admin' ? (
+            <div className="space-y-6">
+              <div className="rounded-2xl border border-[#E5DFD3] bg-[#142E22] text-[#FAF8F4] p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1.5 max-w-2xl">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[#F0CFA0]">
+                    {subscriptionAccess.isTrialExpired ? 'Trial Ended' : 'Plan Renewal Required'}
+                  </p>
+                  <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
+                    {subscriptionAccess.isTrialExpired
+                      ? 'Your 7-day free trial has ended'
+                      : 'Your campus plan has expired'}
+                  </h1>
+                  <p className="text-sm text-slate-200 leading-relaxed">
+                    All of {bundle.institute.name}&apos;s records are safely preserved. Choose a 100, 350, 500, 1,000, or 2,000 student plan below and submit payment proof to restore full access immediately upon verification.
+                  </p>
+                </div>
+                <div className="text-left md:text-right shrink-0">
+                  <div className="text-[11px] uppercase tracking-wider text-[#F0CFA0] font-semibold">
+                    Current Students
+                  </div>
+                  <div className="font-mono text-3xl font-bold tabular-nums text-white mt-0.5">
+                    {bundle.students.length}
+                  </div>
+                </div>
+              </div>
+
+              <Suspense fallback={<ModuleLoadingFallback />}>
+                <BillingAndPlansPanel
+                  token={token}
+                  instituteName={bundle.institute.name}
+                  instituteCreatedAt={bundle.institute.createdAt}
+                  currentStudentCount={bundle.students.length}
+                  initialSubscription={bundle.institute.subscription}
+                  onSubscriptionSync={applySubscriptionToBundle}
+                />
+              </Suspense>
+            </div>
+          ) : (
+            <div className="max-w-lg mx-auto mt-10 rounded-2xl border border-[#E5DFD3] bg-white p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#F3EFE6] text-[#1B4332] flex items-center justify-center mx-auto">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <h1 className="font-display text-2xl font-semibold text-[#1E293B]">
+                Campus plan renewal required
+              </h1>
+              <p className="text-sm text-[#526071] leading-relaxed">
+                {subscriptionAccess.isTrialExpired
+                  ? `${bundle.institute.name}'s 7-day free trial has ended.`
+                  : `${bundle.institute.name}'s subscription plan has expired.`}{' '}
+                Please ask your school principal or administrator to activate a plan so everyone can continue using the portal.
+              </p>
+              <div className="pt-2 flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void flushSyncQueue(token, user, undefined, undefined, true)}
+                  className="rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] px-5 py-2.5 text-sm font-semibold cursor-pointer"
+                >
+                  Check Again
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[#1E293B] px-5 py-2.5 text-sm font-semibold cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    );
+  }
+
   const visibleNav = isOwnerOnlySession
     ? navItems.filter((n) => n.id === 'super_admin')
     : navItems.filter((n) => n.roles.includes(effectiveRole));

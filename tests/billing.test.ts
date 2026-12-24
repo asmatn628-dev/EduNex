@@ -2,24 +2,39 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DEFAULT_PLATFORM_BILLING_CONFIG,
+  addDaysIso,
   addMonthsIso,
   applyApprovedQuoteToSubscription,
   canAddNewStudents,
   computeBillingQuote,
   getEffectiveStudentLimit,
+  getSubscriptionAccessState,
   isProDesignActive,
   normalizeSubscription,
 } from '../src/utils/billing.ts';
 
-test('default billing catalog matches approved PKR pricing', () => {
-  const std = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'standard');
-  const growth = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'growth');
-  const unlimited = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'unlimited');
-  assert.ok(std && growth && unlimited);
-  assert.deepEqual(std.pricing, { '3m': 2500, '6m': 4500, '12m': 8000 });
-  assert.deepEqual(growth.pricing, { '3m': 5000, '6m': 9000, '12m': 16000 });
-  assert.deepEqual(unlimited.pricing, { '3m': 9000, '6m': 16200, '12m': 28800 });
-  assert.equal(DEFAULT_PLATFORM_BILLING_CONFIG.freeStudentLimit, 50);
+test('default billing catalog matches 7-day/10-student trial and 100/350/500/1000/2000 student tiers', () => {
+  assert.equal(DEFAULT_PLATFORM_BILLING_CONFIG.freeStudentLimit, 10);
+  assert.equal(DEFAULT_PLATFORM_BILLING_CONFIG.trialDays, 7);
+  assert.deepEqual(
+    DEFAULT_PLATFORM_BILLING_CONFIG.plans.map((p) => p.id),
+    ['free', 'tier_100', 'tier_350', 'tier_500', 'tier_1000', 'tier_2000'],
+  );
+  assert.deepEqual(
+    DEFAULT_PLATFORM_BILLING_CONFIG.plans.map((p) => p.studentLimit),
+    [10, 100, 350, 500, 1000, 2000],
+  );
+  const t100 = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'tier_100');
+  const t350 = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'tier_350');
+  const t500 = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'tier_500');
+  const t1000 = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'tier_1000');
+  const t2000 = DEFAULT_PLATFORM_BILLING_CONFIG.plans.find((p) => p.id === 'tier_2000');
+  assert.ok(t100 && t350 && t500 && t1000 && t2000);
+  assert.deepEqual(t100.pricing, { '3m': 1500, '6m': 2700, '12m': 4800 });
+  assert.deepEqual(t350.pricing, { '3m': 3000, '6m': 5400, '12m': 9600 });
+  assert.deepEqual(t500.pricing, { '3m': 4200, '6m': 7500, '12m': 13500 });
+  assert.deepEqual(t1000.pricing, { '3m': 7000, '6m': 12600, '12m': 22500 });
+  assert.deepEqual(t2000.pricing, { '3m': 11000, '6m': 19800, '12m': 36000 });
   assert.deepEqual(DEFAULT_PLATFORM_BILLING_CONFIG.proDesign.pricing, {
     '3m': 1500,
     '6m': 2700,
@@ -29,21 +44,21 @@ test('default billing catalog matches approved PKR pricing', () => {
 
 test('computeBillingQuote calculates base plans, add-ons, and add-on-only orders', () => {
   const fullQuote = computeBillingQuote(DEFAULT_PLATFORM_BILLING_CONFIG, {
-    planId: 'standard',
+    planId: 'tier_350',
     billingCycle: '6m',
     smsPackId: 'sms_1500',
     includeProDesign: true,
     aiScanPackId: 'ai_300',
   });
   assert.equal(fullQuote.isEmpty, false);
-  assert.equal(fullQuote.baseAmountPkr, 4500);
+  assert.equal(fullQuote.baseAmountPkr, 5400);
   assert.equal(fullQuote.smsAmountPkr, 4000);
   assert.equal(fullQuote.smsCreditsAdded, 1500);
   assert.equal(fullQuote.proDesignAmountPkr, 2700);
   assert.equal(fullQuote.proDesignMonths, 6);
   assert.equal(fullQuote.aiScanAmountPkr, 3600);
   assert.equal(fullQuote.aiScanCreditsAdded, 300);
-  assert.equal(fullQuote.totalAmountPkr, 4500 + 4000 + 2700 + 3600);
+  assert.equal(fullQuote.totalAmountPkr, 5400 + 4000 + 2700 + 3600);
 
   const addOnOnly = computeBillingQuote(DEFAULT_PLATFORM_BILLING_CONFIG, {
     planId: null,
@@ -57,35 +72,66 @@ test('computeBillingQuote calculates base plans, add-ons, and add-on-only orders
   assert.equal(addOnOnly.totalAmountPkr, 3000);
 });
 
-test('canAddNewStudents enforces 50-student limit on Free and expired paid plans', () => {
-  const now = Date.parse('2026-06-15T12:00:00.000Z');
-  const freeSub = normalizeSubscription(null);
-  assert.equal(canAddNewStudents(freeSub, 49, 1, now).allowed, true);
-  assert.equal(canAddNewStudents(freeSub, 50, 1, now).allowed, false);
-  assert.equal(canAddNewStudents(freeSub, 50, 1, now).limit, 50);
+test('canAddNewStudents enforces 10-student 7-day trial and expired plan lockouts', () => {
+  const createdIso = '2026-06-10T12:00:00.000Z';
+  const day3 = Date.parse('2026-06-13T12:00:00.000Z');
+  const day8 = Date.parse('2026-06-18T12:00:00.000Z');
+  const trialSub = normalizeSubscription({
+    planId: 'free',
+    studentLimit: 10,
+    expiresAt: addDaysIso(createdIso, 7),
+  });
+
+  // Active trial allows up to 10 students
+  assert.equal(canAddNewStudents(trialSub, 9, 1, day3).allowed, true);
+  assert.equal(canAddNewStudents(trialSub, 10, 1, day3).allowed, false);
+  assert.equal(canAddNewStudents(trialSub, 10, 1, day3).limit, 10);
+
+  // After 7 days, trial blocks even if under 10 students
+  const expiredTrialCheck = canAddNewStudents(trialSub, 2, 1, day8);
+  assert.equal(expiredTrialCheck.allowed, false);
+  assert.equal(expiredTrialCheck.isTrialExpired, true);
+  assert.equal(
+    getSubscriptionAccessState(trialSub, createdIso, day8).accessBlocked,
+    true,
+  );
+
+  // Pre-existing free institute without explicit expiresAt derives trial expiry from createdAt
+  const legacyFree = normalizeSubscription(null);
+  assert.equal(
+    getSubscriptionAccessState(legacyFree, createdIso, day3).isTrialActive,
+    true,
+  );
+  assert.equal(
+    getSubscriptionAccessState(legacyFree, createdIso, day8).isTrialExpired,
+    true,
+  );
 
   const expiredPaid = normalizeSubscription({
-    planId: 'growth',
-    studentLimit: 750,
+    planId: 'tier_1000',
+    studentLimit: 1000,
     expiresAt: '2026-06-01T00:00:00.000Z',
     proDesignExpiresAt: '2026-06-01T00:00:00.000Z',
     smsCredits: 100,
     aiScanCredits: 25,
   });
-  assert.equal(getEffectiveStudentLimit(expiredPaid, now), 50);
-  assert.equal(isProDesignActive(expiredPaid, now), false);
-  assert.equal(canAddNewStudents(expiredPaid, 50, 1, now).allowed, false);
-  assert.equal(canAddNewStudents(expiredPaid, 50, 1, now).isExpiredPaidPlan, true);
-  // Existing students under 50 remain allowed
-  assert.equal(canAddNewStudents(expiredPaid, 45, 1, now).allowed, true);
+  assert.equal(getEffectiveStudentLimit(expiredPaid, day3), 10);
+  assert.equal(isProDesignActive(expiredPaid, day3), false);
+  assert.equal(canAddNewStudents(expiredPaid, 5, 1, day3).allowed, false);
+  assert.equal(canAddNewStudents(expiredPaid, 5, 1, day3).isExpiredPaidPlan, true);
+  assert.equal(
+    getSubscriptionAccessState(expiredPaid, createdIso, day3).accessBlocked,
+    true,
+  );
 
+  // Active paid plan with owner unlimited override allows >2000 students
   const activeUnlimited = normalizeSubscription({
-    planId: 'unlimited',
+    planId: 'tier_2000',
     studentLimit: null,
     expiresAt: '2026-12-01T00:00:00.000Z',
   });
-  assert.equal(canAddNewStudents(activeUnlimited, 5000, 1, now).allowed, true);
-  assert.equal(canAddNewStudents(activeUnlimited, 5000, 1, now).limit, null);
+  assert.equal(canAddNewStudents(activeUnlimited, 5000, 1, day3).allowed, true);
+  assert.equal(canAddNewStudents(activeUnlimited, 5000, 1, day3).limit, null);
 });
 
 test('early renewal stacks months onto existing future expiry for plan and Pro Design', () => {
@@ -95,8 +141,8 @@ test('early renewal stacks months onto existing future expiry for plan and Pro D
   assert.equal(stacked, '2026-11-01T00:00:00.000Z');
 
   const currentSub = normalizeSubscription({
-    planId: 'standard',
-    studentLimit: 250,
+    planId: 'tier_350',
+    studentLimit: 350,
     expiresAt: existingExpiry,
     proDesignExpiresAt: '2026-07-15T00:00:00.000Z',
     smsCredits: 200,
@@ -104,7 +150,7 @@ test('early renewal stacks months onto existing future expiry for plan and Pro D
   });
 
   const quote = computeBillingQuote(DEFAULT_PLATFORM_BILLING_CONFIG, {
-    planId: 'growth',
+    planId: 'tier_1000',
     billingCycle: '6m',
     smsPackId: 'sms_500',
     includeProDesign: true,
@@ -118,8 +164,8 @@ test('early renewal stacks months onto existing future expiry for plan and Pro D
     'admin@example.com',
     now,
   );
-  assert.equal(next.planId, 'growth');
-  assert.equal(next.studentLimit, 750);
+  assert.equal(next.planId, 'tier_1000');
+  assert.equal(next.studentLimit, 1000);
   assert.equal(next.expiresAt, '2027-02-01T00:00:00.000Z');
   assert.equal(next.proDesignExpiresAt, '2027-01-15T00:00:00.000Z');
   assert.equal(next.smsCredits, 700);
@@ -127,7 +173,7 @@ test('early renewal stacks months onto existing future expiry for plan and Pro D
   assert.equal(isProDesignActive(next, now), true);
 });
 
-test('mutation layer enforces 50-student soft-lock on create while allowing edits and blocking subscription tampering', async () => {
+test('mutation layer enforces 10-student trial cap on create while allowing edits and blocking subscription tampering', async () => {
   const { applyInstituteMutation } = await import('../server/mutations.ts');
   const instituteId = 'inst-softlock-test';
   const adminUser = {
@@ -141,7 +187,7 @@ test('mutation layer enforces 50-student soft-lock on create while allowing edit
     linkedStudentIds: [],
     createdAt: '2026-01-01T00:00:00.000Z',
   };
-  const students = Array.from({ length: 50 }, (_, idx) => ({
+  const students = Array.from({ length: 10 }, (_, idx) => ({
     id: `stu-${idx + 1}`,
     instituteId,
     admissionNo: `ADM-${idx + 1}`,
@@ -172,8 +218,12 @@ test('mutation layer enforces 50-student soft-lock on create while allowing edit
       email: 'principal@softlock.edu',
       academicYear: '2026-2027',
       logoUrl: '',
-      createdAt: '2026-01-01T00:00:00.000Z',
-      subscription: normalizeSubscription(null),
+      createdAt: new Date().toISOString(),
+      subscription: normalizeSubscription({
+        planId: 'free',
+        studentLimit: 10,
+        expiresAt: addDaysIso(null, 7),
+      }),
     },
     classes: [
       {
@@ -206,41 +256,41 @@ test('mutation layer enforces 50-student soft-lock on create while allowing edit
     classTests: [],
   };
 
-  // Creating student #51 must fail under Free 50-student cap
+  // Creating student #11 must fail under 10-student trial cap
   assert.throws(
     () =>
       applyInstituteMutation(bucket, adminUser, {
         mutationId: 'm1',
         type: 'UPSERT_STUDENT',
         payload: {
-          id: 'stu-51',
-          fullName: 'Student 51',
+          id: 'stu-11',
+          fullName: 'Student 11',
           classId: 'cls-1',
-          rollNo: '51',
-          guardianName: 'Parent 51',
+          rollNo: '11',
+          guardianName: 'Parent 11',
           guardianPhone: '+923009999999',
         },
         queuedAt: '2026-06-01T00:00:00.000Z',
       }),
-    /50|limit|upgrade/i,
+    /10|limit|upgrade/i,
   );
-  assert.equal(bucket.students.length, 50);
+  assert.equal(bucket.students.length, 10);
 
-  // Editing existing student #50 MUST succeed (read/edit-safe soft-lock)
+  // Editing existing student #10 MUST succeed during active trial
   applyInstituteMutation(bucket, adminUser, {
     mutationId: 'm2',
     type: 'UPSERT_STUDENT',
     payload: {
-      id: 'stu-50',
-      fullName: 'Student 50 Updated',
+      id: 'stu-10',
+      fullName: 'Student 10 Updated',
       classId: 'cls-1',
-      rollNo: '50',
+      rollNo: '10',
       guardianName: 'Guardian',
       guardianPhone: '+923000000000',
     },
     queuedAt: '2026-06-01T00:00:00.000Z',
   });
-  assert.equal(bucket.students.find((s) => s.id === 'stu-50')?.fullName, 'Student 50 Updated');
+  assert.equal(bucket.students.find((s) => s.id === 'stu-10')?.fullName, 'Student 10 Updated');
 
   // UPDATE_INSTITUTE cannot self-upgrade subscription
   applyInstituteMutation(bucket, adminUser, {
@@ -249,7 +299,7 @@ test('mutation layer enforces 50-student soft-lock on create while allowing edit
     payload: {
       name: 'SoftLock Academy Renamed',
       subscription: {
-        planId: 'unlimited',
+        planId: 'tier_2000',
         studentLimit: null,
         expiresAt: '2099-01-01T00:00:00.000Z',
         smsCredits: 99999,
@@ -260,7 +310,7 @@ test('mutation layer enforces 50-student soft-lock on create while allowing edit
   });
   assert.equal(bucket.institute.name, 'SoftLock Academy Renamed');
   assert.equal(bucket.institute.subscription.planId, 'free');
-  assert.equal(bucket.institute.subscription.studentLimit, 50);
+  assert.equal(bucket.institute.subscription.studentLimit, 10);
   assert.equal(bucket.institute.subscription.smsCredits, 0);
   assert.equal(bucket.institute.subscription.aiScanCredits, 0);
 });
@@ -313,11 +363,11 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
       config: { currency: string; freeStudentLimit: number; plans: Array<{ id: string; pricing: Record<string, number> }> };
     };
     assert.equal(catalogData.config.currency, 'PKR');
-    assert.equal(catalogData.config.freeStudentLimit, 50);
-    assert.deepEqual(catalogData.config.plans.find((p) => p.id === 'standard')?.pricing, {
-      '3m': 2500,
-      '6m': 4500,
-      '12m': 8000,
+    assert.equal(catalogData.config.freeStudentLimit, 10);
+    assert.deepEqual(catalogData.config.plans.find((p) => p.id === 'tier_350')?.pricing, {
+      '3m': 3000,
+      '6m': 5400,
+      '12m': 9600,
     });
 
     // 2. Super Admin overview requires auth (401 unauthenticated)
@@ -424,7 +474,7 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
         Authorization: `Bearer ${regData.token}`,
       },
       body: JSON.stringify({
-        planId: 'standard',
+        planId: 'tier_350',
         billingCycle: '3m',
         smsPackId: 'sms_500',
         includeProDesign: false,
@@ -439,7 +489,7 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
     const createdReq = (await submitRes.json()) as {
       request: { id: string; quote: { totalAmountPkr: number } };
     };
-    assert.equal(createdReq.request.quote.totalAmountPkr, 2500 + 1500 + 1500);
+    assert.equal(createdReq.request.quote.totalAmountPkr, 3000 + 1500 + 1500);
 
     // Duplicate pending TID (case-insensitive) must be rejected
     const dupRes = await fetch(`${base}/api/billing/requests`, {
@@ -449,7 +499,7 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
         Authorization: `Bearer ${regData.token}`,
       },
       body: JSON.stringify({
-        planId: 'standard',
+        planId: 'tier_350',
         billingCycle: '3m',
         paymentMethod: 'jazzcash',
         transactionRef: 'tid-pkr-9001',
@@ -467,7 +517,7 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
         Authorization: `Bearer ${regData.token}`,
       },
       body: JSON.stringify({
-        planId: 'standard',
+        planId: 'tier_350',
         billingCycle: '3m',
         paymentMethod: 'jazzcash',
         transactionRef: 'TID-PKR-9001',
@@ -514,8 +564,8 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
       subscription: { planId: string; studentLimit: number | null; expiresAt: string | null };
       isSuperAdmin: boolean;
     };
-    assert.equal(billingMe.subscription.planId, 'standard');
-    assert.equal(billingMe.subscription.studentLimit, 250);
+    assert.equal(billingMe.subscription.planId, 'tier_350');
+    assert.equal(billingMe.subscription.studentLimit, 350);
     assert.ok(billingMe.subscription.expiresAt);
     assert.equal(billingMe.isSuperAdmin, false);
 
@@ -559,8 +609,8 @@ test('billing short-key codec round-trips cleanly and shrinks payload size signi
   } = await import('../src/utils/billingCompact.ts');
 
   const sampleSub = normalizeSubscription({
-    planId: 'growth',
-    studentLimit: 750,
+    planId: 'tier_1000',
+    studentLimit: 1000,
     expiresAt: '2027-01-15T00:00:00.000Z',
     proDesignExpiresAt: '2026-12-01T00:00:00.000Z',
     smsCredits: 1200,
@@ -579,8 +629,9 @@ test('billing short-key codec round-trips cleanly and shrinks payload size signi
   const packedCfg = packBillingConfig(DEFAULT_PLATFORM_BILLING_CONFIG);
   assert.ok(JSON.stringify(packedCfg).length < JSON.stringify(DEFAULT_PLATFORM_BILLING_CONFIG).length);
   const unpackedCfg = unpackBillingConfig(packedCfg);
-  assert.equal(unpackedCfg.freeStudentLimit, 50);
-  assert.equal(unpackedCfg.plans.length, 4);
+  assert.equal(unpackedCfg.freeStudentLimit, 10);
+  assert.equal(unpackedCfg.trialDays, 7);
+  assert.equal(unpackedCfg.plans.length, 6);
   assert.equal(unpackedCfg.smsPacks.length, 3);
   assert.equal(unpackedCfg.aiScanPacks.length, 3);
   assert.equal(unpackedCfg.paymentAccounts.length, 3);
@@ -594,7 +645,7 @@ test('billing short-key codec round-trips cleanly and shrinks payload size signi
     submittedByName: 'Ali Principal',
     submittedByEmail: 'ali@crescent.edu.pk',
     quote: computeBillingQuote(DEFAULT_PLATFORM_BILLING_CONFIG, {
-      planId: 'standard',
+      planId: 'tier_350',
       billingCycle: '3m',
       smsPackId: 'sms_500',
       includeProDesign: true,
@@ -624,7 +675,7 @@ test('billing short-key codec round-trips cleanly and shrinks payload size signi
   assert.equal(unpacked[0].reviewedByEmail, 'asmatullah9327@gmail.com');
   assert.equal(unpacked[0].reviewedAt, '2026-06-01T11:00:00.000Z');
   assert.equal(unpacked[0].quote.totalAmountPkr, sampleReq.quote.totalAmountPkr);
-  assert.equal(unpacked[0].quote.planName, 'Standard');
+  assert.equal(unpacked[0].quote.planName, '350 Students');
 });
 
 test('rejected payment requests persist in compact R2 shard and stay visible to both admin and owner with cache reuse', async () => {
@@ -778,7 +829,7 @@ test('rejected payment requests persist in compact R2 shard and stay visible to 
     assert.ok(rawR2Finance, 'Expected billing state to be saved to R2 finance shard');
     const parsedR2 = JSON.parse(rawR2Finance!) as { v: number; c: { fl: number }; r: { c: string[]; r: unknown[][] } };
     assert.equal(parsedR2.v, 2);
-    assert.equal(parsedR2.c.fl, 50);
+    assert.equal(parsedR2.c.fl, 10);
     assert.equal(parsedR2.r.r.length, 1);
 
     // Owner rejects using SHORT KEYS (?compact=1)
@@ -842,6 +893,165 @@ test('rejected payment requests persist in compact R2 shard and stay visible to 
     invalidateBillingCache();
     await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     await new Promise<void>((resolve) => r2Server.close(() => resolve()));
+    for (const [k, v] of Object.entries(prev)) {
+      if (v !== undefined) process.env[k] = v;
+      else delete process.env[k];
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('owner can edit trial days, trial student limit, and tier prices; expired trial blocks /api/institute/sync with 402', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-billing-trial-'));
+  const prev = {
+    STORE_DIR: process.env.STORE_DIR,
+    DISABLE_FIRESTORE: process.env.DISABLE_FIRESTORE,
+    DISABLE_R2: process.env.DISABLE_R2,
+    DISABLE_SERVER_LISTEN: process.env.DISABLE_SERVER_LISTEN,
+    SESSION_SECRET: process.env.SESSION_SECRET,
+  };
+  const testSecret = 'billing-unit-test-secret-32-chars-ok';
+  process.env.STORE_DIR = tmpDir;
+  process.env.DISABLE_FIRESTORE = 'true';
+  process.env.DISABLE_R2 = 'true';
+  process.env.DISABLE_SERVER_LISTEN = 'true';
+  process.env.SESSION_SECRET = testSecret;
+
+  const { createApiApp } = await import('../server.ts');
+  const { invalidateBillingCache, overrideInstituteSubscription } = await import(
+    '../server/billingStore.ts'
+  );
+  invalidateBillingCache();
+
+  const app = createApiApp();
+  const server = await new Promise<import('node:http').Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  const signTestToken = (payload: Record<string, unknown>) => {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', testSecret).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  };
+
+  try {
+    const addr = server.address() as import('node:net').AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+    const ownerToken = signTestToken({
+      uid: 'owner_trial_uid',
+      instituteId: '__platform_owner__',
+      role: 'admin',
+      tv: 0,
+      ownerScope: true,
+      googleVerified: true,
+      email: 'asmatullah9327@gmail.com',
+      displayName: 'Owner',
+      exp: Date.now() + 60_000,
+    });
+
+    // 1. Owner updates trialDays & tier_100 price
+    const cfgRes = await fetch(`${base}/api/super-admin/billing/config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+      },
+      body: JSON.stringify({
+        trialDays: 14,
+        freeStudentLimit: 12,
+        plans: [
+          {
+            id: 'tier_100',
+            name: '100 Students',
+            studentLimit: 100,
+            pricing: { '3m': 1999, '6m': 3500, '12m': 6000 },
+          },
+        ],
+      }),
+    });
+    assert.equal(cfgRes.status, 200);
+    const updatedCfg = (await cfgRes.json()) as {
+      config: { trialDays: number; freeStudentLimit: number; plans: Array<{ id: string; pricing: Record<string, number> }> };
+    };
+    assert.equal(updatedCfg.config.trialDays, 14);
+    assert.equal(updatedCfg.config.freeStudentLimit, 12);
+    assert.equal(
+      updatedCfg.config.plans.find((p) => p.id === 'tier_100')?.pricing['3m'],
+      1999,
+    );
+
+    // 2. Register new school -> receives owner-configured 12-student / 14-day trial
+    const regRes = await fetch(`${base}/api/auth/register-institute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Trial Lock School',
+        adminName: 'Amina Admin',
+        email: 'amina@triallock.edu.pk',
+        phone: '+923021234567',
+        password: 'StrongPassword123',
+      }),
+    });
+    assert.equal(regRes.status, 200);
+    const regData = (await regRes.json()) as {
+      token: string;
+      user: { id: string; instituteId: string };
+    };
+
+    const meBefore = (await (
+      await fetch(`${base}/api/billing/me`, {
+        headers: { Authorization: `Bearer ${regData.token}` },
+      })
+    ).json()) as {
+      subscription: { planId: string; studentLimit: number; expiresAt: string };
+      isTrialExpired: boolean;
+    };
+    assert.equal(meBefore.subscription.planId, 'free');
+    assert.equal(meBefore.subscription.studentLimit, 12);
+    assert.equal(meBefore.isTrialExpired, false);
+
+    // 3. Expire trial -> /api/institute/sync returns 402 while /api/billing/me remains 200
+    await overrideInstituteSubscription({
+      instituteId: regData.user.instituteId,
+      reviewedByEmail: 'asmatullah9327@gmail.com',
+      reviewedByUserId: 'owner_trial_uid',
+      planId: 'free',
+      expiresAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const syncRes = await fetch(`${base}/api/institute/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        mutations: [
+          {
+            mutationId: 'mut-expired-1',
+            type: 'UPDATE_INSTITUTE',
+            payload: { tagline: 'Should be blocked' },
+            queuedAt: new Date().toISOString(),
+          },
+        ],
+      }),
+    });
+    assert.equal(syncRes.status, 402);
+
+    const meAfter = (await (
+      await fetch(`${base}/api/billing/me`, {
+        headers: { Authorization: `Bearer ${regData.token}` },
+      })
+    ).json()) as { isTrialExpired: boolean };
+    assert.equal(meAfter.isTrialExpired, true);
+  } finally {
+    invalidateBillingCache();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     for (const [k, v] of Object.entries(prev)) {
       if (v !== undefined) process.env[k] = v;
       else delete process.env[k];

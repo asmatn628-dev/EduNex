@@ -5,8 +5,8 @@ import {
   fetchInstituteShard,
   putInstituteShard,
   sanitizeSegment,
-} from '../R2/r2Client.ts';
-import { getR2Config, isValidR2ShardName, type R2ShardName } from '../R2/r2Config.ts';
+} from './r2Client.ts';
+import { getR2Config, isValidR2ShardName, type R2ShardName } from './r2Config.ts';
 import type {
   AttendanceRecord,
   ClassSection,

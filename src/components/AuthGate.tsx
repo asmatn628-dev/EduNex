@@ -26,6 +26,9 @@ import type {
   SessionUser,
   UserRole,
 } from '../types/school';
+import campusHeroBanner from '../assets/images/campus_hero_banner_1797767946228.jpg';
+import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
+import type { PublicPageId } from '../utils/publicPages';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export interface GoogleVerifiedProfile {
@@ -56,9 +59,12 @@ interface PendingInstituteSelection {
 }
 
 interface AuthGateProps {
+  initialMode?: 'login' | 'create';
+  initialRole?: UserRole;
   initialGoogleProfile?: GoogleVerifiedProfile | null;
   onClearPendingGoogleSetup?: () => void;
   onOpenEsheets?: () => void;
+  onNavigatePage?: (page: PublicPageId, options?: { role?: UserRole }) => void;
   onAuthenticated: (payload: {
     token: string;
     user: SessionUser;
@@ -107,9 +113,9 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     heroSummary:
       'Full institutional oversight: configure classes and sections, onboard teachers and students, manage fee ledgers, and run faculty payroll.',
     steps: [
-      'Enter the phone number registered when your campus was created (email is used for sending updates only).',
-      'Enter your administrator password to sign in.',
-      'Co-administrators added inside Manage Campus also sign in here using their assigned phone number.',
+      'Sign in quickly with a 6-digit Email OTP sent to your registered admin email (or switch to Phone & Password).',
+      'Co-administrators added inside Manage Campus can sign in with their registered email OTP or phone number.',
+      'Multiple schools linked to the same account open a campus selector right after verification.',
     ],
     policyNote:
       'Only Principals and Administrators can register a new school workspace or issue staff and student accounts.',
@@ -227,16 +233,20 @@ const GoogleMark: React.FC = () => (
 );
 
 export const AuthGate: React.FC<AuthGateProps> = ({
+  initialMode = 'login',
+  initialRole = 'admin',
   initialGoogleProfile = null,
   onClearPendingGoogleSetup,
   onOpenEsheets,
+  onNavigatePage,
   onAuthenticated,
 }) => {
   const isOnline = useOnlineStatus();
   const [mode, setMode] = useState<'login' | 'create'>(
-    initialGoogleProfile ? 'create' : 'login'
+    initialGoogleProfile ? 'create' : initialMode
   );
-  const [loginRole, setLoginRole] = useState<UserRole>('admin');
+  const [loginRole, setLoginRole] = useState<UserRole>(initialRole);
+  const [adminLoginMethod, setAdminLoginMethod] = useState<'otp' | 'password'>('otp');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -247,6 +257,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [selectingInstituteId, setSelectingInstituteId] = useState<string | null>(null);
   const [showMobileFormula, setShowMobileFormula] = useState(false);
   const instNameInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Admin Email OTP login state
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpStage, setOtpStage] = useState<'email' | 'code'>('email');
+  const [otpMaskedEmail, setOtpMaskedEmail] = useState('');
+  const [otpInfoMessage, setOtpInfoMessage] = useState<string | null>(null);
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const otpCodeInputRef = useRef<HTMLInputElement | null>(null);
 
   // Login form state
   const [identifier, setIdentifier] = useState('');
@@ -288,14 +309,54 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   }, [mode, googleProfile?.autoAdvancedFromLogin, newInstName]);
 
+  useEffect(() => {
+    if (!initialGoogleProfile) {
+      setMode(initialMode);
+    }
+  }, [initialMode, initialGoogleProfile]);
+
+  useEffect(() => {
+    setLoginRole(initialRole);
+  }, [initialRole]);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = window.setTimeout(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [otpCooldown]);
+
+  useEffect(() => {
+    if (otpStage === 'code' && adminLoginMethod === 'otp' && loginRole === 'admin') {
+      const timer = window.setTimeout(() => otpCodeInputRef.current?.focus(), 80);
+      return () => window.clearTimeout(timer);
+    }
+  }, [otpStage, adminLoginMethod, loginRole]);
+
   const switchMode = (nextMode: 'login' | 'create') => {
     setMode(nextMode);
     setPendingSelection(null);
     setError(null);
+    if (onNavigatePage) {
+      onNavigatePage(nextMode);
+    }
   };
 
   useSystemBack(Boolean(pendingSelection), () => setPendingSelection(null), 60);
   useSystemBack(showMobileFormula, () => setShowMobileFormula(false), 55);
+  useSystemBack(
+    mode === 'login' &&
+      !pendingSelection &&
+      loginRole === 'admin' &&
+      adminLoginMethod === 'otp' &&
+      otpStage === 'code',
+    () => {
+      setOtpStage('email');
+      setOtpCode('');
+      setError(null);
+      setOtpInfoMessage(null);
+    },
+    45
+  );
   useSystemBack(
     mode === 'create' && !pendingSelection && !showMobileFormula,
     () => switchMode('login'),
@@ -307,6 +368,82 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setPendingSelection(null);
     setShowMobileFormula(false);
     setError(null);
+    setOtpInfoMessage(null);
+  };
+
+  const handleSendAdminOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleaned = otpEmail.trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('@')) {
+      setError('Please enter a valid administrator email address.');
+      return;
+    }
+    setError(null);
+    setOtpInfoMessage(null);
+    setOtpSending(true);
+    try {
+      const res = await fetch('/api/auth/admin-otp/send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleaned }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
+          setOtpCooldown(data.retryAfterSeconds);
+        }
+        throw new Error(data.error || 'Could not send verification code.');
+      }
+      setOtpMaskedEmail(data.maskedEmail || cleaned);
+      setOtpInfoMessage(
+        data.message ||
+          'If an administrator account is registered with this email, a 6-digit verification code has been sent.'
+      );
+      setOtpCooldown(typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 45);
+      setOtpCode('');
+      setOtpStage('code');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send verification code.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const handleVerifyAdminOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedEmail = otpEmail.trim().toLowerCase();
+    const cleanedCode = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (!cleanedEmail || cleanedCode.length !== 6) {
+      setError('Enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    setError(null);
+    setOtpVerifying(true);
+    try {
+      const res = await fetch('/api/auth/admin-otp/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanedEmail, code: cleanedCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Invalid or expired verification code.');
+      }
+      if (data.requiresInstituteSelection && data.selectionToken && Array.isArray(data.institutes)) {
+        setPendingSelection({
+          selectionToken: data.selectionToken,
+          institutes: data.institutes,
+        });
+        return;
+      }
+      onAuthenticated({ ...data, authMode: 'server' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setOtpVerifying(false);
+    }
   };
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
@@ -590,65 +727,64 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col">
-      {/* Three-Zone Top Bar */}
-      <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-5 sm:px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
-        <span className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0">
-          EduNex
-        </span>
+      {onNavigatePage ? (
+        <PublicSiteHeader
+          activePage={mode}
+          onNavigate={(page) => onNavigatePage(page)}
+          onOpenEsheets={onOpenEsheets}
+          isOnline={isOnline}
+        />
+      ) : (
+        <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-5 sm:px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
+          <span className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0">
+            EduNex
+          </span>
 
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#526071]">
-          <button
-            type="button"
-            onClick={() => switchMode('login')}
-            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-              mode === 'login'
-                ? 'border-[#1B4332] text-[#1B4332]'
-                : 'border-transparent hover:text-[#1E293B]'
-            }`}
-          >
-            Portal Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode('create')}
-            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-              mode === 'create'
-                ? 'border-[#1B4332] text-[#1B4332]'
-                : 'border-transparent hover:text-[#1E293B]'
-            }`}
-          >
-            Create Admin Account
-          </button>
-          {onOpenEsheets && (
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#526071]">
             <button
               type="button"
-              onClick={onOpenEsheets}
-              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+              onClick={() => switchMode('login')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                mode === 'login'
+                  ? 'border-[#1B4332] text-[#1B4332]'
+                  : 'border-transparent hover:text-[#1E293B]'
+              }`}
             >
-              E-Sheets
+              Portal Sign In
             </button>
-          )}
-        </nav>
-
-        <div className="flex items-center gap-3 shrink-0">
-          {!isOnline && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
-              <WifiOff className="w-3.5 h-3.5" />
-              Offline
-            </span>
-          )}
-          {onOpenEsheets && (
             <button
               type="button"
-              onClick={onOpenEsheets}
-              className="md:hidden text-xs font-semibold text-[#1B4332] whitespace-nowrap shrink-0 px-2 py-1 cursor-pointer"
+              onClick={() => switchMode('create')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                mode === 'create'
+                  ? 'border-[#1B4332] text-[#1B4332]'
+                  : 'border-transparent hover:text-[#1E293B]'
+              }`}
             >
-              E-Sheets
+              Create Admin Account
             </button>
-          )}
-          <PWAInstallButton compact />
-        </div>
-      </header>
+            {onOpenEsheets && (
+              <button
+                type="button"
+                onClick={onOpenEsheets}
+                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+              >
+                E-Sheets
+              </button>
+            )}
+          </nav>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
+                <WifiOff className="w-3.5 h-3.5" />
+                Offline
+              </span>
+            )}
+            <PWAInstallButton compact />
+          </div>
+        </header>
+      )}
 
       {/* Main Split Workspace (Desktop 12-Col Balanced Height) */}
       <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
@@ -657,7 +793,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {/* Campus Photo Header */}
           <div className="relative h-48 sm:h-56 lg:h-64 shrink-0 bg-slate-900">
             <img
-              src="/src/assets/images/campus_hero_banner_1797767946228.jpg"
+              src={campusHeroBanner}
               alt="Sunlit school campus courtyard"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -915,10 +1051,56 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <p className="text-xs text-[#526071]">
                       {activeGuide.formula
                         ? `First login temporary password: ${activeGuide.formula.pattern} (example: ${activeGuide.formula.result})`
-                        : 'Sign in using your registered phone number. Email is used for sending updates only.'}
+                        : loginRole === 'admin' && adminLoginMethod === 'otp'
+                        ? 'Enter your registered admin email to receive a one-time 6-digit code from verify@edunex.pk.'
+                        : 'Sign in using your registered phone number and password.'}
                     </p>
                   </div>
                 </div>
+
+                {/* Admin Sign-In Method Toggle (Starts on Email OTP) */}
+                {loginRole === 'admin' && (
+                  <div
+                    role="tablist"
+                    aria-label="Administrator sign-in method"
+                    className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={adminLoginMethod === 'otp'}
+                      onClick={() => {
+                        setAdminLoginMethod('otp');
+                        setError(null);
+                      }}
+                      className={`inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] ${
+                        adminLoginMethod === 'otp'
+                          ? 'bg-white text-[#1B4332] shadow-sm'
+                          : 'text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span>Email OTP</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={adminLoginMethod === 'password'}
+                      onClick={() => {
+                        setAdminLoginMethod('password');
+                        setError(null);
+                      }}
+                      className={`inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] ${
+                        adminLoginMethod === 'password'
+                          ? 'bg-white text-[#1B4332] shadow-sm'
+                          : 'text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span>Phone &amp; Password</span>
+                    </button>
+                  </div>
+                )}
 
                 {activeGuide.formula && (
                   <div
@@ -953,83 +1135,218 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </div>
                 )}
 
-                {/* Credentials Form */}
-                <form onSubmit={handlePasswordLogin} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="login-identifier"
-                      className="block text-xs font-semibold text-[#526071] mb-1.5"
-                    >
-                      {activeGuide.identifierLabel}
-                    </label>
-                    <div className="relative">
-                      <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        id="login-identifier"
-                        type="tel"
-                        required
-                        autoComplete="tel"
-                        value={identifier}
-                        onChange={(e) => setIdentifier(e.target.value)}
-                        placeholder={activeGuide.identifierPlaceholder}
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[44px]"
-                      />
-                    </div>
-                  </div>
+                {/* Admin Email OTP Flow (Default on Admin Tab) */}
+                {loginRole === 'admin' && adminLoginMethod === 'otp' ? (
+                  otpStage === 'email' ? (
+                    <form onSubmit={handleSendAdminOtp} className="space-y-4">
+                      <div>
+                        <label
+                          htmlFor="admin-otp-email"
+                          className="block text-xs font-semibold text-[#526071] mb-1.5"
+                        >
+                          Registered Admin Email
+                        </label>
+                        <div className="relative">
+                          <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="admin-otp-email"
+                            type="email"
+                            required
+                            autoComplete="email"
+                            value={otpEmail}
+                            onChange={(e) => setOtpEmail(e.target.value)}
+                            placeholder="principal@school.edu"
+                            className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
+                          />
+                        </div>
+                        <p className="mt-1.5 text-[11px] text-[#526071]">
+                          We&apos;ll email a single-use 6-digit code valid for 10 minutes.
+                        </p>
+                      </div>
 
-                  <div>
-                    <label
-                      htmlFor="login-password"
-                      className="block text-xs font-semibold text-[#526071] mb-1.5"
-                    >
-                      {loginRole === 'admin'
-                        ? 'Password'
-                        : 'Password (or First-Time Temporary Password)'}
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        id="login-password"
-                        type={showLoginPassword ? 'text' : 'password'}
-                        required
-                        autoComplete="current-password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Enter your password"
-                        className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-11 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
-                      />
+                      {error && (
+                        <div
+                          role="alert"
+                          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                        >
+                          {error}
+                        </div>
+                      )}
+
                       <button
-                        type="button"
-                        onClick={() => setShowLoginPassword((prev) => !prev)}
-                        aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#526071] hover:text-[#1E293B] focus:outline-none"
+                        type="submit"
+                        disabled={otpSending || !isOnline}
+                        className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
                       >
-                        {showLoginPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
+                        {otpSending ? 'Sending Verification Code...' : 'Send OTP Code'}
                       </button>
-                    </div>
-                  </div>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleVerifyAdminOtp} className="space-y-4">
+                      {otpInfoMessage && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950 leading-relaxed flex items-start gap-2.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-medium">{otpInfoMessage}</p>
+                            {otpMaskedEmail && (
+                              <p className="mt-0.5 text-emerald-800">
+                                Check <span className="font-mono font-semibold">{otpMaskedEmail}</span> for an email from <span className="font-mono font-semibold">verify@edunex.pk</span>.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
-                  {error && (
-                    <div
-                      role="alert"
-                      className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <label
+                            htmlFor="admin-otp-code"
+                            className="block text-xs font-semibold text-[#526071]"
+                          >
+                            6-Digit Verification Code
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOtpStage('email');
+                              setOtpCode('');
+                              setError(null);
+                              setOtpInfoMessage(null);
+                            }}
+                            className="text-xs font-semibold text-[#1B4332] hover:underline"
+                          >
+                            Change email
+                          </button>
+                        </div>
+                        <input
+                          ref={otpCodeInputRef}
+                          id="admin-otp-code"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={6}
+                          required
+                          autoComplete="one-time-code"
+                          value={otpCode}
+                          onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="000000"
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-4 py-3 text-center text-2xl font-mono font-semibold tracking-[0.35em] text-[#1B4332] focus:outline-none focus:border-[#1B4332] min-h-[52px]"
+                        />
+                      </div>
+
+                      {error && (
+                        <div
+                          role="alert"
+                          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                        >
+                          {error}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={otpVerifying || otpCode.length !== 6 || !isOnline}
+                        className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
+                      >
+                        {otpVerifying ? 'Verifying Code...' : 'Verify OTP & Sign In'}
+                      </button>
+
+                      <div className="flex items-center justify-between text-xs text-[#526071] pt-1">
+                        <span>Didn&apos;t receive the email? Check spam or resend.</span>
+                        <button
+                          type="button"
+                          disabled={otpSending || otpCooldown > 0 || !isOnline}
+                          onClick={() => void handleSendAdminOtp()}
+                          className="font-semibold text-[#1B4332] hover:underline disabled:opacity-50 disabled:no-underline whitespace-nowrap shrink-0 ml-2"
+                        >
+                          {otpSending
+                            ? 'Sending...'
+                            : otpCooldown > 0
+                            ? `Resend in ${otpCooldown}s`
+                            : 'Resend OTP'}
+                        </button>
+                      </div>
+                    </form>
+                  )
+                ) : (
+                  /* Phone + Password Credentials Form */
+                  <form onSubmit={handlePasswordLogin} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="login-identifier"
+                        className="block text-xs font-semibold text-[#526071] mb-1.5"
+                      >
+                        {activeGuide.identifierLabel}
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="login-identifier"
+                          type="tel"
+                          required
+                          autoComplete="tel"
+                          value={identifier}
+                          onChange={(e) => setIdentifier(e.target.value)}
+                          placeholder={activeGuide.identifierPlaceholder}
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[44px]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="login-password"
+                        className="block text-xs font-semibold text-[#526071] mb-1.5"
+                      >
+                        {loginRole === 'admin'
+                          ? 'Password'
+                          : 'Password (or First-Time Temporary Password)'}
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="login-password"
+                          type={showLoginPassword ? 'text' : 'password'}
+                          required
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Enter your password"
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-11 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((prev) => !prev)}
+                          aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#526071] hover:text-[#1E293B] focus:outline-none"
+                        >
+                          {showLoginPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {error && (
+                      <div
+                        role="alert"
+                        className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                      >
+                        {error}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
                     >
-                      {error}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
-                  >
-                    {loading ? 'Signing In...' : `Sign In to ${activeGuide.label} Portal`}
-                  </button>
-                </form>
+                      {loading ? 'Signing In...' : `Sign In to ${activeGuide.label} Portal`}
+                    </button>
+                  </form>
+                )}
 
                 {/* Google Sign-In strictly for Administrators */}
                 {loginRole === 'admin' && (
@@ -1415,6 +1732,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </div>
         </section>
       </main>
+
+      {onNavigatePage && (
+        <PublicSiteFooter
+          onNavigate={(page) => onNavigatePage(page)}
+          onOpenEsheets={onOpenEsheets}
+        />
+      )}
     </div>
   );
 };

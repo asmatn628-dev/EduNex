@@ -1,4 +1,12 @@
-export type PlanId = 'free' | 'standard' | 'growth' | 'unlimited';
+export type PlanId =
+  | 'free'
+  | 'tier_100'
+  | 'tier_350'
+  | 'tier_500'
+  | 'tier_1000'
+  | 'tier_2000';
+
+export type LegacyPlanId = 'standard' | 'growth' | 'unlimited';
 
 export type BillingCycle = 'none' | '3m' | '6m' | '12m';
 
@@ -16,7 +24,7 @@ export interface BasePlanConfig {
   id: PlanId;
   name: string;
   tagline: string;
-  /** Maximum active students allowed; null means unlimited. */
+  /** Maximum active students allowed; null means unlimited (owner override). */
   studentLimit: number | null;
   pricing: PlanPricing;
   features: string[];
@@ -55,7 +63,10 @@ export interface PaymentAccountConfig {
 
 export interface PlatformBillingConfig {
   currency: 'PKR';
+  /** Maximum active students allowed during the free trial. */
   freeStudentLimit: number;
+  /** Number of days the free trial remains usable before a paid plan is required. */
+  trialDays: number;
   plans: BasePlanConfig[];
   smsPacks: SmsPackConfig[];
   aiScanPacks: AiScanPackConfig[];
@@ -69,7 +80,7 @@ export interface InstituteSubscription {
   planId: PlanId;
   /** Active student limit snapshot for the active plan; null = unlimited. */
   studentLimit: number | null;
-  /** ISO date string when the paid base plan expires; null for free/never. */
+  /** ISO date string when the active trial or paid base plan expires; null only for manual no-expiry override. */
   expiresAt: string | null;
   /** ISO date string when Pro Design add-on expires; null if inactive. */
   proDesignExpiresAt: string | null;
@@ -144,12 +155,26 @@ export interface BillingPaymentRequest {
   appliedSubscription?: InstituteSubscription;
 }
 
+export interface SubscriptionAccessState {
+  isTrial: boolean;
+  isTrialActive: boolean;
+  isTrialExpired: boolean;
+  isPaidActive: boolean;
+  isPaidExpired: boolean;
+  /** True when either the 7-day trial or a paid plan has expired and a plan purchase is required. */
+  accessBlocked: boolean;
+  expiresAt: string | null;
+  daysRemaining: number | null;
+  effectiveStudentLimit: number | null;
+}
+
 export interface StudentLimitCheck {
   allowed: boolean;
   limit: number | null;
   currentCount: number;
   remaining: number | null;
   isExpiredPaidPlan: boolean;
+  isTrialExpired?: boolean;
   effectivePlanId: PlanId;
   reason?: string;
 }
@@ -169,6 +194,7 @@ export interface BillingInstituteSummary {
   effectiveStudentLimit: number | null;
   proDesignActive: boolean;
   isExpiredPaidPlan: boolean;
+  isTrialExpired?: boolean;
   subscription: InstituteSubscription;
   pendingRequestCount: number;
   lastUpdatedAt?: string;

@@ -7,64 +7,115 @@ import type {
   PlanId,
   PlatformBillingConfig,
   StudentLimitCheck,
+  SubscriptionAccessState,
 } from '../types/billing';
 
-export const FREE_STUDENT_LIMIT = 50;
+export const FREE_STUDENT_LIMIT = 10;
+export const FREE_TRIAL_DAYS = 7;
+
+export const VALID_PLAN_IDS: PlanId[] = [
+  'free',
+  'tier_100',
+  'tier_350',
+  'tier_500',
+  'tier_1000',
+  'tier_2000',
+];
+
+const LEGACY_PLAN_MAP: Record<string, PlanId> = {
+  standard: 'tier_350',
+  growth: 'tier_1000',
+  unlimited: 'tier_2000',
+};
+
+export function resolvePlanId(raw: string | undefined | null): PlanId {
+  if (!raw) return 'free';
+  const cleaned = String(raw).trim();
+  if ((VALID_PLAN_IDS as string[]).includes(cleaned)) return cleaned as PlanId;
+  return LEGACY_PLAN_MAP[cleaned] || 'free';
+}
 
 export const DEFAULT_PLATFORM_BILLING_CONFIG: PlatformBillingConfig = {
   currency: 'PKR',
   freeStudentLimit: FREE_STUDENT_LIMIT,
+  trialDays: FREE_TRIAL_DAYS,
   plans: [
     {
       id: 'free',
-      name: 'Free Starter',
-      tagline: 'Core campus tools for small schools and academies',
-      studentLimit: 50,
+      name: '7-Day Free Trial',
+      tagline: 'Try EduNex with up to 10 students for 7 days',
+      studentLimit: FREE_STUDENT_LIMIT,
       pricing: { '3m': 0, '6m': 0, '12m': 0 },
       features: [
-        'Up to 50 active students',
+        'Up to 10 active students',
+        'Full access for 7 days',
         'Attendance, classes & grading',
-        'Manual mark sheets included',
-        'Standard PDF exports & backups',
+        'Upgrade anytime to keep your campus live',
       ],
     },
     {
-      id: 'standard',
-      name: 'Standard',
+      id: 'tier_100',
+      name: '100 Students',
+      tagline: 'For academies, coaching centers, and small schools',
+      studentLimit: 100,
+      pricing: { '3m': 1500, '6m': 2700, '12m': 4800 },
+      features: [
+        'Up to 100 active students',
+        'Attendance, fees, grades & payroll',
+        'Parent, student & teacher portals',
+        'Cloud sync & offline support',
+      ],
+    },
+    {
+      id: 'tier_350',
+      name: '350 Students',
       tagline: 'Built for growing private schools',
-      studentLimit: 250,
-      pricing: { '3m': 2500, '6m': 4500, '12m': 8000 },
+      studentLimit: 350,
+      pricing: { '3m': 3000, '6m': 5400, '12m': 9600 },
       features: [
-        'Up to 250 active students',
-        'Full fees, ledgers & reporting',
+        'Up to 350 active students',
+        'Full family fee ledgers & vouchers',
         'Role-based teacher & staff access',
-        'Cloud sync & Android app support',
+        'Automated PDF exports & backups',
       ],
     },
     {
-      id: 'growth',
-      name: 'Growth',
-      tagline: 'Multi-section campuses with high volume',
-      studentLimit: 750,
-      pricing: { '3m': 5000, '6m': 9000, '12m': 16000 },
+      id: 'tier_500',
+      name: '500 Students',
+      tagline: 'Ideal for established single-campus schools',
+      studentLimit: 500,
+      pricing: { '3m': 4200, '6m': 7500, '12m': 13500 },
       features: [
-        'Up to 750 active students',
-        'All Standard campus features',
-        'Priority support & onboarding help',
-        'Bulk CSV import & exports',
+        'Up to 500 active students',
+        'All 350 Students plan features',
+        'Bulk CSV import & report cards',
+        'Priority onboarding assistance',
       ],
     },
     {
-      id: 'unlimited',
-      name: 'Unlimited Campus',
-      tagline: 'Large schools & college networks',
-      studentLimit: null,
-      pricing: { '3m': 9000, '6m': 16200, '12m': 28800 },
+      id: 'tier_1000',
+      name: '1,000 Students',
+      tagline: 'Multi-section schools and colleges',
+      studentLimit: 1000,
+      pricing: { '3m': 7000, '6m': 12600, '12m': 22500 },
       features: [
-        'Unlimited active students',
-        'All Growth campus features',
+        'Up to 1,000 active students',
+        'All 500 Students plan features',
+        'High-volume exams & mark sheets',
+        'Priority campus support',
+      ],
+    },
+    {
+      id: 'tier_2000',
+      name: '2,000 Students',
+      tagline: 'Large campuses and multi-shift institutions',
+      studentLimit: 2000,
+      pricing: { '3m': 11000, '6m': 19800, '12m': 36000 },
+      features: [
+        'Up to 2,000 active students',
+        'All 1,000 Students plan features',
         'Dedicated support assistance',
-        'Best value per student',
+        'Lowest cost per student',
       ],
     },
   ],
@@ -171,9 +222,7 @@ export function normalizeSubscription(
     };
   }
 
-  const validPlans: PlanId[] = ['free', 'standard', 'growth', 'unlimited'];
-  const planId: PlanId =
-    raw.planId && validPlans.includes(raw.planId) ? raw.planId : 'free';
+  const planId: PlanId = resolvePlanId(raw.planId);
   const planCfg = getPlanConfig(planId, config);
 
   let studentLimit: number | null;
@@ -304,19 +353,114 @@ export function getDaysRemaining(
   return Math.ceil(diff / (1000 * 60 * 60 * 24));
 }
 
+export function addDaysIso(
+  baseIsoOrNull: string | null | undefined,
+  days: number,
+  nowMs: number = Date.now(),
+): string {
+  const safeDays = Math.max(0, Math.floor(days));
+  const existingMs = baseIsoOrNull ? Date.parse(baseIsoOrNull) : NaN;
+  const startMs = Number.isFinite(existingMs) ? existingMs : nowMs;
+  return new Date(startMs + safeDays * 86_400_000).toISOString();
+}
+
+export function getTrialExpiresAt(
+  sub: Partial<InstituteSubscription> | null | undefined,
+  instituteCreatedAt?: string | null,
+  config: PlatformBillingConfig = DEFAULT_PLATFORM_BILLING_CONFIG,
+): string | null {
+  const norm = normalizeSubscription(sub, config);
+  if (norm.planId !== 'free') return null;
+  if (norm.expiresAt) return norm.expiresAt;
+  if (instituteCreatedAt && !Number.isNaN(Date.parse(instituteCreatedAt))) {
+    const trialDays =
+      Number.isFinite(config.trialDays) && config.trialDays > 0
+        ? Math.floor(config.trialDays)
+        : FREE_TRIAL_DAYS;
+    return addDaysIso(instituteCreatedAt, trialDays);
+  }
+  return null;
+}
+
+export function getSubscriptionAccessState(
+  sub: Partial<InstituteSubscription> | null | undefined,
+  instituteCreatedAt?: string | null,
+  nowMs: number = Date.now(),
+  config: PlatformBillingConfig = DEFAULT_PLATFORM_BILLING_CONFIG,
+): SubscriptionAccessState {
+  const norm = normalizeSubscription(sub, config);
+  const freeLimit =
+    Number.isFinite(config.freeStudentLimit) && config.freeStudentLimit > 0
+      ? Math.floor(config.freeStudentLimit)
+      : FREE_STUDENT_LIMIT;
+
+  if (norm.planId === 'free') {
+    const trialExpiresAt = getTrialExpiresAt(norm, instituteCreatedAt, config);
+    const isTrialExpired = Boolean(trialExpiresAt) && !isIsoActive(trialExpiresAt, nowMs);
+    const effectiveStudentLimit =
+      norm.studentLimit && norm.studentLimit > 0 ? norm.studentLimit : freeLimit;
+    return {
+      isTrial: true,
+      isTrialActive: !isTrialExpired,
+      isTrialExpired,
+      isPaidActive: false,
+      isPaidExpired: false,
+      accessBlocked: isTrialExpired,
+      expiresAt: trialExpiresAt,
+      daysRemaining: getDaysRemaining(trialExpiresAt, nowMs),
+      effectiveStudentLimit,
+    };
+  }
+
+  const isPaidExpired = Boolean(norm.expiresAt) && !isIsoActive(norm.expiresAt, nowMs);
+  return {
+    isTrial: false,
+    isTrialActive: false,
+    isTrialExpired: false,
+    isPaidActive: !isPaidExpired,
+    isPaidExpired,
+    accessBlocked: isPaidExpired,
+    expiresAt: norm.expiresAt,
+    daysRemaining: getDaysRemaining(norm.expiresAt, nowMs),
+    effectiveStudentLimit: isPaidExpired ? freeLimit : norm.studentLimit,
+  };
+}
+
 export function canAddNewStudents(
   sub: Partial<InstituteSubscription> | null | undefined,
   currentCount: number,
   addingCount: number = 1,
   nowMs: number = Date.now(),
   config: PlatformBillingConfig = DEFAULT_PLATFORM_BILLING_CONFIG,
+  instituteCreatedAt?: string | null,
 ): StudentLimitCheck {
   const norm = normalizeSubscription(sub, config);
-  const expiredPaid = isExpiredPaidPlan(norm, nowMs);
+  const access = getSubscriptionAccessState(norm, instituteCreatedAt, nowMs, config);
+  const expiredPaid = access.isPaidExpired;
+  const expiredTrial = access.isTrialExpired;
   const effectivePlanId: PlanId = expiredPaid ? 'free' : norm.planId;
-  const limit = getEffectiveStudentLimit(norm, nowMs, config);
+  const limit = access.effectiveStudentLimit;
   const safeCurrent = Math.max(0, Math.floor(currentCount));
   const safeAdding = Math.max(1, Math.floor(addingCount));
+  const trialDays =
+    Number.isFinite(config.trialDays) && config.trialDays > 0
+      ? Math.floor(config.trialDays)
+      : FREE_TRIAL_DAYS;
+
+  if (expiredTrial || expiredPaid) {
+    return {
+      allowed: false,
+      limit,
+      currentCount: safeCurrent,
+      remaining: 0,
+      isExpiredPaidPlan: expiredPaid,
+      isTrialExpired: expiredTrial,
+      effectivePlanId,
+      reason: expiredTrial
+        ? `Your ${trialDays}-day free trial has expired. Please buy a plan in Settings -> Plan & Billing to continue adding students and using your campus workspace.`
+        : 'Your paid plan has expired. Please renew or buy a plan in Settings -> Plan & Billing to continue adding students and using your campus workspace.',
+    };
+  }
 
   if (limit === null) {
     return {
@@ -324,7 +468,8 @@ export function canAddNewStudents(
       limit: null,
       currentCount: safeCurrent,
       remaining: null,
-      isExpiredPaidPlan: expiredPaid,
+      isExpiredPaidPlan: false,
+      isTrialExpired: false,
       effectivePlanId,
     };
   }
@@ -337,21 +482,24 @@ export function canAddNewStudents(
       limit,
       currentCount: safeCurrent,
       remaining,
-      isExpiredPaidPlan: expiredPaid,
+      isExpiredPaidPlan: false,
+      isTrialExpired: false,
       effectivePlanId,
     };
   }
 
-  const planLabel = expiredPaid
-    ? 'expired plan (reverted to 50-student Free limit)'
-    : `${getPlanConfig(effectivePlanId, config).name} plan`;
+  const planLabel =
+    effectivePlanId === 'free'
+      ? `${trialDays}-day Free Trial (${limit} students max)`
+      : `${getPlanConfig(effectivePlanId, config).name} plan`;
 
   return {
     allowed: false,
     limit,
     currentCount: safeCurrent,
     remaining,
-    isExpiredPaidPlan: expiredPaid,
+    isExpiredPaidPlan: false,
+    isTrialExpired: false,
     effectivePlanId,
     reason: `Student limit reached (${safeCurrent}/${limit} on ${planLabel}). Existing records stay readable. Upgrade your plan in Settings -> Plan & Billing to add more students.`,
   };

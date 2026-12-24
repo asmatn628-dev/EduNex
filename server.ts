@@ -10,8 +10,8 @@ import {
   isValidCategory,
   sanitizeSegment,
   uploadInstituteObject,
-} from './R2/r2Client.ts';
-import { getR2Config } from './R2/r2Config.ts';
+} from './server/r2Client.ts';
+import { getR2Config } from './server/r2Config.ts';
 import { customizeEsheetPdf, loadMasterEsheetPdf } from './server/esheetPdf.ts';
 import {
   buildEsheetDownloadFilename,
@@ -29,10 +29,12 @@ import {
 import {
   type CoreShardName,
   createInstituteSnapshot,
+  deleteOtpChallengeRecord,
   findInstituteUserById,
   flushPendingReceiptSaves,
   getCloudStorageStatus,
   getInstituteMetaOnly,
+  getOtpChallengeRecord,
   isInstituteCodeTaken,
   listAuditLogs,
   listInstitutePushSubscriptions,
@@ -40,12 +42,14 @@ import {
   listPublicInstitutes,
   loadAttendanceOnDemand,
   loadInstituteSnapshot,
+  lookupAdminAccountsByEmail,
   lookupAdminAccountsByGoogle,
   lookupAuthAccountsByIdentifier,
   lookupParentProfileByPhone,
   queueDeferredReceiptSave,
   removeInstitutePushSubscriptions,
   saveInstituteSnapshot,
+  saveOtpChallengeRecord,
   upsertUserPushSubscription,
   withInstituteLock,
 } from './server/cloudStore.ts';
@@ -54,6 +58,20 @@ import {
   buildRoleScopedBundle,
   toSessionUser,
 } from './server/mutations.ts';
+import {
+  ADMIN_OTP_RESEND_COOLDOWN_MS,
+  ADMIN_OTP_TTL_MS,
+  buildAdminOtpEmail,
+  getResendConfig,
+  isValidEmail,
+  isValidOtpCode,
+  maskEmail,
+  normalizeEmail,
+  type OtpChallengeStore,
+  prepareAdminOtpChallenge,
+  sendEmailViaResend,
+  verifyAdminOtpChallenge,
+} from './server/emailOtp.ts';
 import { sanitizeSafeMediaUrl } from './src/utils/compact.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './server/seedData.ts';
 import { hashPassword, verifyPassword } from './server/store.ts';
@@ -106,10 +124,13 @@ import {
   updatePlatformBillingConfig,
 } from './server/billingStore.ts';
 import {
+  addDaysIso,
   getEffectiveStudentLimit,
+  getSubscriptionAccessState,
   isExpiredPaidPlan,
   isProDesignActive,
   normalizeSubscription,
+  VALID_PLAN_IDS,
 } from './src/utils/billing.ts';
 import {
   CODE_TO_CYCLE,
@@ -796,6 +817,23 @@ export function createApiApp() {
     message: 'Download limit reached for now. Please wait a few minutes and try again.',
     keyFn: (req) => `public-esheet:${getClientIp(req)}`,
   });
+  const adminOtpSendLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    message: 'Too many OTP requests. Please wait a few minutes before requesting another code.',
+    keyFn: (req) => `otp-send:${getClientIp(req)}`,
+  });
+  const adminOtpVerifyLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    message: 'Too many OTP verification attempts. Please wait a few minutes and try again.',
+    keyFn: (req) => `otp-verify:${getClientIp(req)}`,
+  });
+  const otpChallengeStore: OtpChallengeStore = {
+    get: getOtpChallengeRecord,
+    set: saveOtpChallengeRecord,
+    delete: deleteOtpChallengeRecord,
+  };
 
   const defaultJsonParser = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
@@ -968,6 +1006,8 @@ export function createApiApp() {
     }
 
     const nowIso = new Date().toISOString();
+    const billingCfg = await getPlatformBillingConfig();
+    const trialEndsAt = addDaysIso(nowIso, billingCfg.trialDays, Date.parse(nowIso));
     const instituteId = `inst-${Date.now()}`;
     const newInstitute: Institute = {
       id: instituteId,
@@ -988,6 +1028,18 @@ export function createApiApp() {
       logoUrl: '/src/assets/images/school_crest_emblem_1797767946279.jpg',
       portalLoginAccess: { ...DEFAULT_PORTAL_LOGIN_ACCESS },
       createdAt: nowIso,
+      subscription: {
+        planId: 'free',
+        studentLimit: billingCfg.freeStudentLimit,
+        expiresAt: trialEndsAt,
+        proDesignExpiresAt: null,
+        smsCredits: 0,
+        aiScanCredits: 0,
+        totalSmsCreditsIssued: 0,
+        totalAiScanCreditsIssued: 0,
+        updatedAt: nowIso,
+        updatedBy: 'trial_start',
+      },
     };
 
     const userId = `usr-${Date.now()}`;
@@ -1153,6 +1205,151 @@ export function createApiApp() {
       user: toSessionUser(chosen.user),
       institute: chosen.institute,
       ...(parentFamilyInstitutes ? { parentFamilyInstitutes } : {}),
+    });
+  });
+
+  // Admin Email OTP: Step 1 — send 6-digit verification code via Resend
+  app.post('/api/auth/admin-otp/send', adminOtpSendLimiter, async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid administrator email address.' });
+      return;
+    }
+
+    if (!getResendConfig().configured) {
+      res.status(503).json({
+        error:
+          'Email OTP login is not configured yet. Set RESEND_API_KEY in your server environment variables (sender defaults to verify@edunex.pk).',
+        code: 'RESEND_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const candidates = await lookupAdminAccountsByEmail(email);
+    const maskedEmail = maskEmail(email);
+    const genericResponse = {
+      ok: true,
+      maskedEmail,
+      expiresInSeconds: Math.round(ADMIN_OTP_TTL_MS / 1000),
+      cooldownSeconds: Math.round(ADMIN_OTP_RESEND_COOLDOWN_MS / 1000),
+      message:
+        'If an administrator account is registered with this email, a 6-digit verification code has been sent.',
+    };
+
+    if (candidates.length === 0) {
+      res.json(genericResponse);
+      return;
+    }
+
+    const prepared = await prepareAdminOtpChallenge({
+      email,
+      secret: SESSION_SECRET,
+      store: otpChallengeStore,
+    });
+    if (!prepared.ok) {
+      res.status(prepared.status).json({
+        error: prepared.error,
+        ...(prepared.retryAfterSeconds ? { retryAfterSeconds: prepared.retryAfterSeconds } : {}),
+      });
+      return;
+    }
+
+    const primaryAdmin = candidates[0];
+    const primaryInstitute = await getInstituteMetaOnly(primaryAdmin.instituteId);
+    const mail = buildAdminOtpEmail({
+      otp: prepared.code,
+      recipientName: primaryAdmin.displayName,
+      instituteName:
+        candidates.length > 1
+          ? `${primaryInstitute?.name || 'your campuses'} & linked institutes`
+          : primaryInstitute?.name || 'EduNex',
+      expiresMinutes: Math.round(ADMIN_OTP_TTL_MS / 60_000),
+    });
+
+    const delivery = await sendEmailViaResend({
+      to: email,
+      subject: mail.subject,
+      html: mail.html,
+      text: mail.text,
+    });
+    if (!delivery.ok) {
+      await otpChallengeStore.delete(prepared.challengeId);
+      res.status(delivery.status).json({ error: delivery.error });
+      return;
+    }
+
+    res.json(genericResponse);
+  });
+
+  // Admin Email OTP: Step 2 — verify 6-digit code and issue session
+  app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const code = String(req.body?.code || '').trim();
+    if (!isValidEmail(email) || !isValidOtpCode(code)) {
+      res.status(400).json({ error: 'Enter your email address and the 6-digit verification code.' });
+      return;
+    }
+
+    const verification = await verifyAdminOtpChallenge({
+      email,
+      code,
+      secret: SESSION_SECRET,
+      store: otpChallengeStore,
+    });
+    if (!verification.ok) {
+      res.status(verification.status).json({
+        error: verification.error,
+        ...(typeof verification.remainingAttempts === 'number'
+          ? { remainingAttempts: verification.remainingAttempts }
+          : {}),
+      });
+      return;
+    }
+
+    const matchedAdmins = await lookupAdminAccountsByEmail(email);
+    const uniqueChoices: Array<{ user: StoredUser; institute: Institute }> = [];
+    const seenInst = new Set<string>();
+    for (const u of matchedAdmins) {
+      if (u.role !== 'admin' || seenInst.has(u.instituteId)) continue;
+      const inst = await getInstituteMetaOnly(u.instituteId);
+      if (inst) {
+        seenInst.add(u.instituteId);
+        uniqueChoices.push({ user: u, institute: inst });
+      }
+    }
+
+    if (uniqueChoices.length === 0) {
+      res.status(401).json({ error: 'No active administrator workspace found for this email.' });
+      return;
+    }
+
+    if (uniqueChoices.length > 1) {
+      const selectionToken = signSelectionToken(
+        uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
+      );
+      res.json({
+        requiresInstituteSelection: true,
+        selectionToken,
+        institutes: uniqueChoices.map((c) => ({
+          instituteId: c.institute.id,
+          name: c.institute.name,
+          instituteType: c.institute.instituteType || 'School',
+          code: c.institute.code,
+          academicYear: c.institute.academicYear,
+          role: c.user.role,
+          displayName: c.user.displayName,
+        })),
+      });
+      return;
+    }
+
+    const chosen = uniqueChoices[0];
+    const token = issueSessionToken(chosen.user);
+    setSessionCookie(req, res, token);
+    res.json({
+      token,
+      user: toSessionUser(chosen.user),
+      institute: chosen.institute,
     });
   });
 
@@ -1989,10 +2186,29 @@ export function createApiApp() {
     }
 
     try {
+      const billingCfg = await getPlatformBillingConfig();
       const outcome = await withInstituteLock(user.instituteId, async () => {
         const snap = await loadInstituteSnapshot(user.instituteId);
         if (!snap) {
           return { status: 404 as const, error: 'Institute workspace not found' };
+        }
+
+        const isOwner = isVerifiedSuperAdminRequest(user, req.authTokenPayload);
+        if (!isOwner) {
+          const access = getSubscriptionAccessState(
+            snap.bucket.institute.subscription,
+            snap.bucket.institute.createdAt,
+            Date.now(),
+            billingCfg,
+          );
+          if (access.accessBlocked) {
+            return {
+              status: 402 as const,
+              error: access.isTrialExpired
+                ? `Your ${billingCfg.trialDays}-day free trial has expired. Please buy a plan in Plan & Billing to continue.`
+                : 'Your paid plan has expired. Please renew or buy a plan in Plan & Billing to continue.',
+            };
+          }
         }
 
         const batch = mutations.slice(0, 100);
@@ -3194,9 +3410,17 @@ export function createApiApp() {
       const subscription = normalizeSubscription(snap.bucket.institute.subscription, config);
       const studentCount = snap.bucket.students.length;
       const requests = user.role === 'admin' ? billingSnap.requests : [];
-      const effectiveStudentLimit = getEffectiveStudentLimit(subscription, Date.now(), config);
-      const proDesignActive = isProDesignActive(subscription);
-      const expiredPaid = isExpiredPaidPlan(subscription);
+      const nowMs = Date.now();
+      const access = getSubscriptionAccessState(
+        subscription,
+        snap.bucket.institute.createdAt,
+        nowMs,
+        config,
+      );
+      const effectiveStudentLimit = access.effectiveStudentLimit;
+      const proDesignActive = isProDesignActive(subscription, nowMs);
+      const expiredPaid = access.isPaidExpired;
+      const trialExpired = access.isTrialExpired;
       const isSuperAdmin = isVerifiedSuperAdminRequest(user, req.authTokenPayload);
 
       if (req.query.compact === '1') {
@@ -3207,6 +3431,8 @@ export function createApiApp() {
           l: effectiveStudentLimit,
           pd: proDesignActive ? 1 : 0,
           ex: expiredPaid ? 1 : 0,
+          te: trialExpired ? 1 : 0,
+          ...(snap.bucket.institute.createdAt ? { ca: snap.bucket.institute.createdAt } : {}),
           rq: packBillingRequestsTable(requests),
           sa: isSuperAdmin ? 1 : 0,
         };
@@ -3221,6 +3447,9 @@ export function createApiApp() {
         effectiveStudentLimit,
         proDesignActive,
         isExpiredPaidPlan: expiredPaid,
+        isTrialExpired: trialExpired,
+        accessState: access,
+        instituteCreatedAt: snap.bucket.institute.createdAt,
         requests,
         isSuperAdmin,
       });
@@ -3246,7 +3475,7 @@ export function createApiApp() {
       const body = (req.body || {}) as Record<string, unknown>;
       const compactMode = req.query.compact === '1';
 
-      const validPaidPlans = new Set(['standard', 'growth', 'unlimited']);
+      const validPaidPlans = new Set<string>(VALID_PLAN_IDS.filter((id) => id !== 'free'));
       const rawPlan = typeof body.p === 'string' ? CODE_TO_PLAN[body.p] || body.p : body.planId;
       const planIdRaw = typeof rawPlan === 'string' ? rawPlan.trim() : '';
       const planId = validPaidPlans.has(planIdRaw)

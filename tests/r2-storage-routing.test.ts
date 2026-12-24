@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ALLOWED_R2_SHARDS, isValidR2ShardName } from '../R2/r2Config.ts';
+import { ALLOWED_R2_SHARDS, isValidR2ShardName } from '../server/r2Config.ts';
 import worker from '../R2/worker.ts';
 import { authBucketForKey, splitIntoByteChunks } from '../server/r2Compact.ts';
 import type { InstituteDataBucket } from '../server/seedData.ts';

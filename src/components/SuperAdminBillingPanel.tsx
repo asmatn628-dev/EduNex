@@ -1037,16 +1037,62 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
             </div>
           </div>
 
-          {/* Base Plan PKR Pricing */}
+          {/* Trial & Base Plan PKR Pricing */}
           <div className="rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-4">
-            <h3 className="font-display text-base font-semibold text-[#1E293B]">
-              Base Plan Pricing (PKR)
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                  Trial &amp; Student Plan Pricing (PKR)
+                </h3>
+                <p className="text-xs text-[#526071] mt-0.5">
+                  Adjust trial duration, student caps, and 3 / 6 / 12 month prices anytime.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <label className="flex items-center gap-2 font-semibold text-[#526071]">
+                  <span>Trial Days</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={configDraft.trialDays ?? 7}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(365, Math.round(Number(e.target.value) || 7)));
+                      setConfigDraft((prev) => ({
+                        ...prev,
+                        trialDays: val,
+                      }));
+                    }}
+                    className="w-20 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono text-[#1E293B]"
+                  />
+                </label>
+                <label className="flex items-center gap-2 font-semibold text-[#526071]">
+                  <span>Trial Students</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={configDraft.freeStudentLimit}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(10000, Math.round(Number(e.target.value) || 10)));
+                      setConfigDraft((prev) => ({
+                        ...prev,
+                        freeStudentLimit: val,
+                        plans: prev.plans.map((p) =>
+                          p.id === 'free' ? { ...p, studentLimit: val } : p,
+                        ),
+                      }));
+                    }}
+                    className="w-20 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono text-[#1E293B]"
+                  />
+                </label>
+              </div>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#E5DFD3] text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
                   <tr>
-                    <th className="py-2 pr-4">Plan</th>
+                    <th className="py-2 pr-4">Plan Name</th>
                     <th className="py-2 px-2">Student Limit</th>
                     <th className="py-2 px-2">3 Months</th>
                     <th className="py-2 px-2">6 Months</th>
@@ -1056,28 +1102,39 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                 <tbody className="divide-y divide-[#E5DFD3]">
                   {configDraft.plans.map((plan, idx) => (
                     <tr key={plan.id}>
-                      <td className="py-2.5 pr-4 font-semibold text-[#1E293B]">{plan.name}</td>
+                      <td className="py-2.5 pr-4">
+                        <input
+                          type="text"
+                          value={plan.name}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setConfigDraft((prev) => ({
+                              ...prev,
+                              plans: prev.plans.map((p, i) =>
+                                i === idx ? { ...p, name: val } : p,
+                              ),
+                            }));
+                          }}
+                          className="w-40 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                        />
+                      </td>
                       <td className="py-2.5 px-2">
-                        {plan.id === 'unlimited' ? (
-                          <span className="font-mono text-[#526071]">Unlimited</span>
-                        ) : (
-                          <input
-                            type="number"
-                            min={1}
-                            value={plan.id === 'free' ? configDraft.freeStudentLimit : plan.studentLimit ?? 250}
-                            onChange={(e) => {
-                              const val = Math.max(1, Number(e.target.value) || 50);
-                              setConfigDraft((prev) => ({
-                                ...prev,
-                                ...(plan.id === 'free' ? { freeStudentLimit: val } : {}),
-                                plans: prev.plans.map((p, i) =>
-                                  i === idx ? { ...p, studentLimit: val } : p,
-                                ),
-                              }));
-                            }}
-                            className="w-24 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono"
-                          />
-                        )}
+                        <input
+                          type="number"
+                          min={1}
+                          value={plan.id === 'free' ? configDraft.freeStudentLimit : plan.studentLimit ?? 100}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 10);
+                            setConfigDraft((prev) => ({
+                              ...prev,
+                              ...(plan.id === 'free' ? { freeStudentLimit: val } : {}),
+                              plans: prev.plans.map((p, i) =>
+                                i === idx ? { ...p, studentLimit: val } : p,
+                              ),
+                            }));
+                          }}
+                          className="w-24 rounded-lg border border-[#E5DFD3] px-2.5 py-1.5 font-mono"
+                        />
                       </td>
                       {(['3m', '6m', '12m'] as const).map((cycle) => (
                         <td key={cycle} className="py-2.5 px-2">
@@ -1393,10 +1450,11 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                   }}
                   className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
                 >
-                  <option value="free">Free Starter</option>
-                  <option value="standard">Standard</option>
-                  <option value="growth">Growth</option>
-                  <option value="unlimited">Unlimited Campus</option>
+                  {configDraft.plans.map((plan) => (
+                    <option key={plan.id} value={plan.id}>
+                      {plan.name}
+                    </option>
+                  ))}
                 </select>
               </div>
 

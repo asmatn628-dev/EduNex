@@ -436,6 +436,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
         <BillingAndPlansPanel
           token={token}
           instituteName={bundle.institute.name}
+          instituteCreatedAt={bundle.institute.createdAt}
           currentStudentCount={bundle.students.length}
           initialSubscription={bundle.institute.subscription}
           onSubscriptionSync={onSubscriptionSync}

@@ -2,8 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { cert, getApp, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { fetchInstituteShard, probeR2WorkerHealth, putInstituteShard } from '../R2/r2Client.ts';
-import { getR2Config } from '../R2/r2Config.ts';
+import { fetchInstituteShard, probeR2WorkerHealth, putInstituteShard } from './r2Client.ts';
+import { getR2Config } from './r2Config.ts';
 import {
   isR2PartitionedWorkerUnsupported,
   loadPartitionedAttendanceForSnapshot,
@@ -56,6 +56,7 @@ import {
   saveRosterPartitioned,
   unpackNoticesCompact,
 } from './r2PartitionStore.ts';
+import type { StoredOtpChallenge } from './emailOtp.ts';
 import type {
   InstituteDataBucket,
   StoredPushSubscription,
@@ -913,6 +914,30 @@ export async function listParentFamilyInstitutes(
     });
   }
   return results;
+}
+
+export async function lookupAdminAccountsByEmail(email: string): Promise<StoredUser[]> {
+  const normEmail = email.trim().toLowerCase();
+  if (!normEmail) return [];
+  const emailKey = `ea_${normEmail}`;
+  if (getR2Config().isConfigured) {
+    try {
+      const byEmail = (await lookupAuthInR2Buckets(emailKey)).filter(
+        (u) => u.role === 'admin' && u.email && u.email.trim().toLowerCase() === normEmail
+      );
+      if (byEmail.length > 0) return byEmail;
+    } catch (err) {
+      console.warn('[cloudStore] R2 email admin lookup failed:', err instanceof Error ? err.message : err);
+    }
+  }
+  const local = loadLocalStore();
+  return local.users.filter(
+    (u) =>
+      Boolean(local.institutes[u.instituteId]) &&
+      u.role === 'admin' &&
+      u.email &&
+      u.email.trim().toLowerCase() === normEmail
+  );
 }
 
 export async function lookupAdminAccountsByGoogle(
@@ -1798,3 +1823,110 @@ export async function removeInstitutePushSubscriptions(params: {
     return prevSubs.length - nextSubs.length;
   });
 }
+
+// ── Admin Email OTP Challenge Store (Firestore private collection + local fallback) ──
+const otpMemoryCache = new Map<string, StoredOtpChallenge>();
+
+function getSafeOtpFilePath(): string {
+  const baseDir = process.env.STORE_DIR
+    ? path.resolve(process.env.STORE_DIR)
+    : process.env.VERCEL
+    ? '/tmp/campus-data'
+    : path.resolve(process.cwd(), 'data');
+  return path.join(baseDir, 'email_otp_challenges.json');
+}
+
+function readLocalOtpMap(): Record<string, StoredOtpChallenge> {
+  try {
+    const filePath = getSafeOtpFilePath();
+    if (!fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, StoredOtpChallenge>;
+    }
+  } catch {
+    // Ignore unreadable local cache
+  }
+  return {};
+}
+
+function writeLocalOtpMap(map: Record<string, StoredOtpChallenge>): void {
+  try {
+    const now = Date.now();
+    const pruned: Record<string, StoredOtpChallenge> = {};
+    for (const [k, v] of Object.entries(map)) {
+      if (v && typeof v.expiresAt === 'number' && v.expiresAt > now) {
+        pruned[k] = v;
+      }
+    }
+    const filePath = getSafeOtpFilePath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(pruned), 'utf8');
+  } catch {
+    // Non-fatal in read-only runtimes
+  }
+}
+
+export async function getOtpChallengeRecord(challengeId: string): Promise<StoredOtpChallenge | null> {
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      const snap = await db.collection('auth_otp_challenges').doc(challengeId).get();
+      markCloudOk();
+      if (snap.exists) {
+        const data = snap.data() as StoredOtpChallenge;
+        otpMemoryCache.set(challengeId, data);
+        return data;
+      }
+      otpMemoryCache.delete(challengeId);
+      return null;
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+  const mem = otpMemoryCache.get(challengeId);
+  if (mem) return mem;
+  const localMap = readLocalOtpMap();
+  const localRecord = localMap[challengeId] || null;
+  if (localRecord) otpMemoryCache.set(challengeId, localRecord);
+  return localRecord;
+}
+
+export async function saveOtpChallengeRecord(
+  challengeId: string,
+  record: StoredOtpChallenge
+): Promise<void> {
+  otpMemoryCache.set(challengeId, record);
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      await db.collection('auth_otp_challenges').doc(challengeId).set(record);
+      markCloudOk();
+      return;
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+  const localMap = readLocalOtpMap();
+  localMap[challengeId] = record;
+  writeLocalOtpMap(localMap);
+}
+
+export async function deleteOtpChallengeRecord(challengeId: string): Promise<void> {
+  otpMemoryCache.delete(challengeId);
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      await db.collection('auth_otp_challenges').doc(challengeId).delete();
+      markCloudOk();
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+  const localMap = readLocalOtpMap();
+  if (localMap[challengeId]) {
+    delete localMap[challengeId];
+    writeLocalOtpMap(localMap);
+  }
+}
+

@@ -111,8 +111,16 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
   );
 
   const studentLimitCheck = useMemo(
-    () => canAddNewStudents(bundle.institute.subscription, bundle.students.length, 1),
-    [bundle.institute.subscription, bundle.students.length]
+    () =>
+      canAddNewStudents(
+        bundle.institute.subscription,
+        bundle.students.length,
+        1,
+        Date.now(),
+        undefined,
+        bundle.institute.createdAt
+      ),
+    [bundle.institute.subscription, bundle.institute.createdAt, bundle.students.length]
   );
 
   // Class mode state
@@ -638,23 +646,6 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
 
           {activeMode === 'section' && (
             <div className="space-y-3">
-              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3">
-                <ParentPhoneFirstFields
-                  compact
-                  students={bundle.students}
-                  token={token}
-                  guardianRelation={stuGuardianRelation}
-                  onRelationChange={setStuGuardianRelation}
-                  guardianPhone={stuGuardianPhone}
-                  onPhoneChange={setStuGuardianPhone}
-                  guardianName={stuGuardianName}
-                  onNameChange={setStuGuardianName}
-                  guardianEmail={stuGuardianEmail}
-                  onEmailChange={setStuGuardianEmail}
-                  optionalFields={stuOptionalFields}
-                  onOptionalFieldsChange={setStuOptionalFields}
-                />
-              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#526071] mb-1">Class</label>
@@ -1097,12 +1088,18 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-amber-950">
-                      Student Limit Reached ({studentLimitCheck.currentCount}/{studentLimitCheck.limit})
+                      {studentLimitCheck.isTrialExpired
+                        ? '7-Day Free Trial Expired'
+                        : studentLimitCheck.isExpiredPaidPlan
+                          ? 'Plan Expired'
+                          : `Student Limit Reached (${studentLimitCheck.currentCount}/${studentLimitCheck.limit})`}
                     </div>
                     <div className="text-[11px] text-amber-900 mt-0.5">
-                      {studentLimitCheck.isExpiredPaidPlan
-                        ? 'Your paid plan has expired and reverted to the 50-student limit. Existing records stay readable and editable.'
-                        : 'Your Free plan includes up to 50 students. Existing records stay readable and editable.'}
+                      {studentLimitCheck.isTrialExpired
+                        ? 'Your 7-day free trial has ended. Buy a plan to continue adding students and using your campus workspace.'
+                        : studentLimitCheck.isExpiredPaidPlan
+                          ? 'Your paid plan has expired. Renew or upgrade your plan to continue adding students.'
+                          : `Your ${studentLimitCheck.effectivePlanId === 'free' ? 'free trial' : 'current plan'} allows up to ${studentLimitCheck.limit} students. Upgrade to a larger plan to add more.`}
                     </div>
                   </div>
                   {onOpenBilling && (
@@ -1125,6 +1122,23 @@ export const QuickAddEntityModal: React.FC<QuickAddEntityModalProps> = ({
                   <strong>+ Add Section...</strong> inside the dropdowns below to create them right here.
                 </div>
               )}
+              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3">
+                <ParentPhoneFirstFields
+                  compact
+                  students={bundle.students}
+                  token={token}
+                  guardianRelation={stuGuardianRelation}
+                  onRelationChange={setStuGuardianRelation}
+                  guardianPhone={stuGuardianPhone}
+                  onPhoneChange={setStuGuardianPhone}
+                  guardianName={stuGuardianName}
+                  onNameChange={setStuGuardianName}
+                  guardianEmail={stuGuardianEmail}
+                  onEmailChange={setStuGuardianEmail}
+                  optionalFields={stuOptionalFields}
+                  onOptionalFieldsChange={setStuOptionalFields}
+                />
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-[#526071] mb-1">
