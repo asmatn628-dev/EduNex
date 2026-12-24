@@ -33,21 +33,77 @@ export function isEmbeddedIframe(): boolean {
   }
 }
 
+function waitForWorkerActivated(
+  worker: ServiceWorker,
+  timeoutMs: number
+): Promise<boolean> {
+  if (worker.state === 'activated') return Promise.resolve(true);
+  if (worker.state === 'redundant') return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      worker.removeEventListener('statechange', onStateChange);
+      window.clearTimeout(timer);
+      resolve(ok);
+    };
+    const onStateChange = () => {
+      if (worker.state === 'activated') finish(true);
+      else if (worker.state === 'redundant') finish(false);
+    };
+    const timer = window.setTimeout(() => finish(worker.state === 'activated'), timeoutMs);
+    worker.addEventListener('statechange', onStateChange);
+  });
+}
+
 export async function getActiveServiceWorkerRegistration(
-  timeoutMs = 4000
+  timeoutMs = 10000
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
+  const deadline = Date.now() + Math.max(200, timeoutMs);
+  const remaining = () => Math.max(0, deadline - Date.now());
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
-    if (existing?.active) return existing;
-    const readyPromise = navigator.serviceWorker.ready.catch(() => null);
-    const timeoutPromise = new Promise<null>((resolve) =>
-      window.setTimeout(() => resolve(null), timeoutMs)
-    );
-    const resolved = await Promise.race([readyPromise, timeoutPromise]);
-    return resolved || existing || null;
+    let reg: ServiceWorkerRegistration | undefined =
+      await navigator.serviceWorker.getRegistration();
+
+    if (reg?.active) {
+      if (reg.active.state === 'activated') return reg;
+      const ok = await waitForWorkerActivated(reg.active, remaining());
+      return ok ? reg : null;
+    }
+
+    if (!reg && typeof navigator.serviceWorker.register === 'function') {
+      try {
+        reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      } catch {
+        reg = undefined;
+      }
+    }
+
+    const pendingWorker = reg?.waiting || reg?.installing;
+    if (pendingWorker && remaining() > 0) {
+      const ok = await waitForWorkerActivated(pendingWorker, remaining());
+      if (ok && reg?.active && reg.active.state === 'activated') {
+        return reg;
+      }
+    }
+
+    if (remaining() > 0) {
+      const readyPromise = navigator.serviceWorker.ready.catch(() => null);
+      const timeoutPromise = new Promise<null>((resolve) =>
+        window.setTimeout(() => resolve(null), remaining())
+      );
+      const resolved = await Promise.race([readyPromise, timeoutPromise]);
+      if (resolved?.active && resolved.active.state === 'activated') {
+        return resolved;
+      }
+    }
+
+    const finalReg = await navigator.serviceWorker.getRegistration();
+    return finalReg?.active && finalReg.active.state === 'activated' ? finalReg : null;
   } catch {
     return null;
   }
@@ -59,7 +115,7 @@ export async function getNotificationDiagnostics(): Promise<NotificationDiagnost
     typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
   const pushSupported =
     typeof window !== 'undefined' && 'PushManager' in window && serviceWorkerSupported;
-  const reg = serviceWorkerSupported ? await getActiveServiceWorkerRegistration(2500) : null;
+  const reg = serviceWorkerSupported ? await getActiveServiceWorkerRegistration(2000) : null;
 
   return {
     permission: getNotificationPermission(),
@@ -68,7 +124,7 @@ export async function getNotificationDiagnostics(): Promise<NotificationDiagnost
     isSecureContext: typeof window !== 'undefined' ? Boolean(window.isSecureContext) : false,
     serviceWorkerSupported,
     pushSupported,
-    hasServiceWorker: Boolean(reg),
+    hasServiceWorker: Boolean(reg?.active),
   };
 }
 
@@ -270,9 +326,12 @@ export async function registerWebPushSubscription(
   if (typeof window === 'undefined' || !('PushManager' in window)) {
     return { subscribed: false, reason: 'PushManager is not supported in this browser.' };
   }
-  const reg = await getActiveServiceWorkerRegistration(8000);
-  if (!reg?.pushManager) {
-    return { subscribed: false, reason: 'Service worker is not active yet.' };
+  const reg = await getActiveServiceWorkerRegistration(15000);
+  if (!reg?.pushManager || !reg.active || reg.active.state !== 'activated') {
+    return {
+      subscribed: false,
+      reason: 'Service worker is still activating. Wait a few seconds and click Enable Alerts again.',
+    };
   }
 
   try {
@@ -323,9 +382,16 @@ export async function registerWebPushSubscription(
     }
     return { subscribed: true, endpoint: json.endpoint, reSubscribed };
   } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (/no active service worker/i.test(message)) {
+      return {
+        subscribed: false,
+        reason: 'Service worker is still activating. Wait a few seconds and click Enable Alerts again.',
+      };
+    }
     return {
       subscribed: false,
-      reason: err instanceof Error ? err.message : 'Unable to register browser push alerts.',
+      reason: message || 'Unable to register browser push alerts.',
     };
   }
 }

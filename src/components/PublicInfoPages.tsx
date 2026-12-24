@@ -136,6 +136,9 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
               Offline
             </span>
           )}
+          <div className="lg:hidden">
+            <PWAInstallButton iconOnly />
+          </div>
           <div className="hidden lg:block">
             <PWAInstallButton compact />
           </div>

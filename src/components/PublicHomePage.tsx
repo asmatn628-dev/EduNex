@@ -22,6 +22,7 @@ import home3dAmbientTexture from '../assets/images/home_3d_ambient_texture.jpg';
 import home3dPortalsBg from '../assets/images/home_3d_portals_bg.jpg';
 import { DepthBevelIcon, HeroCampus3DStage, Tilt3DCard } from './Home3DShowcase';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
+import { PWAInstallButton } from './PWAInstallButton';
 import type { PublicPageId } from '../utils/publicPages';
 
 interface PublicHomePageProps {
@@ -459,6 +460,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 >
                   <span>View Plans</span>
                 </button>
+                <PWAInstallButton variant="hero" hideWhenUnavailable />
               </div>
 
               <div className="rounded-2xl border border-[#142E22]/15 bg-[#FAF8F4]/90 backdrop-blur-md shadow-[0_14px_30px_-16px_rgba(20,46,34,0.28)] px-4 py-4 sm:px-5 grid grid-cols-3 gap-3 sm:gap-5 text-xs">

@@ -3196,6 +3196,9 @@ export default function App() {
               <kbd className="hidden md:inline font-mono text-[10px] text-[#526071]">⌘K</kbd>
             </button>
 
+            <div className="lg:hidden">
+              <PWAInstallButton iconOnly />
+            </div>
             <div className="hidden lg:block">
               <PWAInstallButton compact />
             </div>

@@ -32,7 +32,7 @@ export default defineConfig(({ command }) => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'notification-badge.png', 'push-sw.js'],
+        includeAssets: [],
         manifest: {
           id: '/',
           name: 'EduNex',
@@ -41,8 +41,34 @@ export default defineConfig(({ command }) => {
           theme_color: '#1B4332',
           background_color: '#FAF8F4',
           display: 'standalone',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
+          categories: ['education', 'productivity'],
+          prefer_related_applications: false,
+          shortcuts: [
+            {
+              name: 'Sign In',
+              short_name: 'Sign In',
+              description: 'Open the EduNex campus portal',
+              url: '/login',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'E-Sheets',
+              short_name: 'E-Sheets',
+              description: 'Open branded practice E-Sheets',
+              url: '/ESheet/',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Plans',
+              short_name: 'Plans',
+              description: 'View campus pricing plans',
+              url: '/plans',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -67,14 +93,28 @@ export default defineConfig(({ command }) => {
         workbox: {
           importScripts: ['/push-sw.js'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
-          globIgnores: ['**/version.json'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/version.json', 'src/assets/**', 'assets/html2canvas-*.js', 'assets/pdfGenerator-*.js', 'assets/index.es-*.js'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/, /^\/ESheet\//],
           runtimeCaching: [
             {
               urlPattern: /\/(?:api\/version|version\.json)(?:\?.*)?$/i,
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\.(?:jpg|jpeg|webp)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'edunex-images-cache',
+                expiration: {
+                  maxEntries: 40,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
