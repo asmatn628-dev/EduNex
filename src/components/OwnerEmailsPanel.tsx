@@ -24,6 +24,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { registerWebPushSubscription } from '../services/notifications';
 
 type EmailBox = 'received' | 'sent';
 type EmailSubView = 'received' | 'sent' | 'compose' | 'alerts';
@@ -248,6 +249,12 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
   const [fcmSuccess, setFcmSuccess] = useState<string | null>(null);
   const [webhookConfigured, setWebhookConfigured] = useState(false);
   const [messagingReady, setMessagingReady] = useState(false);
+  const [storageMode, setStorageMode] = useState<'r2' | 'firestore' | 'local' | null>(null);
+  const [lastCloudError, setLastCloudError] = useState<string | null>(null);
+  const [webPushConfigured, setWebPushConfigured] = useState(false);
+  const [webPushPublicKey, setWebPushPublicKey] = useState('');
+  const [webPushCount, setWebPushCount] = useState(0);
+  const [enablingWebPush, setEnablingWebPush] = useState(false);
   const [fcmTokens, setFcmTokens] = useState<OwnerFcmTokenSummary[]>([]);
   const [fcmTokenInput, setFcmTokenInput] = useState('');
   const [fcmPlatform, setFcmPlatform] = useState<'android' | 'web' | 'ios'>('android');
@@ -373,6 +380,11 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
       const data = (await res.json().catch(() => ({}))) as {
         webhookConfigured?: boolean;
         messagingReady?: boolean;
+        storageMode?: 'r2' | 'firestore' | 'local';
+        lastCloudError?: string | null;
+        webPushConfigured?: boolean;
+        webPushPublicKey?: string;
+        webPushCount?: number;
         tokens?: OwnerFcmTokenSummary[];
         error?: string;
       };
@@ -381,6 +393,11 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
       }
       setWebhookConfigured(Boolean(data.webhookConfigured));
       setMessagingReady(Boolean(data.messagingReady));
+      setStorageMode(data.storageMode || null);
+      setLastCloudError(typeof data.lastCloudError === 'string' ? data.lastCloudError : null);
+      setWebPushConfigured(Boolean(data.webPushConfigured));
+      setWebPushPublicKey(typeof data.webPushPublicKey === 'string' ? data.webPushPublicKey : '');
+      setWebPushCount(typeof data.webPushCount === 'number' ? data.webPushCount : 0);
       setFcmTokens(Array.isArray(data.tokens) ? data.tokens : []);
     } catch (err) {
       setFcmError(err instanceof Error ? err.message : 'Unable to load FCM push status.');
@@ -388,6 +405,45 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
       setFcmLoading(false);
     }
   }, [authHeaders]);
+
+  const handleEnableOwnerWebPush = async () => {
+    setFcmError(null);
+    setFcmSuccess(null);
+    if (!token) {
+      setFcmError('Please sign in again to enable browser alerts.');
+      return;
+    }
+    if (!webPushConfigured || !webPushPublicKey) {
+      setFcmError('Web Push VAPID keys are not configured on the server.');
+      return;
+    }
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setFcmError('Browser notifications are not supported on this device.');
+      return;
+    }
+    setEnablingWebPush(true);
+    try {
+      const perm =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
+      if (perm !== 'granted') {
+        setFcmError('Notification permission was blocked by the browser.');
+        return;
+      }
+      const res = await registerWebPushSubscription(token, webPushPublicKey);
+      if (!res.subscribed) {
+        setFcmError(res.reason || 'Could not enable browser email alerts.');
+        return;
+      }
+      setFcmSuccess('This browser is now subscribed to receive new-email push alerts.');
+      await loadFcmStatus();
+    } catch (err) {
+      setFcmError(err instanceof Error ? err.message : 'Could not enable browser email alerts.');
+    } finally {
+      setEnablingWebPush(false);
+    }
+  };
 
   useEffect(() => {
     void loadFcmStatus();
@@ -868,7 +924,65 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
                 >
                   {messagingReady ? 'FCM ready' : 'FCM unavailable'}
                 </span>
+                {storageMode && (
+                  <span
+                    className={`rounded-lg border px-2.5 py-1 ${
+                      storageMode === 'r2' || storageMode === 'firestore'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-amber-200 bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {storageMode === 'r2'
+                      ? 'R2 storage'
+                      : storageMode === 'firestore'
+                      ? 'Firestore storage'
+                      : 'Local temp only'}
+                  </span>
+                )}
               </div>
+            </div>
+
+            {storageMode === 'local' && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                Owner alert tokens are currently falling back to local temporary storage. Configure Cloudflare R2 (<code className="font-mono">R2_URL</code> + <code className="font-mono">R2_SYNC_TOKEN</code>) so tokens persist across server restarts.
+              </div>
+            )}
+
+            {lastCloudError && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                Last storage warning: {lastCloudError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-4 py-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-[#1E293B]">
+                  Browser Web Push Alerts ({webPushCount} subscribed)
+                </div>
+                <div className="text-[11px] text-[#526071]">
+                  {webPushConfigured
+                    ? 'Receive Resend email alerts directly in this browser without pasting an FCM token.'
+                    : 'Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY on the server to enable browser email alerts.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleEnableOwnerWebPush()}
+                disabled={enablingWebPush || !webPushConfigured}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50 min-h-[38px]"
+              >
+                {enablingWebPush ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Enabling...</span>
+                  </>
+                ) : (
+                  <>
+                    <Bell className="w-3.5 h-3.5" />
+                    <span>Enable Browser Alerts</span>
+                  </>
+                )}
+              </button>
             </div>
 
             <div className="space-y-1.5">

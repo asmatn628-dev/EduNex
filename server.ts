@@ -37,11 +37,13 @@ import {
   getCloudStorageStatus,
   getInstituteMetaOnly,
   getOtpChallengeRecord,
+  getOwnerFcmStorageStatus,
   isInstituteCodeTaken,
   listActiveOwnerFcmTokens,
   listAuditLogs,
   listInstitutePushSubscriptions,
   listOwnerFcmTokenSummaries,
+  listOwnerWebPushSubscriptions,
   listParentFamilyInstitutes,
   listPublicInstitutes,
   loadAttendanceOnDemand,
@@ -55,9 +57,11 @@ import {
   queueDeferredReceiptSave,
   removeInstitutePushSubscriptions,
   removeOwnerFcmTokenById,
+  removeOwnerWebPushSubscriptions,
   saveInstituteSnapshot,
   saveOtpChallengeRecord,
   upsertOwnerFcmToken,
+  upsertOwnerWebPushSubscription,
   upsertUserPushSubscription,
   withInstituteLock,
 } from './server/cloudStore.ts';
@@ -2795,8 +2799,11 @@ export function createApiApp() {
     const user = req.authUser!;
     const cfg = getWebPushConfig();
     const endpointParam = typeof req.query.endpoint === 'string' ? req.query.endpoint.trim() : '';
-    const subs = await listInstitutePushSubscriptions(user.instituteId);
-    const userSubs = subs.filter((s) => s.userId === user.id);
+    const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
+    const subs = isOwnerScope
+      ? await listOwnerWebPushSubscriptions()
+      : await listInstitutePushSubscriptions(user.instituteId);
+    const userSubs = isOwnerScope ? subs : subs.filter((s) => s.userId === user.id);
     res.json({
       vapidConfigured: cfg.configured,
       vapidPublicKey: cfg.configured ? cfg.publicKey : '',
@@ -2812,6 +2819,27 @@ export function createApiApp() {
     const validated = validatePushSubscriptionInput(req.body);
     if (!validated) {
       res.status(400).json({ error: 'Valid HTTPS Web Push subscription and keys are required.' });
+      return;
+    }
+    const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
+    if (isOwnerScope) {
+      try {
+        const allOwnerSubs = await upsertOwnerWebPushSubscription({
+          instituteId: user.instituteId,
+          userId: user.id,
+          role: user.role,
+          endpoint: validated.endpoint,
+          keys: validated.keys,
+        });
+        res.json({
+          ok: true,
+          subscribedCount: allOwnerSubs.length,
+        });
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Could not persist owner push subscription.',
+        });
+      }
       return;
     }
     const userAgent =
@@ -2837,11 +2865,14 @@ export function createApiApp() {
       res.status(400).json({ error: 'Subscription endpoint is required.' });
       return;
     }
-    const removed = await removeInstitutePushSubscriptions({
-      instituteId: user.instituteId,
-      userId: user.id,
-      endpoints: [endpoint],
-    });
+    const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
+    const removed = isOwnerScope
+      ? await removeOwnerWebPushSubscriptions({ endpoints: [endpoint] })
+      : await removeInstitutePushSubscriptions({
+          instituteId: user.instituteId,
+          userId: user.id,
+          endpoints: [endpoint],
+        });
     res.json({ ok: true, removed });
   });
 
@@ -2859,9 +2890,12 @@ export function createApiApp() {
         });
         return;
       }
-      const subs = (await listInstitutePushSubscriptions(user.instituteId)).filter(
-        (s) => s.userId === user.id
-      );
+      const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
+      const subs = isOwnerScope
+        ? await listOwnerWebPushSubscriptions()
+        : (await listInstitutePushSubscriptions(user.instituteId)).filter(
+            (s) => s.userId === user.id
+          );
       if (subs.length === 0) {
         res.status(404).json({
           error:
@@ -2875,16 +2909,22 @@ export function createApiApp() {
         title: rawTitle.slice(0, 80) || 'EduNex Push Alerts Active',
         body:
           rawBody.slice(0, 180) ||
-          `Notifications are working for ${user.displayName}. You will receive notices, fee updates, and attendance alerts.`,
-        tab: 'calendar',
+          (isOwnerScope
+            ? 'Owner browser alerts are active. You will receive email and platform alerts here.'
+            : `Notifications are working for ${user.displayName}. You will receive notices, fee updates, and attendance alerts.`),
+        tab: isOwnerScope ? 'owner_emails' : 'calendar',
         tag: `edunex-test-${user.id}`,
       });
       if (result.expiredEndpoints.length > 0) {
-        await removeInstitutePushSubscriptions({
-          instituteId: user.instituteId,
-          userId: user.id,
-          endpoints: result.expiredEndpoints,
-        });
+        if (isOwnerScope) {
+          await removeOwnerWebPushSubscriptions({ endpoints: result.expiredEndpoints });
+        } else {
+          await removeInstitutePushSubscriptions({
+            instituteId: user.instituteId,
+            userId: user.id,
+            endpoints: result.expiredEndpoints,
+          });
+        }
       }
       res.json({
         ok: result.sent > 0,
@@ -3915,14 +3955,26 @@ export function createApiApp() {
     },
   );
 
-  // Owner FCM Device Token Management (for Resend new-email push alerts)
+  // Owner FCM Device Token & Web Push Management (for Resend new-email push alerts)
   app.get('/api/super-admin/emails/fcm-status', requireSuperAdmin, async (_req: AuthedRequest, res) => {
     const webhookCfg = getResendWebhookConfig();
     const messaging = getAdminMessaging();
-    const tokens = await listOwnerFcmTokenSummaries();
+    const webPushCfg = getWebPushConfig();
+    const [tokens, webPushSubs] = await Promise.all([
+      listOwnerFcmTokenSummaries(),
+      listOwnerWebPushSubscriptions(),
+    ]);
+    const storage = getOwnerFcmStorageStatus();
     res.json({
       webhookConfigured: webhookCfg.configured,
       messagingReady: Boolean(messaging),
+      storageMode: storage.storageMode,
+      r2Configured: storage.r2Configured,
+      firestoreAvailable: storage.firestoreAvailable,
+      lastCloudError: storage.lastCloudError,
+      webPushConfigured: webPushCfg.configured,
+      webPushPublicKey: webPushCfg.configured ? webPushCfg.publicKey : '',
+      webPushCount: webPushSubs.length,
       activeCount: tokens.filter((t) => t.active).length,
       tokens,
     });
@@ -3943,14 +3995,21 @@ export function createApiApp() {
       rawPlatform === 'web' || rawPlatform === 'ios' ? rawPlatform : 'android';
     const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
 
-    const summary = await upsertOwnerFcmToken({
-      token: body.token,
-      ownerEmail: req.authUser?.email || '',
-      ownerUid: req.authUser?.firebaseUid || req.authUser?.id || 'owner',
-      platform,
-      deviceLabel,
-    });
-    res.status(201).json({ token: summary });
+    try {
+      const summary = await upsertOwnerFcmToken({
+        token: body.token,
+        ownerEmail: req.authUser?.email || '',
+        ownerUid: req.authUser?.firebaseUid || req.authUser?.id || 'owner',
+        platform,
+        deviceLabel,
+      });
+      const storage = getOwnerFcmStorageStatus();
+      res.status(201).json({ token: summary, storageMode: storage.storageMode });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to persist FCM device token.',
+      });
+    }
   });
 
   app.delete('/api/super-admin/emails/fcm-token/:id', requireSuperAdmin, async (req: AuthedRequest, res) => {
@@ -3959,12 +4018,18 @@ export function createApiApp() {
       res.status(400).json({ error: 'Invalid FCM token ID.' });
       return;
     }
-    const removed = await removeOwnerFcmTokenById(id);
-    if (!removed) {
-      res.status(404).json({ error: 'FCM device token not found.' });
-      return;
+    try {
+      const removed = await removeOwnerFcmTokenById(id);
+      if (!removed) {
+        res.status(404).json({ error: 'FCM device token not found.' });
+        return;
+      }
+      res.json({ ok: true, id });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to remove FCM device token.',
+      });
     }
-    res.json({ ok: true, id });
   });
 
   // Resend Inbound Email Webhook -> FCM Push to Active Owner Token(s)
@@ -4046,80 +4111,144 @@ export function createApiApp() {
         return;
       }
 
-      const activeTokens = await listActiveOwnerFcmTokens();
-      if (activeTokens.length === 0) {
+      const [activeTokens, ownerWebPushSubs] = await Promise.all([
+        listActiveOwnerFcmTokens(),
+        listOwnerWebPushSubscriptions(),
+      ]);
+      const storage = getOwnerFcmStorageStatus();
+      const webPushCfg = getWebPushConfig();
+
+      if (activeTokens.length === 0 && ownerWebPushSubs.length === 0) {
         res.json({
           ok: true,
           handled: true,
           skipped: true,
           reason: 'no_active_owner_fcm_tokens',
+          storageMode: storage.storageMode,
           type: alertEvent.type,
           emailId: alertEvent.emailId || null,
           activeTokens: 0,
           sent: 0,
           failed: 0,
           deactivated: 0,
+          webPushSubscriptions: 0,
+          webPushSent: 0,
+          webPushFailed: 0,
+          webPushExpired: 0,
         });
         return;
       }
 
-      const messaging = getAdminMessaging();
-      if (!messaging) {
+      const messaging = activeTokens.length > 0 ? getAdminMessaging() : null;
+      const canSendFcm = Boolean(activeTokens.length > 0 && messaging);
+      const canSendWebPush = Boolean(ownerWebPushSubs.length > 0 && webPushCfg.configured);
+
+      if (!canSendFcm && !canSendWebPush) {
         res.json({
           ok: true,
           handled: true,
           skipped: true,
-          reason: 'fcm_messaging_unavailable',
+          reason: activeTokens.length > 0 ? 'fcm_messaging_unavailable' : 'web_push_unavailable',
+          storageMode: storage.storageMode,
           type: alertEvent.type,
           emailId: alertEvent.emailId || null,
           activeTokens: activeTokens.length,
           sent: 0,
           failed: 0,
           deactivated: 0,
+          webPushSubscriptions: ownerWebPushSubs.length,
+          webPushSent: 0,
+          webPushFailed: 0,
+          webPushExpired: 0,
         });
         return;
       }
 
       try {
         const alertPayload = buildResendEventFcmNotification(alertEvent);
-        const delivery = await sendFcmMulticastNotification({
-          tokens: activeTokens,
-          payload: alertPayload,
-          messaging,
-        });
 
-        if (delivery.invalidTokens.length > 0) {
-          await deactivateOwnerFcmTokens(
-            delivery.invalidTokens,
-            delivery.firstErrorCode || 'unregistered'
-          );
-        }
-        if (delivery.sentTokens.length > 0) {
-          await markOwnerFcmTokensNotified(delivery.sentTokens);
+        let fcmTotal = activeTokens.length;
+        let fcmSent = 0;
+        let fcmFailed = 0;
+        let fcmDeactivated = 0;
+
+        let webPushSent = 0;
+        let webPushFailed = 0;
+        let webPushExpired = 0;
+
+        if (canSendFcm && messaging) {
+          const delivery = await sendFcmMulticastNotification({
+            tokens: activeTokens,
+            payload: alertPayload,
+            messaging,
+          });
+          fcmTotal = delivery.totalTokens;
+          fcmSent = delivery.sent;
+          fcmFailed = delivery.failed;
+          fcmDeactivated = delivery.invalidTokens.length;
+
+          if (delivery.invalidTokens.length > 0) {
+            await deactivateOwnerFcmTokens(
+              delivery.invalidTokens,
+              delivery.firstErrorCode || 'unregistered'
+            );
+          }
+          if (delivery.sentTokens.length > 0) {
+            await markOwnerFcmTokensNotified(delivery.sentTokens);
+          }
         }
 
-        if (
-          delivery.sent === 0 &&
-          delivery.failed > 0 &&
-          delivery.invalidTokens.length === 0
-        ) {
+        if (canSendWebPush) {
+          const isUrgent =
+            alertEvent.type === 'email.bounced' ||
+            alertEvent.type === 'email.complained' ||
+            alertEvent.type === 'email.failed';
+          const wpDelivery = await sendWebPushToSubscriptions(ownerWebPushSubs, {
+            title: alertPayload.title,
+            body: alertPayload.body,
+            tab: 'owner_emails',
+            itemId: alertEvent.emailId || '',
+            url: '/?tab=owner_emails',
+            tag: alertPayload.tag,
+            priority: isUrgent ? 'urgent' : 'normal',
+            renotify: isUrgent,
+          });
+          webPushSent = wpDelivery.sent;
+          webPushFailed = wpDelivery.failed;
+          webPushExpired = wpDelivery.expiredEndpoints.length;
+          if (wpDelivery.expiredEndpoints.length > 0) {
+            await removeOwnerWebPushSubscriptions({
+              endpoints: wpDelivery.expiredEndpoints,
+            });
+          }
+        }
+
+        const totalSent = fcmSent + webPushSent;
+        const totalFailed = fcmFailed + webPushFailed;
+        const totalInvalidated = fcmDeactivated + webPushExpired;
+        if (totalSent === 0 && totalFailed > 0 && totalInvalidated === 0) {
           resendWebhookDedupe.remove(dedupeKey);
         }
 
         res.json({
           ok: true,
           handled: true,
+          storageMode: storage.storageMode,
           type: alertEvent.type,
           emailId: alertEvent.emailId || null,
-          activeTokens: delivery.totalTokens,
-          sent: delivery.sent,
-          failed: delivery.failed,
-          deactivated: delivery.invalidTokens.length,
+          activeTokens: fcmTotal,
+          sent: fcmSent,
+          failed: fcmFailed,
+          deactivated: fcmDeactivated,
+          webPushSubscriptions: ownerWebPushSubs.length,
+          webPushSent,
+          webPushFailed,
+          webPushExpired,
         });
       } catch (err) {
         resendWebhookDedupe.remove(dedupeKey);
-        console.error('[webhook/resend] Failed to dispatch FCM push:', err);
-        res.status(500).json({ error: 'Failed to dispatch FCM push notification.' });
+        console.error('[webhook/resend] Failed to dispatch push alerts:', err);
+        res.status(500).json({ error: 'Failed to dispatch push alert notification.' });
       }
     },
   );
