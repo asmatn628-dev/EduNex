@@ -79,7 +79,7 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "/index.html",
-    "revision": "0.jter614ca6o"
+    "revision": "0.jtsadi59up"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
@@ -87,6 +87,15 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
     denylist: [/^\/api\//, /^\/version\.json$/, /^\/ESheet\//]
   }));
   workbox.registerRoute(/\/(?:api\/version|version\.json)(?:\?.*)?$/i, new workbox.NetworkOnly(), 'GET');
+  workbox.registerRoute(/\.(?:jpg|jpeg|webp)$/i, new workbox.CacheFirst({
+    "cacheName": "edunex-images-cache",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 40,
+      maxAgeSeconds: 2592000
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
   workbox.registerRoute(/^https:\/\/fonts\.googleapis\.com\/.*/i, new workbox.CacheFirst({
     "cacheName": "google-fonts-cache",
     plugins: [new workbox.ExpirationPlugin({

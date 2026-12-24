@@ -1,4 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   BarChart3,
@@ -68,6 +69,10 @@ import {
   normalizeSubscription,
 } from './utils/billing';
 import { ESHEET_ROUTE_PATH, isEsheetPathname } from './utils/esheet';
+import {
+  computeHeaderPopoverPosition,
+  type HeaderPopoverPosition,
+} from './utils/popoverPosition';
 import {
   isLegalOrInfoPage,
   PUBLIC_PAGE_PATHS,
@@ -293,6 +298,7 @@ export default function App() {
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [overviewTarget, setOverviewTarget] = useState<OverviewTarget | null>(null);
   const [pendingPopoverOpen, setPendingPopoverOpen] = useState(false);
+  const [pendingPopoverPos, setPendingPopoverPos] = useState<HeaderPopoverPosition | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [parentFamilyInstitutes, setParentFamilyInstitutes] = useState<
     ParentFamilyInstituteSummary[]
@@ -377,7 +383,7 @@ export default function App() {
 
   const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
-  useBodyScrollLock(mobileMenuOpen);
+  useBodyScrollLock(mobileMenuOpen || pendingPopoverOpen);
 
   const navigateToTab = useCallback((nextTab: NavTab, options?: { resetHistory?: boolean }) => {
     if (options?.resetHistory) {
@@ -1187,24 +1193,47 @@ export default function App() {
     };
   }, [isOnline, hasAuthToken, user?.id, user?.instituteId, navigateToTab]);
 
-  // Live countdown ticker only while the Pending Sync popover is open
+  const syncPendingPopoverPosition = useCallback(() => {
+    if (typeof window === 'undefined' || !pendingPopoverRef.current) return;
+    const rect = pendingPopoverRef.current.getBoundingClientRect();
+    setPendingPopoverPos(
+      computeHeaderPopoverPosition({
+        triggerRect: rect,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        panelWidth: 336,
+        maxPanelHeight: 460,
+      })
+    );
+  }, []);
+
+  // Live countdown ticker, responsive positioning & Escape handler while Pending Sync pop-up is open
   useEffect(() => {
     if (!pendingPopoverOpen) return;
     setSyncClockNowMs(Date.now());
+    syncPendingPopoverPosition();
     const timer = window.setInterval(() => {
       setSyncClockNowMs(Date.now());
     }, 1000);
-    const onPointerDown = (e: MouseEvent) => {
-      if (pendingPopoverRef.current && !pendingPopoverRef.current.contains(e.target as Node)) {
+    const onResize = () => syncPendingPopoverPosition();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
         setPendingPopoverOpen(false);
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    window.addEventListener('scroll', onResize, true);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+      window.removeEventListener('scroll', onResize, true);
+      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [pendingPopoverOpen]);
+  }, [pendingPopoverOpen, syncPendingPopoverPosition]);
 
   // Global Cmd+K / Ctrl+K shortcut for Quick Search
   useEffect(() => {
@@ -2705,16 +2734,16 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B]">
         <header className="sticky top-0 z-20 border-b border-[#E5DFD3] bg-[#FAF8F4]/95 backdrop-blur-sm">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2.5 sm:gap-4">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
               <img
                 src="/edunex-logo.png"
                 alt="EduNex"
                 referrerPolicy="no-referrer"
                 className="w-9 h-9 rounded-xl object-cover shrink-0 shadow-xs ring-1 ring-black/5"
               />
-              <div className="min-w-0">
-                <div className="font-display text-base font-semibold text-[#1E293B] truncate">
+              <div className="min-w-0 flex-1">
+                <div className="font-display text-sm sm:text-base font-semibold text-[#1E293B] truncate">
                   {bundle.institute.name}
                 </div>
                 <div className="text-[11px] text-[#526071] truncate">
@@ -2724,11 +2753,12 @@ export default function App() {
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => void flushSyncQueue(token, user, undefined, undefined, true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 sm:px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px] whitespace-nowrap cursor-pointer"
+                aria-label="Check Status"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Check Status</span>
@@ -2736,7 +2766,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 px-3 py-2 text-xs font-semibold text-[#526071] min-h-[38px] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 px-2.5 sm:px-3 py-2 text-xs font-semibold text-[#526071] min-h-[38px] whitespace-nowrap cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>
@@ -2975,8 +3005,8 @@ export default function App() {
       {/* Main Content Wrapper */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
         {/* Top Bar (Compact 56px) */}
-        <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5DFD3] px-4 lg:px-8 flex items-center justify-between gap-3 no-print">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5DFD3] px-2.5 sm:px-4 lg:px-8 flex items-center justify-between gap-2 sm:gap-3 no-print">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
             {(tabHistory.length > 0 || activeTab !== 'overview') && (
               <button
                 type="button"
@@ -2985,7 +3015,7 @@ export default function App() {
                     goBackTab();
                   }
                 }}
-                className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-[#1E293B] transition-colors"
+                className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-[#1E293B] transition-colors cursor-pointer"
                 title="Back to previous"
                 aria-label="Back to previous"
               >
@@ -2993,14 +3023,14 @@ export default function App() {
               </button>
             )}
             {effectiveRole !== 'admin' ? (
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <AvatarBox
                   name={user.displayName}
                   src={user.avatarUrl}
                   sizeClass="w-8 h-8"
                   roundedClass="rounded-lg"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="text-sm font-semibold text-[#1E293B] truncate leading-tight">
                     {user.displayName}
                   </div>
@@ -3011,14 +3041,14 @@ export default function App() {
               </div>
             ) : (
               <>
-                <span className="lg:hidden font-display text-base font-semibold text-[#1E293B] truncate">
+                <span className="lg:hidden font-display text-sm sm:text-base font-semibold text-[#1E293B] truncate min-w-0">
                   {bundle.institute.name}
                 </span>
-                <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-[#526071] whitespace-nowrap truncate">
+                <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-[#526071] whitespace-nowrap truncate min-w-0">
                   <EduNexLogo size="xs" showWordmark={false} />
                   <strong className="text-[#1B4332]">EduNex</strong>
                   <span>/</span>
-                  <span>{bundle.institute.name}</span>
+                  <span className="truncate">{bundle.institute.name}</span>
                   <span>/</span>
                   <strong className="text-[#1E293B]">{currentTitle}</strong>
                 </span>
@@ -3026,7 +3056,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div className="relative" ref={pendingPopoverRef}>
               <div className="inline-flex items-center rounded-xl border border-[#E5DFD3] overflow-hidden bg-white">
                 <button
@@ -3044,7 +3074,7 @@ export default function App() {
                         : 'Refreshing workspace data...'
                     );
                   }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold whitespace-nowrap min-h-[38px] transition disabled:opacity-60 ${
+                  className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold whitespace-nowrap min-h-[38px] transition disabled:opacity-60 cursor-pointer ${
                     !isOnline
                       ? 'text-amber-700 bg-amber-50'
                       : pendingQueue.length > 0
@@ -3055,9 +3085,9 @@ export default function App() {
                   aria-label="Sync Now"
                 >
                   {!isOnline ? (
-                    <WifiOff className="w-3.5 h-3.5" />
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
                   ) : (
-                    <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${syncing ? 'animate-spin' : ''}`} />
                   )}
                   <span>
                     {!isOnline
@@ -3072,107 +3102,141 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setPendingPopoverOpen((v) => !v)}
-                  className={`px-2 py-1.5 min-h-[38px] border-l text-xs transition ${
-                    pendingQueue.length > 0 && isOnline
+                  aria-expanded={pendingPopoverOpen}
+                  aria-haspopup="dialog"
+                  className={`px-2 py-1.5 min-h-[38px] border-l text-xs transition cursor-pointer ${
+                    pendingPopoverOpen
+                      ? 'bg-[#1B4332] text-[#FAF8F4] border-[#1B4332]'
+                      : pendingQueue.length > 0 && isOnline
                       ? 'bg-[#1B4332] text-[#FAF8F4] border-white/20 hover:bg-[#143326]'
                       : 'text-[#526071] border-[#E5DFD3] hover:bg-[#FAF8F4]'
                   }`}
                   title="View Pending Changes"
                   aria-label="View Pending Changes"
                 >
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      pendingPopoverOpen ? 'rotate-180' : ''
+                    }`}
+                  />
                 </button>
               </div>
 
-              {pendingPopoverOpen && (
-                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl border border-[#E5DFD3] bg-white shadow-xl z-40 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-bold text-[#1E293B]">
-                        Pending Sync ({pendingQueue.length})
-                      </div>
-                      <div className="text-[11px] text-[#526071] flex items-center gap-1 mt-0.5">
-                        <Clock className="w-3 h-3 shrink-0" />
-                        <span>
-                          Next sync:{' '}
-                          {syncing
-                            ? 'syncing now'
-                            : formatTimeRemainingShort(
-                                getNextAutoSyncRemainingMs(
-                                  lastAutoSyncAtMs ?? lastAutoSyncAtRef.current,
-                                  syncClockNowMs
-                                )
-                              )}
-                          {bundle.lastSyncedAt
-                            ? ` · Last ${new Date(bundle.lastSyncedAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}`
-                            : ''}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setPendingPopoverOpen(false)}
-                      className="p-1 rounded-lg text-[#526071] hover:bg-white"
-                      aria-label="Close pending sync menu"
+              {pendingPopoverOpen &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    className="fixed inset-0 z-[65] bg-slate-900/20 sm:bg-transparent no-print"
+                    onClick={() => setPendingPopoverOpen(false)}
+                  >
+                    <div
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="Pending Sync Queue"
+                      onClick={(e) => e.stopPropagation()}
+                      style={
+                        pendingPopoverPos
+                          ? {
+                              top: `${pendingPopoverPos.top}px`,
+                              left: `${pendingPopoverPos.left}px`,
+                              width: `${pendingPopoverPos.width}px`,
+                              maxHeight: `${pendingPopoverPos.maxHeight}px`,
+                            }
+                          : undefined
+                      }
+                      className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 lg:right-8 sm:w-[336px] max-h-[min(460px,calc(100dvh-5.5rem))] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden animate-popup-in"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {pendingQueue.length === 0 ? (
-                    <div className="px-4 py-5 text-center text-xs text-[#526071]">
-                      All changes are synced.
-                      {bundle.lastSyncedAt && (
-                        <div className="mt-1 text-[11px] text-slate-400">
-                          Last synced: {new Date(bundle.lastSyncedAt).toLocaleTimeString()}
+                      <div className="px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2 shrink-0">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-[#1E293B] truncate">
+                            Pending Sync ({pendingQueue.length})
+                          </div>
+                          <div className="text-[11px] text-[#526071] flex items-center gap-1 mt-0.5 min-w-0">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
+                              Next sync:{' '}
+                              {syncing
+                                ? 'syncing now'
+                                : formatTimeRemainingShort(
+                                    getNextAutoSyncRemainingMs(
+                                      lastAutoSyncAtMs ?? lastAutoSyncAtRef.current,
+                                      syncClockNowMs
+                                    )
+                                  )}
+                              {bundle.lastSyncedAt
+                                ? ` · Last ${new Date(bundle.lastSyncedAt).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}`
+                                : ''}
+                            </span>
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      <div className="max-h-60 overflow-y-auto divide-y divide-[#E5DFD3]/70">
-                        {pendingQueue.map((item) => {
-                          const label = item.type
-                            .toLowerCase()
-                            .replace(/_/g, ' ')
-                            .replace(/\b\w/g, (ch) => ch.toUpperCase());
-                          return (
-                            <div
-                              key={item.mutationId}
-                              className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-semibold text-[#1E293B] truncate">{label}</div>
-                                <div className="text-[11px] text-[#526071]">
-                                  {new Date(item.queuedAt).toLocaleTimeString()}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <div className="px-4 py-2.5 border-t border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-end gap-2">
                         <button
                           type="button"
-                          disabled={!isOnline || syncing}
-                          onClick={() => {
-                            setPendingPopoverOpen(false);
-                            void flushSyncQueue(token, user, pendingQueue);
-                            showToast(`Syncing ${pendingQueue.length} pending change(s)...`);
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B4332] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4] hover:bg-[#143326] disabled:opacity-60"
+                          onClick={() => setPendingPopoverOpen(false)}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#526071] hover:bg-white shrink-0 cursor-pointer"
+                          aria-label="Close pending sync menu"
                         >
-                          <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
-                          Sync Now
+                          <X className="w-4 h-4" />
                         </button>
                       </div>
-                    </>
-                  )}
-                </div>
-              )}
+
+                      {pendingQueue.length === 0 ? (
+                        <div className="px-4 py-5 text-center text-xs text-[#526071]">
+                          All changes are synced.
+                          {bundle.lastSyncedAt && (
+                            <div className="mt-1 text-[11px] text-slate-400">
+                              Last synced: {new Date(bundle.lastSyncedAt).toLocaleTimeString()}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#E5DFD3]/70">
+                            {pendingQueue.map((item) => {
+                              const label = item.type
+                                .toLowerCase()
+                                .replace(/_/g, ' ')
+                                .replace(/\b\w/g, (ch) => ch.toUpperCase());
+                              return (
+                                <div
+                                  key={item.mutationId}
+                                  className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-semibold text-[#1E293B] truncate">
+                                      {label}
+                                    </div>
+                                    <div className="text-[11px] text-[#526071]">
+                                      {new Date(item.queuedAt).toLocaleTimeString()}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="px-4 py-2.5 border-t border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-end gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={!isOnline || syncing}
+                              onClick={() => {
+                                setPendingPopoverOpen(false);
+                                void flushSyncQueue(token, user, pendingQueue);
+                                showToast(`Syncing ${pendingQueue.length} pending change(s)...`);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B4332] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4] hover:bg-[#143326] disabled:opacity-60 cursor-pointer"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
+                              Sync Now
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>,
+                  document.body
+                )}
             </div>
 
             <NotificationCenterButton
@@ -3195,16 +3259,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSearchModalOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2.5 sm:px-3 py-1.5 text-xs text-[#526071] min-h-[38px]"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] w-9 sm:w-auto sm:px-3 py-1.5 text-xs text-[#526071] min-h-[38px] shrink-0 cursor-pointer"
               title="Quick Search (Ctrl/Cmd + K)"
               aria-label="Quick Search"
             >
-              <Search className="w-3.5 h-3.5 text-[#1B4332]" />
+              <Search className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
               <span className="hidden sm:inline">Search</span>
               <kbd className="hidden md:inline font-mono text-[10px] text-[#526071]">⌘K</kbd>
             </button>
 
-            <div className="lg:hidden">
+            <div className="hidden sm:block lg:hidden">
               <PWAInstallButton iconOnly />
             </div>
             <div className="hidden lg:block">

@@ -736,51 +736,58 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           isOnline={isOnline}
         />
       ) : (
-        <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-5 sm:px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
-          <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
+        <header className="sticky top-0 z-30 border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md">
+          <div className="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-3 sm:gap-6">
+            <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#526071]">
-            <button
-              type="button"
-              onClick={() => switchMode('login')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                mode === 'login'
-                  ? 'border-[#1B4332] text-[#1B4332]'
-                  : 'border-transparent hover:text-[#1E293B]'
-              }`}
-            >
-              Portal Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('create')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                mode === 'create'
-                  ? 'border-[#1B4332] text-[#1B4332]'
-                  : 'border-transparent hover:text-[#1E293B]'
-              }`}
-            >
-              Create Admin Account
-            </button>
-            {onOpenEsheets && (
+            <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-[#526071]">
               <button
                 type="button"
-                onClick={onOpenEsheets}
-                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+                onClick={() => switchMode('login')}
+                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                  mode === 'login'
+                    ? 'border-[#1B4332] text-[#1B4332]'
+                    : 'border-transparent hover:text-[#1E293B]'
+                }`}
               >
-                E-Sheets
+                Portal Sign In
               </button>
-            )}
-          </nav>
+              <button
+                type="button"
+                onClick={() => switchMode('create')}
+                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                  mode === 'create'
+                    ? 'border-[#1B4332] text-[#1B4332]'
+                    : 'border-transparent hover:text-[#1E293B]'
+                }`}
+              >
+                Create Admin Account
+              </button>
+              {onOpenEsheets && (
+                <button
+                  type="button"
+                  onClick={onOpenEsheets}
+                  className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+                >
+                  E-Sheets
+                </button>
+              )}
+            </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {!isOnline && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
-                <WifiOff className="w-3.5 h-3.5" />
-                Offline
-              </span>
-            )}
-            <PWAInstallButton compact />
+            <div className="flex items-center gap-2 shrink-0">
+              {!isOnline && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Offline</span>
+                </span>
+              )}
+              <div className="hidden sm:block">
+                <PWAInstallButton compact />
+              </div>
+              <div className="sm:hidden">
+                <PWAInstallButton iconOnly />
+              </div>
+            </div>
           </div>
         </header>
       )}

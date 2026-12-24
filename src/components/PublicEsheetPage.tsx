@@ -354,47 +354,49 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col">
       {/* Three-Zone Top Bar Contract */}
-      <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-5 sm:px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
-        <button
-          type="button"
-          onClick={() => onGoToPortal('login')}
-          className="whitespace-nowrap shrink-0 cursor-pointer flex items-center"
-        >
-          <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
-        </button>
-
-        <nav
-          aria-label="E-Sheet navigation"
-          className="hidden md:flex items-center gap-7 text-sm font-medium text-[#526071]"
-        >
-          <a
-            href="#studio"
-            className="whitespace-nowrap shrink-0 py-1 border-b-2 border-[#1B4332] text-[#1B4332]"
-          >
-            Customizer
-          </a>
-          <a
-            href="#booklets"
-            className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
-          >
-            Booklets
-          </a>
-          <a
-            href="#how-it-works"
-            className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
-          >
-            How It Works
-          </a>
-        </nav>
-
-        <div className="flex items-center gap-3 shrink-0">
+      <header className="sticky top-0 z-30 border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md">
+        <div className="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-3 sm:gap-6">
           <button
             type="button"
             onClick={() => onGoToPortal('login')}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+            className="whitespace-nowrap shrink-0 cursor-pointer flex items-center min-w-0"
           >
-            {isAuthenticated ? 'Open Workspace' : 'Portal Sign In'}
+            <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
           </button>
+
+          <nav
+            aria-label="E-Sheet navigation"
+            className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium text-[#526071]"
+          >
+            <a
+              href="#studio"
+              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-[#1B4332] text-[#1B4332]"
+            >
+              Customizer
+            </a>
+            <a
+              href="#booklets"
+              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
+            >
+              Booklets
+            </a>
+            <a
+              href="#how-it-works"
+              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
+            >
+              How It Works
+            </a>
+          </nav>
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => onGoToPortal('login')}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 sm:px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isAuthenticated ? 'Open Workspace' : 'Portal Sign In'}
+            </button>
+          </div>
         </div>
       </header>
 

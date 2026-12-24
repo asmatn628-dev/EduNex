@@ -1,14 +1,19 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowRight,
   Lock,
   Mail,
+  Menu,
   ShieldCheck,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { EduNexLogo } from './EduNexLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useSystemBack } from '../hooks/useSystemBack';
 import {
   PUBLIC_INFO_NAV,
   PUBLIC_PAGE_PATHS,
@@ -28,159 +33,273 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
   onOpenEsheets,
   isOnline = true,
 }) => {
-  return (
-    <header className="sticky top-0 z-30 border-b border-[#E5DFD3] bg-[#FAF8F4]/95 backdrop-blur-md">
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
-        <a
-          href={PUBLIC_PAGE_PATHS.home}
-          onClick={(e) => {
-            e.preventDefault();
-            onNavigate('home');
-          }}
-          className="whitespace-nowrap shrink-0 flex items-center"
-        >
-          <EduNexLogo size="sm" wordmarkClassName="text-xl" />
-        </a>
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-        <nav
-          aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-6 text-sm font-medium text-[#526071]"
-        >
+  useBodyScrollLock(mobileNavOpen);
+  useSystemBack(mobileNavOpen, () => setMobileNavOpen(false), 54);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
+
+  const navigateAndClose = (page: PublicPageId) => {
+    setMobileNavOpen(false);
+    onNavigate(page);
+  };
+
+  return (
+    <>
+      <header className="sticky top-0 z-30 border-b border-[#E5DFD3] bg-[#FAF8F4]/95 backdrop-blur-md">
+        <div className="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-3 sm:gap-6">
           <a
             href={PUBLIC_PAGE_PATHS.home}
             onClick={(e) => {
               e.preventDefault();
-              onNavigate('home');
+              navigateAndClose('home');
             }}
-            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-              activePage === 'home'
-                ? 'border-[#1B4332] text-[#1B4332]'
-                : 'border-transparent hover:text-[#1E293B]'
-            }`}
+            className="whitespace-nowrap shrink-0 flex items-center min-w-0"
           >
-            Home
+            <EduNexLogo size="sm" wordmarkClassName="text-lg sm:text-xl" />
           </a>
-          <a
-            href={PUBLIC_PAGE_PATHS.plans}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('plans');
-            }}
-            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-              activePage === 'plans'
-                ? 'border-[#1B4332] text-[#1B4332]'
-                : 'border-transparent hover:text-[#1E293B]'
-            }`}
+
+          <nav
+            aria-label="Primary navigation"
+            className="hidden lg:flex items-center gap-5 xl:gap-6 text-sm font-medium text-[#526071] min-w-0"
           >
-            Plans
-          </a>
-          {onOpenEsheets && (
+            <a
+              href={PUBLIC_PAGE_PATHS.home}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('home');
+              }}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                activePage === 'home'
+                  ? 'border-[#1B4332] text-[#1B4332]'
+                  : 'border-transparent hover:text-[#1E293B]'
+              }`}
+            >
+              Home
+            </a>
+            <a
+              href={PUBLIC_PAGE_PATHS.plans}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('plans');
+              }}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                activePage === 'plans'
+                  ? 'border-[#1B4332] text-[#1B4332]'
+                  : 'border-transparent hover:text-[#1E293B]'
+              }`}
+            >
+              Plans
+            </a>
+            {onOpenEsheets && (
+              <button
+                type="button"
+                onClick={onOpenEsheets}
+                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+              >
+                E-Sheets
+              </button>
+            )}
+            <a
+              href={PUBLIC_PAGE_PATHS.about}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('about');
+              }}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                activePage === 'about'
+                  ? 'border-[#1B4332] text-[#1B4332]'
+                  : 'border-transparent hover:text-[#1E293B]'
+              }`}
+            >
+              About
+            </a>
+            <a
+              href={PUBLIC_PAGE_PATHS.privacy}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('privacy');
+              }}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                activePage === 'privacy'
+                  ? 'border-[#1B4332] text-[#1B4332]'
+                  : 'border-transparent hover:text-[#1E293B]'
+              }`}
+            >
+              Privacy
+            </a>
+            <a
+              href={PUBLIC_PAGE_PATHS.terms}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('terms');
+              }}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                activePage === 'terms'
+                  ? 'border-[#1B4332] text-[#1B4332]'
+                  : 'border-transparent hover:text-[#1E293B]'
+              }`}
+            >
+              Terms
+            </a>
+          </nav>
+
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {!isOnline && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
+                <WifiOff className="w-3.5 h-3.5" />
+                Offline
+              </span>
+            )}
+            <div className="hidden lg:block">
+              <PWAInstallButton compact />
+            </div>
+            <div className="hidden sm:block lg:hidden">
+              <PWAInstallButton iconOnly />
+            </div>
+            <a
+              href={PUBLIC_PAGE_PATHS.login}
+              onClick={(e) => {
+                e.preventDefault();
+                navigateAndClose('login');
+              }}
+              className={`text-xs sm:text-sm font-semibold px-2.5 sm:px-3 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                activePage === 'login'
+                  ? 'text-[#1B4332] bg-[#E8EFEA]'
+                  : 'text-[#1E293B] hover:bg-[#EFECE4]'
+              }`}
+            >
+              Sign In
+            </a>
+            <a
+              href={PUBLIC_PAGE_PATHS.create}
+              onClick={(e) => {
+                e.preventDefault();
+                navigateAndClose('create');
+              }}
+              className="text-xs sm:text-sm font-semibold px-2.5 sm:px-4 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] transition-colors whitespace-nowrap shrink-0"
+            >
+              <span className="hidden min-[380px]:inline">Create Campus</span>
+              <span className="min-[380px]:hidden">Start</span>
+            </a>
             <button
               type="button"
-              onClick={onOpenEsheets}
-              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              aria-expanded={mobileNavOpen}
+              aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#EFECE4] transition-colors shrink-0 cursor-pointer"
             >
-              E-Sheets
+              {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
-          )}
-          <a
-            href={PUBLIC_PAGE_PATHS.about}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('about');
-            }}
-            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-              activePage === 'about'
-                ? 'border-[#1B4332] text-[#1B4332]'
-                : 'border-transparent hover:text-[#1E293B]'
-            }`}
-          >
-            About
-          </a>
-          <a
-            href={PUBLIC_PAGE_PATHS.privacy}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('privacy');
-            }}
-            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-              activePage === 'privacy'
-                ? 'border-[#1B4332] text-[#1B4332]'
-                : 'border-transparent hover:text-[#1E293B]'
-            }`}
-          >
-            Privacy
-          </a>
-          <a
-            href={PUBLIC_PAGE_PATHS.terms}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('terms');
-            }}
-            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-              activePage === 'terms'
-                ? 'border-[#1B4332] text-[#1B4332]'
-                : 'border-transparent hover:text-[#1E293B]'
-            }`}
-          >
-            Terms
-          </a>
-        </nav>
-
-        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-          {!isOnline && (
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
-              <WifiOff className="w-3.5 h-3.5" />
-              Offline
-            </span>
-          )}
-          <div className="lg:hidden">
-            <PWAInstallButton iconOnly />
           </div>
-          <div className="hidden lg:block">
-            <PWAInstallButton compact />
-          </div>
-          <a
-            href={PUBLIC_PAGE_PATHS.plans}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('plans');
-            }}
-            className={`md:hidden text-xs font-semibold px-2 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              activePage === 'plans'
-                ? 'text-[#1B4332] bg-[#E8EFEA]'
-                : 'text-[#526071] hover:bg-[#EFECE4]'
-            }`}
-          >
-            Plans
-          </a>
-          <a
-            href={PUBLIC_PAGE_PATHS.login}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('login');
-            }}
-            className={`text-xs sm:text-sm font-semibold px-2.5 sm:px-3 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              activePage === 'login'
-                ? 'text-[#1B4332] bg-[#E8EFEA]'
-                : 'text-[#1E293B] hover:bg-[#EFECE4]'
-            }`}
-          >
-            Sign In
-          </a>
-          <a
-            href={PUBLIC_PAGE_PATHS.create}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('create');
-            }}
-            className="text-xs sm:text-sm font-semibold px-3 sm:px-4 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] transition-colors whitespace-nowrap shrink-0"
-          >
-            Create Campus
-          </a>
         </div>
-      </div>
-    </header>
+      </header>
+
+      {mobileNavOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[65] bg-slate-900/35 backdrop-blur-xs lg:hidden"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <nav
+              role="dialog"
+              aria-modal="true"
+              aria-label="Mobile site navigation"
+              onClick={(e) => e.stopPropagation()}
+              className="fixed inset-x-3 top-[4.5rem] rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 shadow-2xl max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain space-y-3 animate-popup-in"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E5DFD3]">
+                <EduNexLogo size="xs" wordmarkClassName="text-base" />
+                <div className="flex items-center gap-2">
+                  {!isOnline && (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700">
+                      <WifiOff className="w-3.5 h-3.5" />
+                      Offline
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMobileNavOpen(false)}
+                    className="p-1.5 rounded-lg text-[#526071] hover:bg-white cursor-pointer"
+                    aria-label="Close navigation menu"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { id: 'home' as const, label: 'Home' },
+                  { id: 'plans' as const, label: 'Plans & Pricing' },
+                  { id: 'about' as const, label: 'About' },
+                  { id: 'contact' as const, label: 'Contact' },
+                  { id: 'privacy' as const, label: 'Privacy' },
+                  { id: 'terms' as const, label: 'Terms' },
+                ].map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateAndClose(item.id)}
+                    className={`rounded-xl px-3 py-2.5 text-left text-xs font-semibold border transition-colors min-h-[42px] cursor-pointer ${
+                      activePage === item.id
+                        ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                        : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+                {onOpenEsheets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileNavOpen(false);
+                      onOpenEsheets();
+                    }}
+                    className="col-span-2 rounded-xl px-3 py-2.5 text-left text-xs font-semibold border border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6] transition-colors min-h-[42px] cursor-pointer"
+                  >
+                    Printable E-Sheets Customizer
+                  </button>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2">
+                <PWAInstallButton />
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => navigateAndClose('login')}
+                    className="rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px] cursor-pointer"
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateAndClose('create')}
+                    className="rounded-xl bg-[#1B4332] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] min-h-[38px] cursor-pointer"
+                  >
+                    Create Campus
+                  </button>
+                </div>
+              </div>
+            </nav>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };
 

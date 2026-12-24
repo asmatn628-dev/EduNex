@@ -203,7 +203,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   return createPortal(
     <div
-      className={`fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-start justify-center p-4 pt-12 sm:pt-24 overflow-y-auto no-print ${backdropClass}`}
+      className={`fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-start justify-center p-3 pt-4 sm:p-4 sm:pt-20 overflow-y-auto no-print ${backdropClass}`}
       onClick={onClose}
     >
       <div
@@ -213,7 +213,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         className={`w-full max-w-xl max-h-[85dvh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-xl overflow-hidden ${panelClass}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 px-4 py-3 border-b border-[#E5DFD3]">
+        <div className="flex items-center gap-2.5 sm:gap-3 px-3.5 sm:px-4 py-3 border-b border-[#E5DFD3] shrink-0">
           <Search className="w-4 h-4 text-[#526071] shrink-0" />
           <input
             ref={inputRef}
@@ -221,13 +221,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Quick search modules, students, subjects, faculty, or classes..."
-            className="flex-1 bg-transparent text-sm text-[#1E293B] focus:outline-none"
+            className="flex-1 min-w-0 bg-transparent text-sm text-[#1E293B] focus:outline-none"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="text-[11px] font-semibold text-[#526071] hover:text-[#1E293B] px-1.5 py-0.5 rounded"
+              className="text-[11px] font-semibold text-[#526071] hover:text-[#1E293B] px-1.5 py-0.5 rounded shrink-0"
             >
               Clear
             </button>
@@ -235,14 +235,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#526071] hover:bg-[#FAF8F4]"
+            className="p-1.5 rounded-lg text-[#526071] hover:bg-[#FAF8F4] shrink-0"
             aria-label="Close search"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div ref={listRef} role="listbox" className="max-h-80 overflow-y-auto divide-y divide-[#E5DFD3]">
+        <div ref={listRef} role="listbox" className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#E5DFD3]">
           {results.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#526071]">
               No matching records found for &ldquo;{query}&rdquo;.
