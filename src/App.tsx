@@ -35,6 +35,7 @@ import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal'
 import { NotificationCenterButton } from './components/NotificationCenterButton';
 import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
 import { PdfDesignProvider } from './context/PdfDesignContext';
+import { EduNexLogo } from './components/EduNexLogo';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   QuickAddEntityModal,
@@ -2706,9 +2707,12 @@ export default function App() {
         <header className="sticky top-0 z-20 border-b border-[#E5DFD3] bg-[#FAF8F4]/95 backdrop-blur-sm">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-[#1B4332] text-[#FAF8F4] flex items-center justify-center shrink-0">
-                <CreditCard className="w-4.5 h-4.5" />
-              </div>
+              <img
+                src="/edunex-logo.png"
+                alt="EduNex"
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-xl object-cover shrink-0 shadow-xs ring-1 ring-black/5"
+              />
               <div className="min-w-0">
                 <div className="font-display text-base font-semibold text-[#1E293B] truncate">
                   {bundle.institute.name}
@@ -2843,7 +2847,7 @@ export default function App() {
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 border-r border-[#E5DFD3] bg-white z-30 no-print">
         <div className="p-5 border-b border-[#E5DFD3] flex items-center gap-3">
           <img
-            src={bundle.institute.logoUrl || '/src/assets/images/school_crest_emblem_1797767946279.jpg'}
+            src={bundle.institute.logoUrl || '/edunex-logo.png'}
             alt={bundle.institute.name}
             referrerPolicy="no-referrer"
             className="w-9 h-9 rounded-xl object-cover border border-[#E5DFD3] shrink-0"
@@ -3010,8 +3014,12 @@ export default function App() {
                 <span className="lg:hidden font-display text-base font-semibold text-[#1E293B] truncate">
                   {bundle.institute.name}
                 </span>
-                <span className="hidden lg:inline text-xs text-[#526071] whitespace-nowrap truncate">
-                  <strong className="text-[#1B4332]">EduNex</strong> / {bundle.institute.name} /{' '}
+                <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-[#526071] whitespace-nowrap truncate">
+                  <EduNexLogo size="xs" showWordmark={false} />
+                  <strong className="text-[#1B4332]">EduNex</strong>
+                  <span>/</span>
+                  <span>{bundle.institute.name}</span>
+                  <span>/</span>
                   <strong className="text-[#1E293B]">{currentTitle}</strong>
                 </span>
               </>
@@ -4001,8 +4009,9 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-display text-lg font-semibold text-[#1E293B]">
-                EduNex Modules
+              <span className="inline-flex items-center gap-2 font-display text-lg font-semibold text-[#1E293B]">
+                <EduNexLogo size="xs" showWordmark={false} />
+                <span>EduNex Modules</span>
               </span>
               <div className="flex items-center gap-2">
                 <PWAInstallButton compact />

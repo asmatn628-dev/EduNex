@@ -104,7 +104,7 @@ export async function createInstituteInFirestore(params: {
     phone: '',
     email: params.adminEmail.toLowerCase(),
     academicYear: params.academicYear?.trim() || '2026–2027',
-    logoUrl: '/src/assets/images/school_crest_emblem_1797767946279.jpg',
+    logoUrl: '/edunex-logo.png',
     createdAt: new Date().toISOString(),
   };
 

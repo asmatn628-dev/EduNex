@@ -11,6 +11,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { EduNexLogo } from './EduNexLogo';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { Institute } from '../types/school';
 import {
@@ -357,9 +358,9 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
         <button
           type="button"
           onClick={() => onGoToPortal('login')}
-          className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0 cursor-pointer"
+          className="whitespace-nowrap shrink-0 cursor-pointer flex items-center"
         >
-          EduNex
+          <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
         </button>
 
         <nav
@@ -1233,7 +1234,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
       <footer className="border-t border-[#E5DFD3] bg-white px-5 sm:px-6 lg:px-12 py-6 mt-12">
         <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#526071]">
           <div className="flex items-center gap-3">
-            <span className="font-display text-sm font-semibold text-[#1E293B]">EduNex</span>
+            <EduNexLogo size="xs" wordmarkClassName="text-sm text-[#1E293B]" />
             <span aria-hidden="true">·</span>
             <span>One Platform. Every Institution.</span>
           </div>

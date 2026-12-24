@@ -29,6 +29,7 @@ import type {
 import campusHeroBanner from '../assets/images/campus_hero_banner_1797767946228.jpg';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import type { PublicPageId } from '../utils/publicPages';
+import { EduNexLogo } from './EduNexLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export interface GoogleVerifiedProfile {
@@ -736,9 +737,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         />
       ) : (
         <header className="border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md px-5 sm:px-6 lg:px-12 py-3.5 flex items-center justify-between gap-8">
-          <span className="font-display text-lg font-semibold tracking-tight text-[#1E293B] whitespace-nowrap shrink-0">
-            EduNex
-          </span>
+          <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#526071]">
             <button

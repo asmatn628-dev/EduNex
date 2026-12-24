@@ -7,6 +7,7 @@ import {
   ShieldCheck,
   WifiOff,
 } from 'lucide-react';
+import { EduNexLogo } from './EduNexLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   PUBLIC_INFO_NAV,
@@ -36,12 +37,9 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
             e.preventDefault();
             onNavigate('home');
           }}
-          className="font-display text-xl font-semibold tracking-tight text-[#1B4332] whitespace-nowrap shrink-0 flex items-center gap-2"
+          className="whitespace-nowrap shrink-0 flex items-center"
         >
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#1B4332] text-[#FAF8F4] font-display text-sm font-semibold">
-            E
-          </span>
-          <span>EduNex</span>
+          <EduNexLogo size="sm" wordmarkClassName="text-xl" />
         </a>
 
         <nav
@@ -197,12 +195,7 @@ export const PublicSiteFooter: React.FC<PublicFooterProps> = ({ onNavigate, onOp
     <footer className="border-t border-[#E5DFD3] bg-[#FFFFFF] text-[#526071]">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 grid grid-cols-1 md:grid-cols-12 gap-8">
         <div className="md:col-span-5 space-y-3">
-          <div className="font-display text-lg font-semibold text-[#1B4332] flex items-center gap-2">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#1B4332] text-[#FAF8F4] text-xs font-semibold">
-              E
-            </span>
-            <span>EduNex</span>
-          </div>
+          <EduNexLogo size="sm" wordmarkClassName="text-lg" />
           <p className="text-sm leading-relaxed max-w-sm">
             A calm, offline-ready operating workspace built for schools, academies, colleges, and coaching centers to manage attendance, fees, grades, payroll, and family communication in one place.
           </p>

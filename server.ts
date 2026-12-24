@@ -1058,7 +1058,7 @@ export function createApiApp() {
         typeof academicYear === 'string' && academicYear.trim()
           ? academicYear.trim()
           : '2026–2027',
-      logoUrl: '/src/assets/images/school_crest_emblem_1797767946279.jpg',
+      logoUrl: '/edunex-logo.png',
       portalLoginAccess: { ...DEFAULT_PORTAL_LOGIN_ACCESS },
       createdAt: nowIso,
       subscription: {

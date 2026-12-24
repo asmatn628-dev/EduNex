@@ -1,5 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect width="512" height="512" rx="96" fill="#1B4332"/>
-  <path d="M256 96L128 144v112c0 88 54 158 128 176 74-18 128-88 128-176V144L256 96z" fill="none" stroke="#FAF8F4" stroke-width="20" stroke-linejoin="round"/>
-  <path d="M256 176v152M256 196c-28-16-64-16-84-4v116c20-12 56-12 84 4M256 196c28-16 64-16 84-4v116c-20-12-56-12-84 4" fill="none" stroke="#D4A373" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Stylized Graduation Cap -->
+  <path d="M256 84L116 140l62 24 78-31V84z" fill="#FAF8F4"/>
+  <path d="M256 84l140 56-62 24-78-31V84z" fill="#D4A373"/>
+  <path d="M180 176v28l76-30v-26l-76 28z" fill="#FAF8F4"/>
+  <path d="M332 176v28l-76-30v-26l76 28z" fill="#D4A373"/>
+  <!-- Ascending Tassel Flame & Spark -->
+  <path d="M256 238c10-28 32-46 64-56-6 30-28 48-64 56z" fill="#D4A373"/>
+  <path d="M256 172l7 16 16 7-16 7-7 16-7-16-16-7 16-7 7-16z" fill="#D4A373"/>
+  <!-- Outer Book Frame -->
+  <path d="M116 234v150c34-6 66 2 140 30V388c-52-24-84-30-114-24V234h-26z" fill="#D4A373"/>
+  <path d="M396 234v150c-34-6-66 2-140 30V388c52-24 84-30 114-24V234h26z" fill="#FAF8F4"/>
+  <!-- Open Book Pages -->
+  <path d="M256 250c-30-22-72-32-102-28v130c34-4 72 8 102 32 30-24 68-36 102-32V222c-30-4-72 6-102 28z" fill="none" stroke="#FAF8F4" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M256 250v134M154 288c34-2 72 10 102 32M358 288c-34-2-72 10-102 32" fill="none" stroke="#FAF8F4" stroke-width="16" stroke-linecap="round"/>
 </svg>
