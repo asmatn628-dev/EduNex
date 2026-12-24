@@ -9,7 +9,7 @@ interface PWAInstallButtonProps {
   compact?: boolean;
   iconOnly?: boolean;
   hideWhenUnavailable?: boolean;
-  variant?: 'default' | 'hero';
+  variant?: 'default' | 'hero' | 'hero-secondary';
   className?: string;
 }
 
@@ -183,7 +183,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       ? isInstallable
         ? 'inline-flex items-center justify-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] px-5 py-3.5 text-sm font-semibold depth-button-3d min-h-[48px] whitespace-nowrap cursor-pointer'
         : 'inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white/95 backdrop-blur-md hover:bg-[#F3EFE6] text-[#1B4332] px-5 py-3.5 text-sm font-semibold depth-shadow-card min-h-[48px] whitespace-nowrap cursor-pointer'
-      : iconOnly
+      : variant === 'hero-secondary'
+        ? 'inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white/90 backdrop-blur-md hover:bg-[#F3EFE6] text-[#1B4332] px-5 py-3.5 text-sm font-semibold min-h-[48px] whitespace-nowrap transition-colors cursor-pointer'
+        : iconOnly
         ? isInstallable
           ? 'inline-flex items-center justify-center rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] w-9 h-9 min-h-[38px] min-w-[38px] transition-colors shrink-0 cursor-pointer'
           : 'inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[#1B4332] w-9 h-9 min-h-[38px] min-w-[38px] transition-colors shrink-0 cursor-pointer'
@@ -205,7 +207,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       >
         <Icon
           className={`w-4 h-4 shrink-0 ${
-            isInstallable ? 'text-current' : 'text-[#1B4332]'
+            isInstallable && variant !== 'hero-secondary' ? 'text-current' : 'text-[#1B4332]'
           }`}
         />
         {!iconOnly && <span>{installing ? 'Opening...' : label}</span>}

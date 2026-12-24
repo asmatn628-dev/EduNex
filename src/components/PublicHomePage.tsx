@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -6,6 +6,7 @@ import {
   Building2,
   Check,
   CheckSquare,
+  ChevronDown,
   CreditCard,
   FileText,
   GraduationCap,
@@ -20,6 +21,7 @@ import {
 import home3dHeroBg from '../assets/images/home_3d_hero_bg.jpg';
 import home3dAmbientTexture from '../assets/images/home_3d_ambient_texture.jpg';
 import home3dPortalsBg from '../assets/images/home_3d_portals_bg.jpg';
+import { EduNexLogo } from './EduNexLogo';
 import { DepthBevelIcon, HeroCampus3DStage, Tilt3DCard } from './Home3DShowcase';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -296,17 +298,352 @@ const WORKFLOW_HIGHLIGHTS = [
 ];
 
 const TRUST_SIGNALS = [
-  { icon: ShieldCheck, label: 'Private Campus Access', note: 'Isolated workspaces protected for every school' },
-  { icon: Lock, label: 'Role-Scoped Security', note: 'Separate Admin, Teacher, Parent & Student views' },
-  { icon: Bell, label: 'Instant Push Sync', note: 'Real-time alerts keep families informed' },
-  { icon: Smartphone, label: 'Desktop & Mobile PWA', note: 'No app-store delay — install in one tap' },
+  { icon: ShieldCheck, label: 'Private campus access', note: 'Isolated workspaces protected for every school' },
+  { icon: Lock, label: 'Role-scoped security', note: 'Separate Admin, Teacher, Parent & Student views' },
+  { icon: Bell, label: 'Instant push sync', note: 'Real-time alerts keep families informed' },
+  { icon: Smartphone, label: 'Desktop & mobile PWA', note: 'No app-store delay — install in one tap' },
 ];
+
+const FAQ_ITEMS: Array<{ q: string; a: string }> = [
+  {
+    q: 'Does EduNex keep working if the school internet drops?',
+    a: 'Yes. Attendance, updates, and cached records remain available offline in the installed PWA. Changes are queued safely on the device and sync automatically when you reconnect.',
+  },
+  {
+    q: 'How are siblings linked inside family fee vouchers?',
+    a: 'Parents are linked by phone number. Adding a second child with the same parent phone automatically groups siblings together into one combined monthly fee voucher with optional sibling discounts.',
+  },
+  {
+    q: 'Can parents and teachers install EduNex on Android and iPhone?',
+    a: 'Yes. Android and desktop browsers offer one-tap installation with push notifications. On iPhone and iPad, tap Share in Safari and choose Add to Home Screen to launch full-screen.',
+  },
+  {
+    q: 'Is our school data separated from other institutions?',
+    a: 'Every school, academy, college, or coaching center gets an isolated workspace. Teachers, parents, and students only see the classes, students, and records scoped to their assigned role.',
+  },
+  {
+    q: 'What is included in the 7-day free trial?',
+    a: 'You can create a campus workspace free for 7 days with up to 10 active students, covering attendance, classes, grading, fees, and report cards. Paid capacity plans scale from 100 to 2,000 students.',
+  },
+];
+
+type PreviewRoleId = 'admin' | 'teacher' | 'parent' | 'student';
+
+const INITIAL_ATTENDANCE_PREVIEW: Array<{ id: string; roll: string; name: string; status: 'P' | 'A' | 'L' }> = [
+  { id: 's1', roll: '01', name: 'Ayesha Siddiqui', status: 'P' },
+  { id: 's2', roll: '02', name: 'Bilal Ahmed', status: 'P' },
+  { id: 's3', roll: '03', name: 'Zainab Tariq', status: 'L' },
+  { id: 's4', roll: '04', name: 'Hamza Raza', status: 'A' },
+];
+
+const InteractiveWorkspacePreview: React.FC<{
+  onOpenRole: (role: PreviewRoleId) => void;
+}> = ({ onOpenRole }) => {
+  const [activeRole, setActiveRole] = useState<PreviewRoleId>('teacher');
+  const [attendanceRows, setAttendanceRows] = useState(INITIAL_ATTENDANCE_PREVIEW);
+
+  const setStatus = (id: string, status: 'P' | 'A' | 'L') => {
+    setAttendanceRows((prev) => prev.map((row) => (row.id === id ? { ...row, status } : row)));
+  };
+
+  const presentCount = attendanceRows.filter((r) => r.status === 'P').length;
+  const absentCount = attendanceRows.filter((r) => r.status === 'A').length;
+  const leaveCount = attendanceRows.filter((r) => r.status === 'L').length;
+
+  const roleTabs: Array<{ id: PreviewRoleId; label: string }> = [
+    { id: 'admin', label: 'Admin' },
+    { id: 'teacher', label: 'Teacher' },
+    { id: 'parent', label: 'Parent' },
+    { id: 'student', label: 'Student' },
+  ];
+
+  const activeMeta = PORTAL_ROLES.find((r) => r.id === activeRole) || PORTAL_ROLES[0];
+
+  return (
+    <section
+      id="preview"
+      className="scroll-mt-20 border-b border-[#E5DFD3] bg-white"
+    >
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-8">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+          <div className="max-w-2xl space-y-2.5">
+            <p className="text-xs font-semibold tracking-wide text-[#1B4332]">
+              Interactive workspace preview
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22] leading-tight text-balance">
+              See what each role gets the moment they sign in.
+            </h2>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Preview portal by role"
+            className="inline-flex items-center gap-1 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-1 self-start lg:self-auto"
+          >
+            {roleTabs.map((tab) => {
+              const selected = tab.id === activeRole;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveRole(tab.id)}
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] cursor-pointer ${
+                    selected
+                      ? 'bg-[#1B4332] text-[#FAF8F4]'
+                      : 'text-[#526071] hover:text-[#1E293B] hover:bg-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          {/* Left summary column */}
+          <div className="lg:col-span-4 flex flex-col justify-between gap-6 py-2">
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <h3 className="font-display text-2xl font-semibold text-[#142E22]">
+                  {activeMeta.title}
+                </h3>
+                <p className="text-sm text-[#526071] leading-relaxed">
+                  {activeMeta.subtitle}
+                </p>
+              </div>
+              <ul className="space-y-2.5 pt-4 border-t border-[#E5DFD3] text-sm text-[#334155]">
+                {activeMeta.points.map((pt) => (
+                  <li key={pt} className="flex items-start gap-2.5">
+                    <Check className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+                    <span>{pt}</span>
+                  </li>
+                ))}
+              </ul>
+              {activeRole === 'teacher' && (
+                <p className="text-xs text-[#526071] pt-1">
+                  Try clicking P, A, or L in the register to preview daily attendance marking.
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenRole(activeRole)}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] px-5 py-3 text-sm font-semibold transition-colors min-h-[46px] self-start whitespace-nowrap cursor-pointer"
+            >
+              <span>Open {activeRole.charAt(0).toUpperCase() + activeRole.slice(1)} Portal</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Right interactive app shell preview */}
+          <div
+            key={activeRole}
+            className="lg:col-span-8 rounded-2xl border border-[#DED7C7] bg-[#FAF8F4] overflow-hidden shadow-[0_20px_44px_-22px_rgba(20,46,34,0.22)] flex flex-col animate-card-swap"
+          >
+            {/* Simulated minimal header bar */}
+            <div className="flex items-center justify-between gap-4 border-b border-[#E5DFD3] bg-white px-5 py-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <EduNexLogo size="xs" showWordmark={false} />
+                <span className="text-xs font-semibold text-[#1E293B] truncate">
+                  Greenwood Academy · {activeRole.charAt(0).toUpperCase() + activeRole.slice(1)} View
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-[#526071] whitespace-nowrap shrink-0">
+                Sample preview
+              </span>
+            </div>
+
+            {/* Role-specific workspace interior */}
+            <div className="p-5 sm:p-6 flex-1 space-y-5">
+              {activeRole === 'admin' && (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      { label: 'Present today', value: '94%', note: '312 / 332 students' },
+                      { label: 'Active classes', value: '14', note: 'PG to Grade 10' },
+                      { label: 'Open vouchers', value: '18', note: 'Family ledgers' },
+                      { label: 'Staff payroll', value: 'Ready', note: 'Monthly cycle' },
+                    ].map((metric) => (
+                      <div key={metric.label} className="py-2 border-b border-[#E5DFD3]">
+                        <div className="text-[11px] text-[#526071]">{metric.label}</div>
+                        <div className="font-display text-xl font-semibold text-[#142E22] tabular-nums mt-0.5">
+                          {metric.value}
+                        </div>
+                        <div className="text-[11px] text-[#526071] mt-0.5">{metric.note}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="divide-y divide-[#E5DFD3] text-sm">
+                    {[
+                      { title: 'Grade 7-A daily register submitted', meta: 'Today · 08:42 AM · Faculty' },
+                      { title: 'Family voucher paid (2 siblings linked)', meta: 'Today · 09:15 AM · Fees' },
+                      { title: 'Term 2 report card template updated', meta: 'Yesterday · PDF Designer' },
+                    ].map((row) => (
+                      <div key={row.title} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                        <span className="font-medium text-[#1E293B]">{row.title}</span>
+                        <span className="text-xs text-[#526071] whitespace-nowrap">{row.meta}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {activeRole === 'teacher' && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-display text-lg font-semibold text-[#142E22]">
+                        Grade 8 — Section A
+                      </div>
+                      <div className="text-xs text-[#526071]">
+                        Today&apos;s register · Mathematics
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+                      <span className="text-[#1B4332] font-semibold">P {presentCount}</span>
+                      <span className="text-[#9A3412] font-semibold">A {absentCount}</span>
+                      <span className="text-[#854D0E] font-semibold">L {leaveCount}</span>
+                    </div>
+                  </div>
+                  <div className="divide-y divide-[#E5DFD3] border-t border-b border-[#E5DFD3]">
+                    {attendanceRows.map((row) => (
+                      <div
+                        key={row.id}
+                        className="py-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="font-mono text-xs text-[#526071] tabular-nums w-6 shrink-0">
+                            {row.roll}
+                          </span>
+                          <span className="text-sm font-medium text-[#1E293B] truncate">
+                            {row.name}
+                          </span>
+                        </div>
+                        <div className="inline-flex items-center gap-1 shrink-0" role="group" aria-label={`Attendance for ${row.name}`}>
+                          {(['P', 'A', 'L'] as const).map((code) => {
+                            const active = row.status === code;
+                            const activeClass =
+                              code === 'P'
+                                ? 'bg-[#1B4332] text-[#FAF8F4]'
+                                : code === 'A'
+                                  ? 'bg-[#9A3412] text-white'
+                                  : 'bg-[#854D0E] text-white';
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setStatus(row.id, code)}
+                                className={`w-9 h-8 rounded-lg text-xs font-mono font-semibold transition-colors cursor-pointer ${
+                                  active
+                                    ? activeClass
+                                    : 'bg-white border border-[#E5DFD3] text-[#526071] hover:text-[#1E293B]'
+                                }`}
+                              >
+                                {code}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {activeRole === 'parent' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pb-4 border-b border-[#E5DFD3]">
+                    {[
+                      { child: 'Ayesha Siddiqui', cls: 'Grade 8-A', att: '96% attendance', note: 'Present today · 2 homework tasks' },
+                      { child: 'Omar Siddiqui', cls: 'Grade 4-B', att: '92% attendance', note: 'Present today · Quiz scheduled Fri' },
+                    ].map((kid) => (
+                      <div key={kid.child} className="space-y-1">
+                        <div className="font-display text-base font-semibold text-[#142E22]">
+                          {kid.child}
+                        </div>
+                        <div className="text-xs text-[#526071]">
+                          {kid.cls} · {kid.att}
+                        </div>
+                        <div className="text-xs text-[#1B4332] font-medium">{kid.note}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
+                    <div>
+                      <div className="font-semibold text-[#1E293B]">Combined monthly family voucher</div>
+                      <div className="text-xs text-[#526071]">
+                        Both siblings grouped under one parent phone · Sibling discount applied
+                      </div>
+                    </div>
+                    <span className="font-mono text-base font-semibold text-[#1B4332] tabular-nums whitespace-nowrap">
+                      PKR 9,500
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {activeRole === 'student' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-semibold text-[#1B4332]">Today&apos;s classes</div>
+                      <div className="divide-y divide-[#E5DFD3] text-sm">
+                        {[
+                          { time: '08:00', subject: 'Mathematics · Room 12' },
+                          { time: '09:00', subject: 'English Literature · Room 04' },
+                          { time: '10:15', subject: 'General Science · Lab 02' },
+                        ].map((slot) => (
+                          <div key={slot.time} className="py-2 flex items-center gap-3">
+                            <span className="font-mono text-xs text-[#526071] tabular-nums w-12 shrink-0">
+                              {slot.time}
+                            </span>
+                            <span className="text-[#1E293B] truncate">{slot.subject}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-semibold text-[#1B4332]">Recent test scores</div>
+                      <div className="space-y-3">
+                        {[
+                          { subject: 'Mathematics', score: '46 / 50', pct: '92%' },
+                          { subject: 'Science', score: '43 / 50', pct: '86%' },
+                          { subject: 'English', score: '40 / 50', pct: '80%' },
+                        ].map((item) => (
+                          <div key={item.subject} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-medium text-[#1E293B]">{item.subject}</span>
+                              <span className="font-mono text-[#526071] tabular-nums">{item.score}</span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-[#E5DFD3] overflow-hidden">
+                              <div className="h-full rounded-full bg-[#1B4332]" style={{ width: item.pct }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};
 
 export const PublicHomePage: React.FC<PublicHomePageProps> = ({
   onNavigate,
   onOpenEsheets,
   isOnline = true,
 }) => {
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
   const heroSectionRef = useRef<HTMLElement>(null);
   const heroBgRef = useRef<HTMLDivElement>(null);
   const pointerRafRef = useRef<number | null>(null);
@@ -430,18 +767,18 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
             <div className="absolute inset-0 hero-radial-wash opacity-70" />
           </div>
 
-          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16 lg:py-22 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             <div className="lg:col-span-5 space-y-6">
-              <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
+              <p className="text-xs font-semibold tracking-wide text-[#1B4332]">
                 Schools · Academies · Colleges · Coaching
               </p>
 
-              <h1 className="font-display text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-tight text-[#142E22] leading-[1.06] text-balance">
-                Every register, fee voucher, and report card — in one calm campus workspace.
+              <h1 className="font-display text-[clamp(2.15rem,3.6vw,3.35rem)] font-semibold tracking-tight text-[#142E22] leading-[1.08] text-balance">
+                Every register, fee voucher, and report card — in one calm workspace.
               </h1>
 
-              <p className="text-base sm:text-lg text-[#334155] leading-relaxed max-w-xl">
-                EduNex unites principals, teachers, parents, and students in a fast, offline-ready platform for daily attendance, sibling fee ledgers, grades, payroll, ID cards, and instant push alerts.
+              <p className="text-base sm:text-[17px] text-[#334155] leading-relaxed max-w-xl">
+                Unite principals, teachers, parents, and students in an offline-first platform for daily attendance, combined sibling fees, exams, payroll, ID cards, and instant push alerts.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -456,31 +793,31 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('plans')}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white/95 backdrop-blur-md hover:bg-[#F3EFE6] text-[#1B4332] px-6 py-3.5 text-sm font-semibold depth-shadow-card min-h-[48px] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white/95 backdrop-blur-md hover:bg-[#F3EFE6] text-[#1B4332] px-5 py-3.5 text-sm font-semibold min-h-[48px] whitespace-nowrap transition-colors cursor-pointer"
                 >
                   <span>View Plans</span>
                 </button>
-                <PWAInstallButton variant="hero" hideWhenUnavailable />
+                <PWAInstallButton variant="hero-secondary" hideWhenUnavailable />
               </div>
 
-              <div className="rounded-2xl border border-[#142E22]/15 bg-[#FAF8F4]/90 backdrop-blur-md shadow-[0_14px_30px_-16px_rgba(20,46,34,0.28)] px-4 py-4 sm:px-5 grid grid-cols-3 gap-3 sm:gap-5 text-xs">
+              <div className="pt-4 border-t border-[#142E22]/15 grid grid-cols-3 gap-4 sm:gap-6 text-xs">
                 <div className="min-w-0">
-                  <div className="font-display text-lg sm:text-xl font-semibold text-[#1B4332] tabular-nums leading-tight">
+                  <div className="font-display text-lg font-semibold text-[#1B4332] tabular-nums leading-tight">
                     4 Portals
                   </div>
-                  <div className="text-[#475569] mt-1 leading-snug">Admin, Staff, Parent, Student</div>
+                  <div className="text-[#475569] mt-1 leading-snug">Admin to Student</div>
                 </div>
                 <div className="min-w-0">
-                  <div className="font-display text-lg sm:text-xl font-semibold text-[#1B4332] leading-tight">
-                    Offline Ready
+                  <div className="font-display text-lg font-semibold text-[#1B4332] leading-tight">
+                    Offline ready
                   </div>
-                  <div className="text-[#475569] mt-1 leading-snug">Auto-syncs on reconnect</div>
+                  <div className="text-[#475569] mt-1 leading-snug">Auto-sync on open</div>
                 </div>
                 <div className="min-w-0">
-                  <div className="font-display text-lg sm:text-xl font-semibold text-[#1B4332] leading-tight">
-                    Isolated Data
+                  <div className="font-display text-lg font-semibold text-[#1B4332] tabular-nums leading-tight">
+                    7-day trial
                   </div>
-                  <div className="text-[#475569] mt-1 leading-snug">Strict role-based access</div>
+                  <div className="text-[#475569] mt-1 leading-snug">Up to 10 students</div>
                 </div>
               </div>
             </div>
@@ -509,6 +846,11 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
           </div>
         </section>
 
+        {/* Interactive Role Workspace Preview */}
+        <InteractiveWorkspacePreview
+          onOpenRole={(role) => onNavigate('login', { role })}
+        />
+
         {/* 3D Max Feature Suite Bento Grid over Sculpted Architectural Relief */}
         <section id="features" className="relative scroll-mt-20 overflow-hidden bg-[#FAF8F4]">
           <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
@@ -523,9 +865,9 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
 
           <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-10">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-              <div className="max-w-2xl space-y-3">
-                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
-                  Complete Campus Suite
+              <div className="max-w-2xl space-y-2.5">
+                <p className="text-xs font-semibold tracking-wide text-[#1B4332]">
+                  Complete campus suite
                 </p>
                 <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22] leading-tight text-balance">
                   Everything your office, teachers, and parents rely on — without switching apps.
@@ -608,8 +950,8 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
           <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-16 sm:py-22 space-y-10">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div className="max-w-2xl space-y-2.5">
-                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F0CFA0]">
-                  Four Tailored Portals
+                <p className="text-xs font-semibold tracking-wide text-[#F0CFA0]">
+                  Four tailored portals
                 </p>
                 <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white leading-tight text-balance">
                   Choose your role to sign in immediately.
@@ -684,8 +1026,8 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
           <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-12">
             <div className="space-y-10">
               <div className="max-w-xl space-y-2.5">
-                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
-                  Simple Onboarding
+                <p className="text-xs font-semibold tracking-wide text-[#1B4332]">
+                  Simple onboarding
                 </p>
                 <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22]">
                   From zero to a running school portal in minutes.
@@ -744,6 +1086,61 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 </Tilt3DCard>
               )}
 
+              {/* Frequently Asked Questions */}
+              <div id="faq" className="scroll-mt-20 pt-4">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                  <div className="lg:col-span-4 space-y-2.5">
+                    <p className="text-xs font-semibold tracking-wide text-[#1B4332]">
+                      Common questions
+                    </p>
+                    <h2 className="font-display text-3xl font-semibold tracking-tight text-[#142E22] text-balance">
+                      Clear answers before you set up your campus.
+                    </h2>
+                    <p className="text-sm text-[#526071] leading-relaxed">
+                      Have a specific question about importing rosters or billing? Visit our{' '}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('contact')}
+                        className="font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                      >
+                        contact page
+                      </button>
+                      .
+                    </p>
+                  </div>
+
+                  <div className="lg:col-span-8 divide-y divide-[#DED7C7] border-t border-b border-[#DED7C7]">
+                    {FAQ_ITEMS.map((item, idx) => {
+                      const expanded = openFaq === idx;
+                      return (
+                        <div key={item.q}>
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() => setOpenFaq(expanded ? null : idx)}
+                            className="w-full py-4 flex items-center justify-between gap-4 text-left cursor-pointer group"
+                          >
+                            <span className="font-display text-lg font-semibold text-[#142E22] group-hover:text-[#1B4332] transition-colors">
+                              {item.q}
+                            </span>
+                            <ChevronDown
+                              className={`w-4 h-4 text-[#526071] shrink-0 transition-transform duration-200 ${
+                                expanded ? 'rotate-180 text-[#1B4332]' : ''
+                              }`}
+                            />
+                          </button>
+                          {expanded && (
+                            <p className="pb-4 pr-8 text-sm text-[#475569] leading-relaxed animate-fade-in">
+                              {item.a}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               <div className="stage-3d relative">
                 <Tilt3DCard
                   dark
@@ -760,32 +1157,30 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                     <div className="absolute inset-0 bg-gradient-to-br from-[#1B4332]/92 via-[#142E22]/86 to-[#0E2219]/95" />
                   </div>
 
-                  <div className="relative space-y-3 max-w-2xl">
-                    <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F0CFA0]">
-                      Start Today
-                    </p>
+                  <div className="relative space-y-3.5 max-w-2xl">
+                    <EduNexLogo size="sm" tone="light" subtitle="One Platform. Every Institution." />
                     <h2 className="font-display text-3xl sm:text-4xl font-semibold text-white leading-tight text-balance">
                       Ready to bring every classroom, voucher, and parent onto EduNex?
                     </h2>
                     <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
-                      Sign in to your school portal from any phone or desktop — or explore flexible plans built for growing campuses.
+                      Start with a 7-day free trial for up to 10 students, or sign in to your existing school portal from any phone or desktop.
                     </p>
                   </div>
                   <div className="relative flex flex-wrap items-center gap-3 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onNavigate('login')}
+                      onClick={() => onNavigate('create')}
                       className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#FAF8F4] hover:bg-white text-[#142E22] px-6 py-3.5 text-sm font-semibold transition-colors min-h-[48px] shadow-md whitespace-nowrap cursor-pointer"
                     >
-                      <span>Sign In Now</span>
+                      <span>Create Free Campus</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => onNavigate('plans')}
+                      onClick={() => onNavigate('login')}
                       className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#F0CFA0]/45 hover:bg-white/10 text-white px-6 py-3.5 text-sm font-semibold transition-colors min-h-[48px] whitespace-nowrap cursor-pointer"
                     >
-                      <span>Explore Plans</span>
+                      <span>Sign In Now</span>
                     </button>
                   </div>
                 </Tilt3DCard>

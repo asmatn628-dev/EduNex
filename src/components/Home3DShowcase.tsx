@@ -189,7 +189,7 @@ const AttendanceLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = 
       <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#1B4332] text-[#FAF8F4]">
         <CalendarDays className="w-3.5 h-3.5" />
       </span>
-      <span className="font-mono text-[10px] font-semibold text-[#1B4332] uppercase tracking-wider">
+      <span className="font-mono text-[10px] font-semibold text-[#1B4332]">
         Today
       </span>
     </div>
@@ -220,8 +220,8 @@ const SyncLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = ({
       <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#F0CFA0] text-[#142E22]">
         <Bell className="w-3.5 h-3.5" />
       </span>
-      <span className="font-mono text-[9px] text-[#F0CFA0] tracking-wide uppercase">
-        Live Sync
+      <span className="font-mono text-[10px] text-[#F0CFA0]">
+        Live sync
       </span>
     </div>
     <div className="mt-2.5 text-xs font-semibold text-white">Push &amp; Offline Ready</div>
@@ -422,9 +422,18 @@ export const HeroCampus3DStage: React.FC = () => {
 
             {/* Clean centered architectural caption strip — never obscured by corner floating planes */}
             <div className="px-4 py-3.5 sm:px-6 sm:py-4 bg-[#142E22] text-[#FAF8F4] border-t border-white/12 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-[11px] font-medium">
+              <span className="inline-flex items-center gap-1.5 text-white font-semibold">
+                <img
+                  src="/edunex-logo.png"
+                  alt="EduNex"
+                  referrerPolicy="no-referrer"
+                  className="w-4 h-4 rounded object-cover shrink-0"
+                />
+                <span>EduNex</span>
+              </span>
               <span className="inline-flex items-center gap-1.5 text-[#F0CFA0]">
                 <CalendarDays className="w-3.5 h-3.5 shrink-0" />
-                <span>Today First</span>
+                <span>Today first</span>
               </span>
               <span className="inline-flex items-center gap-1.5 text-slate-200">
                 <BarChart3 className="w-3.5 h-3.5 shrink-0 text-[#F0CFA0]" />
@@ -432,7 +441,7 @@ export const HeroCampus3DStage: React.FC = () => {
               </span>
               <span className="inline-flex items-center gap-1.5 text-slate-200">
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#F0CFA0]" />
-                <span>Isolated Workspaces</span>
+                <span>Isolated workspaces</span>
               </span>
             </div>
           </div>
