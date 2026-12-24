@@ -1,7 +1,9 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { cert, getApp, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
+import { cert, getApp, getApps, initializeApp, type App, type ServiceAccount } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import { fetchInstituteShard, probeR2WorkerHealth, putInstituteShard } from './r2Client.ts';
 import { getR2Config } from './r2Config.ts';
 import {
@@ -212,7 +214,9 @@ interface PendingReceiptFlush {
 }
 const pendingDeferredReceipts = new Map<string, PendingReceiptFlush>();
 
+let adminAppInstance: App | null | undefined;
 let adminDbInstance: Firestore | null | undefined;
+let adminMessagingInstance: Messaging | null | undefined;
 let iamGrantPending = false;
 let lastIamFailureAt = 0;
 let cachedHealth: { status: CloudPersistenceStatus; checkedAt: number } | null = null;
@@ -289,15 +293,15 @@ function readAppletConfig(): FirebaseAppletConfigFile | null {
   }
 }
 
-function getAdminFirestore(): Firestore | null {
-  if (adminDbInstance !== undefined) return adminDbInstance;
+export function getAdminFirebaseApp(): App | null {
+  if (adminAppInstance !== undefined) return adminAppInstance;
   const cfg = readAppletConfig();
   if (!cfg) {
-    adminDbInstance = null;
+    adminAppInstance = null;
     return null;
   }
   try {
-    let app;
+    let app: App;
     if (getApps().length) {
       app = getApp();
     } else {
@@ -315,6 +319,39 @@ function getAdminFirestore(): Firestore | null {
         app = initializeApp({ projectId: cfg.projectId });
       }
     }
+    adminAppInstance = app;
+    return adminAppInstance;
+  } catch {
+    adminAppInstance = null;
+    return null;
+  }
+}
+
+export function getAdminMessaging(): Messaging | null {
+  if (adminMessagingInstance !== undefined) return adminMessagingInstance;
+  const app = getAdminFirebaseApp();
+  if (!app) {
+    adminMessagingInstance = null;
+    return null;
+  }
+  try {
+    adminMessagingInstance = getMessaging(app);
+    return adminMessagingInstance;
+  } catch {
+    adminMessagingInstance = null;
+    return null;
+  }
+}
+
+function getAdminFirestore(): Firestore | null {
+  if (adminDbInstance !== undefined) return adminDbInstance;
+  const cfg = readAppletConfig();
+  const app = getAdminFirebaseApp();
+  if (!cfg || !app) {
+    adminDbInstance = null;
+    return null;
+  }
+  try {
     const dbId = cfg.firestoreDatabaseId?.trim();
     const db =
       dbId && dbId !== '(default)' && !dbId.includes('remixed-')
@@ -1929,4 +1966,359 @@ export async function deleteOtpChallengeRecord(challengeId: string): Promise<voi
     writeLocalOtpMap(localMap);
   }
 }
+
+// ── Owner FCM Device Token Store (Firestore server-only collection + local fallback) ──
+export type OwnerFcmPlatform = 'android' | 'web' | 'ios';
+
+export interface StoredOwnerFcmToken {
+  id: string;
+  token: string;
+  ownerEmail: string;
+  ownerUid: string;
+  platform: OwnerFcmPlatform;
+  deviceLabel?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastNotifiedAt?: string;
+  invalidatedAt?: string;
+  lastFailureCode?: string;
+}
+
+export interface OwnerFcmTokenSummary {
+  id: string;
+  tokenMask: string;
+  ownerEmail: string;
+  platform: OwnerFcmPlatform;
+  deviceLabel: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastNotifiedAt: string | null;
+  lastFailureCode: string | null;
+}
+
+const OWNER_FCM_COLLECTION = 'owner_fcm_tokens';
+const OWNER_FCM_MAX_TOKENS = 200;
+const ownerFcmMemoryCache = new Map<string, StoredOwnerFcmToken>();
+
+function getSafeOwnerFcmFilePath(): string {
+  const baseDir = process.env.STORE_DIR
+    ? path.resolve(process.env.STORE_DIR)
+    : process.env.VERCEL
+    ? '/tmp/campus-data'
+    : path.resolve(process.cwd(), 'data');
+  return path.join(baseDir, 'owner_fcm_tokens.json');
+}
+
+function hashOwnerFcmToken(token: string): string {
+  const digest = crypto.createHash('sha256').update(token).digest('hex').slice(0, 32);
+  return `fcm_${digest}`;
+}
+
+function maskOwnerFcmToken(token: string): string {
+  const trimmed = String(token || '').trim();
+  if (trimmed.length <= 10) return '****';
+  return `...${trimmed.slice(-8)}`;
+}
+
+function toOwnerFcmSummary(rec: StoredOwnerFcmToken): OwnerFcmTokenSummary {
+  return {
+    id: rec.id,
+    tokenMask: maskOwnerFcmToken(rec.token),
+    ownerEmail: rec.ownerEmail,
+    platform: rec.platform,
+    deviceLabel: rec.deviceLabel || `${rec.platform.toUpperCase()} device`,
+    active: Boolean(rec.active),
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+    lastNotifiedAt: rec.lastNotifiedAt || null,
+    lastFailureCode: rec.lastFailureCode || null,
+  };
+}
+
+function readLocalOwnerFcmMap(): Record<string, StoredOwnerFcmToken> {
+  try {
+    const filePath = getSafeOwnerFcmFilePath();
+    if (!fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, StoredOwnerFcmToken>;
+    }
+  } catch {
+    // Ignore unreadable local cache
+  }
+  return {};
+}
+
+function writeLocalOwnerFcmMap(map: Record<string, StoredOwnerFcmToken>): void {
+  try {
+    const entries = Object.entries(map)
+      .filter(([, v]) => v && typeof v.id === 'string' && typeof v.token === 'string')
+      .sort((a, b) => String(b[1].updatedAt || '').localeCompare(String(a[1].updatedAt || '')))
+      .slice(0, OWNER_FCM_MAX_TOKENS);
+    const pruned: Record<string, StoredOwnerFcmToken> = {};
+    for (const [k, v] of entries) {
+      pruned[k] = v;
+    }
+    const filePath = getSafeOwnerFcmFilePath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(pruned), 'utf8');
+  } catch {
+    // Non-fatal in read-only runtimes
+  }
+}
+
+async function listAllOwnerFcmTokenRecords(): Promise<StoredOwnerFcmToken[]> {
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      const snap = await db
+        .collection(OWNER_FCM_COLLECTION)
+        .limit(OWNER_FCM_MAX_TOKENS)
+        .get();
+      markCloudOk();
+      const records: StoredOwnerFcmToken[] = [];
+      for (const doc of snap.docs) {
+        const data = doc.data() as Partial<StoredOwnerFcmToken>;
+        if (typeof data.token === 'string' && data.token.trim()) {
+          const rec: StoredOwnerFcmToken = {
+            id: typeof data.id === 'string' ? data.id : doc.id,
+            token: data.token.trim(),
+            ownerEmail: String(data.ownerEmail || '').trim().toLowerCase(),
+            ownerUid: String(data.ownerUid || '').trim(),
+            platform:
+              data.platform === 'web' || data.platform === 'ios' ? data.platform : 'android',
+            ...(typeof data.deviceLabel === 'string' && data.deviceLabel.trim()
+              ? { deviceLabel: data.deviceLabel.trim().slice(0, 60) }
+              : {}),
+            active: Boolean(data.active),
+            createdAt: String(data.createdAt || ''),
+            updatedAt: String(data.updatedAt || ''),
+            ...(typeof data.lastNotifiedAt === 'string'
+              ? { lastNotifiedAt: data.lastNotifiedAt }
+              : {}),
+            ...(typeof data.invalidatedAt === 'string'
+              ? { invalidatedAt: data.invalidatedAt }
+              : {}),
+            ...(typeof data.lastFailureCode === 'string'
+              ? { lastFailureCode: data.lastFailureCode }
+              : {}),
+          };
+          ownerFcmMemoryCache.set(rec.id, rec);
+          records.push(rec);
+        }
+      }
+      return records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+  const localMap = readLocalOwnerFcmMap();
+  for (const [k, v] of Object.entries(localMap)) {
+    if (v && typeof v.token === 'string' && !ownerFcmMemoryCache.has(k)) {
+      ownerFcmMemoryCache.set(k, v);
+    }
+  }
+  return Array.from(ownerFcmMemoryCache.values())
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, OWNER_FCM_MAX_TOKENS);
+}
+
+export async function listActiveOwnerFcmTokens(): Promise<string[]> {
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      const snap = await db
+        .collection(OWNER_FCM_COLLECTION)
+        .where('active', '==', true)
+        .limit(OWNER_FCM_MAX_TOKENS)
+        .get();
+      markCloudOk();
+      const tokens = new Set<string>();
+      for (const doc of snap.docs) {
+        const data = doc.data() as Partial<StoredOwnerFcmToken>;
+        if (typeof data.token === 'string' && data.token.trim()) {
+          tokens.add(data.token.trim());
+        }
+      }
+      return Array.from(tokens);
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+  const all = await listAllOwnerFcmTokenRecords();
+  const seen = new Set<string>();
+  for (const rec of all) {
+    if (rec.active && rec.token.trim()) {
+      seen.add(rec.token.trim());
+    }
+  }
+  return Array.from(seen);
+}
+
+export async function listOwnerFcmTokenSummaries(): Promise<OwnerFcmTokenSummary[]> {
+  const records = await listAllOwnerFcmTokenRecords();
+  return records.map(toOwnerFcmSummary);
+}
+
+export async function upsertOwnerFcmToken(params: {
+  token: string;
+  ownerEmail: string;
+  ownerUid: string;
+  platform: OwnerFcmPlatform;
+  deviceLabel?: string;
+}): Promise<OwnerFcmTokenSummary> {
+  const cleanToken = params.token.trim();
+  const id = hashOwnerFcmToken(cleanToken);
+  const nowIso = new Date().toISOString();
+  const cleanLabel = params.deviceLabel
+    ? params.deviceLabel.replace(/[\r\n\0<>]/g, '').trim().slice(0, 60)
+    : undefined;
+  const existing = ownerFcmMemoryCache.get(id) || readLocalOwnerFcmMap()[id];
+
+  const record: StoredOwnerFcmToken = {
+    id,
+    token: cleanToken,
+    ownerEmail: params.ownerEmail.trim().toLowerCase(),
+    ownerUid: params.ownerUid.trim().slice(0, 128),
+    platform: params.platform,
+    ...(cleanLabel ? { deviceLabel: cleanLabel } : existing?.deviceLabel ? { deviceLabel: existing.deviceLabel } : {}),
+    active: true,
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+    ...(existing?.lastNotifiedAt ? { lastNotifiedAt: existing.lastNotifiedAt } : {}),
+  };
+
+  ownerFcmMemoryCache.set(id, record);
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      const ref = db.collection(OWNER_FCM_COLLECTION).doc(id);
+      const snap = await ref.get();
+      const prev = snap.exists ? (snap.data() as Partial<StoredOwnerFcmToken>) : null;
+      const merged: StoredOwnerFcmToken = {
+        ...record,
+        createdAt: typeof prev?.createdAt === 'string' && prev.createdAt ? prev.createdAt : record.createdAt,
+        ...(typeof prev?.lastNotifiedAt === 'string' ? { lastNotifiedAt: prev.lastNotifiedAt } : {}),
+      };
+      await ref.set(merged);
+      markCloudOk();
+      ownerFcmMemoryCache.set(id, merged);
+      return toOwnerFcmSummary(merged);
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+  const localMap = readLocalOwnerFcmMap();
+  localMap[id] = record;
+  writeLocalOwnerFcmMap(localMap);
+  return toOwnerFcmSummary(record);
+}
+
+export async function deactivateOwnerFcmTokens(
+  tokens: string[],
+  failureCode = 'unregistered'
+): Promise<number> {
+  const uniqueTokens = Array.from(new Set(tokens.map((t) => t.trim()).filter(Boolean)));
+  if (uniqueTokens.length === 0) return 0;
+  const nowIso = new Date().toISOString();
+  const safeCode = String(failureCode || 'unregistered').slice(0, 80);
+  const localMap = readLocalOwnerFcmMap();
+  let updated = 0;
+
+  for (const token of uniqueTokens) {
+    const id = hashOwnerFcmToken(token);
+    const cached = ownerFcmMemoryCache.get(id) || localMap[id];
+    if (cached && cached.active) {
+      const next: StoredOwnerFcmToken = {
+        ...cached,
+        active: false,
+        invalidatedAt: nowIso,
+        updatedAt: nowIso,
+        lastFailureCode: safeCode,
+      };
+      ownerFcmMemoryCache.set(id, next);
+      localMap[id] = next;
+      updated++;
+    }
+    if (canUseCloud()) {
+      const db = getAdminFirestore()!;
+      try {
+        await db.collection(OWNER_FCM_COLLECTION).doc(id).set(
+          {
+            active: false,
+            invalidatedAt: nowIso,
+            updatedAt: nowIso,
+            lastFailureCode: safeCode,
+          },
+          { merge: true }
+        );
+        markCloudOk();
+      } catch (err) {
+        markCloudError(err);
+      }
+    }
+  }
+  writeLocalOwnerFcmMap(localMap);
+  return updated;
+}
+
+export async function markOwnerFcmTokensNotified(tokens: string[]): Promise<void> {
+  const uniqueTokens = Array.from(new Set(tokens.map((t) => t.trim()).filter(Boolean)));
+  if (uniqueTokens.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const localMap = readLocalOwnerFcmMap();
+
+  for (const token of uniqueTokens) {
+    const id = hashOwnerFcmToken(token);
+    const cached = ownerFcmMemoryCache.get(id) || localMap[id];
+    if (cached) {
+      const next: StoredOwnerFcmToken = { ...cached, lastNotifiedAt: nowIso };
+      ownerFcmMemoryCache.set(id, next);
+      localMap[id] = next;
+    }
+    if (canUseCloud()) {
+      const db = getAdminFirestore()!;
+      try {
+        await db
+          .collection(OWNER_FCM_COLLECTION)
+          .doc(id)
+          .set({ lastNotifiedAt: nowIso }, { merge: true });
+        markCloudOk();
+      } catch (err) {
+        markCloudError(err);
+      }
+    }
+  }
+  writeLocalOwnerFcmMap(localMap);
+}
+
+export async function removeOwnerFcmTokenById(id: string): Promise<boolean> {
+  const cleanId = String(id || '').trim();
+  if (!/^fcm_[a-f0-9]{16,64}$/.test(cleanId)) return false;
+  let removed = ownerFcmMemoryCache.delete(cleanId);
+  const localMap = readLocalOwnerFcmMap();
+  if (localMap[cleanId]) {
+    delete localMap[cleanId];
+    writeLocalOwnerFcmMap(localMap);
+    removed = true;
+  }
+  if (canUseCloud()) {
+    const db = getAdminFirestore()!;
+    try {
+      const ref = db.collection(OWNER_FCM_COLLECTION).doc(cleanId);
+      const snap = await ref.get();
+      if (snap.exists) {
+        await ref.delete();
+        removed = true;
+      }
+      markCloudOk();
+    } catch (err) {
+      markCloudError(err);
+    }
+  }
+  return removed;
+}
+
 

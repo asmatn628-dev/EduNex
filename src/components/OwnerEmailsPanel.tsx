@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   Inbox,
@@ -17,11 +20,26 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Smartphone,
+  Trash2,
   X,
 } from 'lucide-react';
 
 type EmailBox = 'received' | 'sent';
-type EmailSubView = 'received' | 'sent' | 'compose';
+type EmailSubView = 'received' | 'sent' | 'compose' | 'alerts';
+
+interface OwnerFcmTokenSummary {
+  id: string;
+  tokenMask: string;
+  ownerEmail: string;
+  platform: 'android' | 'web' | 'ios';
+  deviceLabel: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastNotifiedAt: string | null;
+  lastFailureCode: string | null;
+}
 
 interface ResendEmailSummary {
   id: string;
@@ -224,6 +242,20 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
   const [sendError, setSendError] = useState<string | null>(null);
   const [sendSuccess, setSendSuccess] = useState<string | null>(null);
 
+  // Webhook & FCM Alert state
+  const [fcmLoading, setFcmLoading] = useState(false);
+  const [fcmError, setFcmError] = useState<string | null>(null);
+  const [fcmSuccess, setFcmSuccess] = useState<string | null>(null);
+  const [webhookConfigured, setWebhookConfigured] = useState(false);
+  const [messagingReady, setMessagingReady] = useState(false);
+  const [fcmTokens, setFcmTokens] = useState<OwnerFcmTokenSummary[]>([]);
+  const [fcmTokenInput, setFcmTokenInput] = useState('');
+  const [fcmPlatform, setFcmPlatform] = useState<'android' | 'web' | 'ios'>('android');
+  const [fcmDeviceLabel, setFcmDeviceLabel] = useState('');
+  const [savingFcmToken, setSavingFcmToken] = useState(false);
+  const [removingFcmId, setRemovingFcmId] = useState<string | null>(null);
+  const [webhookCopied, setWebhookCopied] = useState(false);
+
   const authHeaders = useMemo<Record<string, string>>(() => {
     const h: Record<string, string> = {};
     if (token) h.Authorization = `Bearer ${token}`;
@@ -332,6 +364,94 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
       active = false;
     };
   }, [loadStatus, loadBox]);
+
+  const loadFcmStatus = useCallback(async () => {
+    setFcmLoading(true);
+    setFcmError(null);
+    try {
+      const res = await fetch('/api/super-admin/emails/fcm-status', { headers: authHeaders });
+      const data = (await res.json().catch(() => ({}))) as {
+        webhookConfigured?: boolean;
+        messagingReady?: boolean;
+        tokens?: OwnerFcmTokenSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not load FCM push status.');
+      }
+      setWebhookConfigured(Boolean(data.webhookConfigured));
+      setMessagingReady(Boolean(data.messagingReady));
+      setFcmTokens(Array.isArray(data.tokens) ? data.tokens : []);
+    } catch (err) {
+      setFcmError(err instanceof Error ? err.message : 'Unable to load FCM push status.');
+    } finally {
+      setFcmLoading(false);
+    }
+  }, [authHeaders]);
+
+  useEffect(() => {
+    void loadFcmStatus();
+  }, [loadFcmStatus]);
+
+  const handleRegisterFcmToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFcmError(null);
+    setFcmSuccess(null);
+    const trimmed = fcmTokenInput.trim();
+    if (trimmed.length < 20) {
+      setFcmError('Enter a valid FCM device registration token.');
+      return;
+    }
+    setSavingFcmToken(true);
+    try {
+      const res = await fetch('/api/super-admin/emails/fcm-token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          token: trimmed,
+          platform: fcmPlatform,
+          deviceLabel: fcmDeviceLabel.trim() || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not save FCM device token.');
+      }
+      setFcmTokenInput('');
+      setFcmDeviceLabel('');
+      setFcmSuccess('Active owner FCM device token saved for new-email push alerts.');
+      await loadFcmStatus();
+    } catch (err) {
+      setFcmError(err instanceof Error ? err.message : 'Failed to save FCM device token.');
+    } finally {
+      setSavingFcmToken(false);
+    }
+  };
+
+  const handleRemoveFcmToken = async (id: string) => {
+    setFcmError(null);
+    setFcmSuccess(null);
+    setRemovingFcmId(id);
+    try {
+      const res = await fetch(`/api/super-admin/emails/fcm-token/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not remove FCM device token.');
+      }
+      setFcmTokens((prev) => prev.filter((item) => item.id !== id));
+      setFcmSuccess('FCM device token removed.');
+    } catch (err) {
+      setFcmError(err instanceof Error ? err.message : 'Failed to remove FCM device token.');
+    } finally {
+      setRemovingFcmId(null);
+    }
+  };
 
   const openEmailDetail = useCallback(
     async (item: ResendEmailSummary) => {
@@ -532,6 +652,10 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
   }, [defaultFrom, domains]);
 
   const handleRefreshActive = async () => {
+    if (subView === 'alerts') {
+      await loadFcmStatus();
+      return;
+    }
     const isConfigured = await loadStatus();
     if (!isConfigured) return;
     if (subView === 'compose') {
@@ -662,10 +786,29 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
             <PenSquare className="w-3.5 h-3.5" />
             <span>Compose</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSubView('alerts');
+              setFcmError(null);
+              setFcmSuccess(null);
+              void loadFcmStatus();
+            }}
+            className={`whitespace-nowrap inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
+              subView === 'alerts'
+                ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
+                : 'text-[#526071] hover:text-[#1E293B]'
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>
+              Alerts ({fcmTokens.filter((t) => t.active).length})
+            </span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {subView !== 'compose' && (
+          {subView !== 'compose' && subView !== 'alerts' && (
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#526071] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -681,11 +824,11 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
             <button
               type="button"
               onClick={handleRefreshActive}
-              disabled={loadingBox !== null || statusLoading}
+              disabled={loadingBox !== null || statusLoading || fcmLoading}
               className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B] min-h-[40px] disabled:opacity-60"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${loadingBox !== null || statusLoading ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 ${loadingBox !== null || statusLoading || fcmLoading ? 'animate-spin' : ''}`}
               />
               <span>Refresh</span>
             </button>
@@ -693,8 +836,234 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
         </div>
       </div>
 
-      {/* Compose View */}
-      {subView === 'compose' ? (
+      {/* FCM Webhook Alerts View */}
+      {subView === 'alerts' ? (
+        <div className="space-y-4 max-w-3xl">
+          <div className="rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E5DFD3]">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                  Email FCM Push Alerts
+                </h3>
+                <p className="text-xs text-[#526071]">
+                  Pushes FCM alerts to every active owner device for <code className="font-mono">email.received</code>, <code className="font-mono">email.bounced</code>, <code className="font-mono">email.complained</code>, <code className="font-mono">email.failed</code>, and <code className="font-mono">email.delivery_delayed</code>. Other selected Resend events are acknowledged safely without spamming alerts.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                <span
+                  className={`rounded-lg border px-2.5 py-1 ${
+                    webhookConfigured
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-800'
+                  }`}
+                >
+                  {webhookConfigured ? 'Webhook secret set' : 'Secret missing'}
+                </span>
+                <span
+                  className={`rounded-lg border px-2.5 py-1 ${
+                    messagingReady
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-800'
+                  }`}
+                >
+                  {messagingReady ? 'FCM ready' : 'FCM unavailable'}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold uppercase tracking-wide text-[#526071]">
+                Resend Webhook Endpoint URL
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="flex-1 min-w-[220px] rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 text-xs font-mono text-[#1E293B] break-all">
+                  {typeof window !== 'undefined'
+                    ? `${window.location.origin}/api/webhooks/resend`
+                    : '/api/webhooks/resend'}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url =
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}/api/webhooks/resend`
+                        : '/api/webhooks/resend';
+                    void navigator.clipboard?.writeText(url).then(() => {
+                      setWebhookCopied(true);
+                      window.setTimeout(() => setWebhookCopied(false), 1800);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] min-h-[40px]"
+                >
+                  {webhookCopied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{webhookCopied ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+              {!webhookConfigured && (
+                <p className="text-[11px] text-amber-800 pt-1">
+                  Add <code className="font-mono bg-amber-50 px-1 py-0.5 rounded">RESEND_WEBHOOK_SECRET</code> (signing secret from Resend Webhooks, starting with <code className="font-mono">whsec_</code>). You can select multiple events such as <code className="font-mono">email.received</code> and <code className="font-mono">email.bounced</code> on the same webhook.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {fcmError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{fcmError}</span>
+            </div>
+          )}
+
+          {fcmSuccess && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              <span>{fcmSuccess}</span>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => void handleRegisterFcmToken(e)}
+            className="rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-3"
+          >
+            <h4 className="font-display text-sm font-semibold text-[#1E293B]">
+              Register Active Owner FCM Token
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold uppercase tracking-wide text-[#526071] mb-1">
+                  Device Label (optional)
+                </label>
+                <input
+                  type="text"
+                  value={fcmDeviceLabel}
+                  onChange={(e) => setFcmDeviceLabel(e.target.value)}
+                  maxLength={60}
+                  placeholder="e.g. Owner Pixel Phone"
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs text-[#1E293B] min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wide text-[#526071] mb-1">
+                  Platform
+                </label>
+                <select
+                  value={fcmPlatform}
+                  onChange={(e) =>
+                    setFcmPlatform(
+                      e.target.value === 'web' || e.target.value === 'ios'
+                        ? e.target.value
+                        : 'android',
+                    )
+                  }
+                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs text-[#1E293B] min-h-[40px]"
+                >
+                  <option value="android">Android</option>
+                  <option value="web">Web</option>
+                  <option value="ios">iOS</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-[#526071] mb-1">
+                FCM Registration Token
+              </label>
+              <textarea
+                value={fcmTokenInput}
+                onChange={(e) => setFcmTokenInput(e.target.value)}
+                rows={2}
+                placeholder="Paste the active Firebase Cloud Messaging token for this owner device..."
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-mono text-[#1E293B]"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingFcmToken}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50 min-h-[40px]"
+              >
+                {savingFcmToken ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <>
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>Save Active Token</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+
+          <div className="rounded-xl border border-[#E5DFD3] bg-white overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+                Registered Owner Devices
+              </span>
+              <span className="text-[11px] font-mono text-[#526071]">
+                {fcmTokens.filter((t) => t.active).length} active / {fcmTokens.length} total
+              </span>
+            </div>
+            {fcmLoading && fcmTokens.length === 0 ? (
+              <div className="p-8 flex items-center justify-center gap-2 text-xs text-[#526071]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#1B4332]" />
+                <span>Loading devices...</span>
+              </div>
+            ) : fcmTokens.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#526071]">
+                No owner FCM tokens registered yet. Add an active device token above to receive push alerts when new emails arrive.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5DFD3]">
+                {fcmTokens.map((item) => (
+                  <div
+                    key={item.id}
+                    className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#1E293B]">
+                        <Smartphone className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+                        <span>{item.deviceLabel}</span>
+                        <span className="text-[10px] font-mono uppercase text-[#526071] border border-[#E5DFD3] rounded px-1.5 py-0.5">
+                          {item.platform}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold rounded px-1.5 py-0.5 ${
+                            item.active
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          {item.active ? 'Active' : 'Inactive'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#526071] font-mono">
+                        Token {item.tokenMask}
+                        {item.lastNotifiedAt ? ` · Last alert ${formatShortDate(item.lastNotifiedAt)}` : ''}
+                        {!item.active && item.lastFailureCode ? ` · ${item.lastFailureCode}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={removingFcmId === item.id}
+                      onClick={() => void handleRemoveFcmToken(item.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 disabled:opacity-50"
+                    >
+                      {removingFcmId === item.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3 h-3" />
+                      )}
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : subView === 'compose' ? (
         <form
           onSubmit={(e) => void handleSendEmail(e)}
           className="rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-4 max-w-3xl"

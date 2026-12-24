@@ -29,15 +29,19 @@ import {
 import {
   type CoreShardName,
   createInstituteSnapshot,
+  deactivateOwnerFcmTokens,
   deleteOtpChallengeRecord,
   findInstituteUserById,
   flushPendingReceiptSaves,
+  getAdminMessaging,
   getCloudStorageStatus,
   getInstituteMetaOnly,
   getOtpChallengeRecord,
   isInstituteCodeTaken,
+  listActiveOwnerFcmTokens,
   listAuditLogs,
   listInstitutePushSubscriptions,
+  listOwnerFcmTokenSummaries,
   listParentFamilyInstitutes,
   listPublicInstitutes,
   loadAttendanceOnDemand,
@@ -46,10 +50,14 @@ import {
   lookupAdminAccountsByGoogle,
   lookupAuthAccountsByIdentifier,
   lookupParentProfileByPhone,
+  markOwnerFcmTokensNotified,
+  type OwnerFcmPlatform,
   queueDeferredReceiptSave,
   removeInstitutePushSubscriptions,
+  removeOwnerFcmTokenById,
   saveInstituteSnapshot,
   saveOtpChallengeRecord,
+  upsertOwnerFcmToken,
   upsertUserPushSubscription,
   withInstituteLock,
 } from './server/cloudStore.ts';
@@ -81,6 +89,15 @@ import {
   parseResendBox,
   sendOwnerEmailViaResend,
 } from './server/resendInbox.ts';
+import {
+  buildResendEventFcmNotification,
+  EmailWebhookDedupeCache,
+  getResendWebhookConfig,
+  isValidFcmToken,
+  parseResendWebhookAlertEvent,
+  sendFcmMulticastNotification,
+  verifyResendWebhookSignature,
+} from './server/resendWebhook.ts';
 import { sanitizeSafeMediaUrl } from './src/utils/compact.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './server/seedData.ts';
 import { hashPassword, verifyPassword } from './server/store.ts';
@@ -846,7 +863,11 @@ export function createApiApp() {
 
   const defaultJsonParser = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/marks/detect-sheet' || req.path.startsWith('/api/esheet/')) {
+    if (
+      req.path === '/api/marks/detect-sheet' ||
+      req.path.startsWith('/api/esheet/') ||
+      req.path === '/api/webhooks/resend'
+    ) {
       next();
       return;
     }
@@ -3891,6 +3912,215 @@ export function createApiApp() {
         return;
       }
       res.status(201).json({ email: result.data });
+    },
+  );
+
+  // Owner FCM Device Token Management (for Resend new-email push alerts)
+  app.get('/api/super-admin/emails/fcm-status', requireSuperAdmin, async (_req: AuthedRequest, res) => {
+    const webhookCfg = getResendWebhookConfig();
+    const messaging = getAdminMessaging();
+    const tokens = await listOwnerFcmTokenSummaries();
+    res.json({
+      webhookConfigured: webhookCfg.configured,
+      messagingReady: Boolean(messaging),
+      activeCount: tokens.filter((t) => t.active).length,
+      tokens,
+    });
+  });
+
+  app.post('/api/super-admin/emails/fcm-token', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      token?: unknown;
+      platform?: unknown;
+      deviceLabel?: unknown;
+    };
+    if (!isValidFcmToken(body.token)) {
+      res.status(400).json({ error: 'Please provide a valid FCM device registration token.' });
+      return;
+    }
+    const rawPlatform = typeof body.platform === 'string' ? body.platform.toLowerCase().trim() : 'android';
+    const platform: OwnerFcmPlatform =
+      rawPlatform === 'web' || rawPlatform === 'ios' ? rawPlatform : 'android';
+    const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
+
+    const summary = await upsertOwnerFcmToken({
+      token: body.token,
+      ownerEmail: req.authUser?.email || '',
+      ownerUid: req.authUser?.firebaseUid || req.authUser?.id || 'owner',
+      platform,
+      deviceLabel,
+    });
+    res.status(201).json({ token: summary });
+  });
+
+  app.delete('/api/super-admin/emails/fcm-token/:id', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^fcm_[a-f0-9]{16,64}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid FCM token ID.' });
+      return;
+    }
+    const removed = await removeOwnerFcmTokenById(id);
+    if (!removed) {
+      res.status(404).json({ error: 'FCM device token not found.' });
+      return;
+    }
+    res.json({ ok: true, id });
+  });
+
+  // Resend Inbound Email Webhook -> FCM Push to Active Owner Token(s)
+  const resendWebhookLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 120,
+    message: 'Too many webhook requests.',
+    keyFn: (req) => `resend-webhook:${getClientIp(req)}`,
+  });
+  const resendWebhookDedupe = new EmailWebhookDedupeCache({
+    ttlMs: 10 * 60 * 1000,
+    maxEntries: 2000,
+  });
+
+  app.post(
+    '/api/webhooks/resend',
+    resendWebhookLimiter,
+    express.raw({ type: ['application/json', 'application/*+json'], limit: '2mb' }),
+    async (req: Request, res: Response) => {
+      const cfg = getResendWebhookConfig();
+      if (!cfg.configured) {
+        res.status(503).json({
+          error: 'Resend webhook secret is not configured on the server.',
+          code: 'WEBHOOK_SECRET_NOT_CONFIGURED',
+        });
+        return;
+      }
+
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).json({ error: 'Expected raw JSON webhook body.' });
+        return;
+      }
+
+      const verify = verifyResendWebhookSignature({
+        rawBody: req.body,
+        headers: {
+          svixId: req.headers['svix-id'],
+          svixTimestamp: req.headers['svix-timestamp'],
+          svixSignature: req.headers['svix-signature'],
+          webhookId: req.headers['webhook-id'],
+          webhookTimestamp: req.headers['webhook-timestamp'],
+          webhookSignature: req.headers['webhook-signature'],
+        },
+        secret: cfg.secret,
+      });
+      if (!verify.ok) {
+        res.status(verify.status).json({ error: verify.error, code: verify.code });
+        return;
+      }
+
+      let payload: unknown;
+      try {
+        payload = JSON.parse(req.body.toString('utf8'));
+      } catch {
+        res.status(400).json({ error: 'Invalid JSON webhook payload.' });
+        return;
+      }
+
+      const eventType =
+        payload && typeof payload === 'object' && 'type' in payload
+          ? String((payload as { type?: unknown }).type || '')
+          : '';
+      const alertEvent = parseResendWebhookAlertEvent(payload);
+      if (!alertEvent) {
+        res.json({ ok: true, ignored: true, type: eventType || 'unknown' });
+        return;
+      }
+
+      const dedupeKey = alertEvent.emailId
+        ? `email:${alertEvent.type}:${alertEvent.emailId}`
+        : `svix:${verify.msgId}`;
+      if (resendWebhookDedupe.checkAndMark(dedupeKey)) {
+        res.json({
+          ok: true,
+          duplicate: true,
+          type: alertEvent.type,
+          emailId: alertEvent.emailId || null,
+        });
+        return;
+      }
+
+      const activeTokens = await listActiveOwnerFcmTokens();
+      if (activeTokens.length === 0) {
+        res.json({
+          ok: true,
+          handled: true,
+          skipped: true,
+          reason: 'no_active_owner_fcm_tokens',
+          type: alertEvent.type,
+          emailId: alertEvent.emailId || null,
+          activeTokens: 0,
+          sent: 0,
+          failed: 0,
+          deactivated: 0,
+        });
+        return;
+      }
+
+      const messaging = getAdminMessaging();
+      if (!messaging) {
+        res.json({
+          ok: true,
+          handled: true,
+          skipped: true,
+          reason: 'fcm_messaging_unavailable',
+          type: alertEvent.type,
+          emailId: alertEvent.emailId || null,
+          activeTokens: activeTokens.length,
+          sent: 0,
+          failed: 0,
+          deactivated: 0,
+        });
+        return;
+      }
+
+      try {
+        const alertPayload = buildResendEventFcmNotification(alertEvent);
+        const delivery = await sendFcmMulticastNotification({
+          tokens: activeTokens,
+          payload: alertPayload,
+          messaging,
+        });
+
+        if (delivery.invalidTokens.length > 0) {
+          await deactivateOwnerFcmTokens(
+            delivery.invalidTokens,
+            delivery.firstErrorCode || 'unregistered'
+          );
+        }
+        if (delivery.sentTokens.length > 0) {
+          await markOwnerFcmTokensNotified(delivery.sentTokens);
+        }
+
+        if (
+          delivery.sent === 0 &&
+          delivery.failed > 0 &&
+          delivery.invalidTokens.length === 0
+        ) {
+          resendWebhookDedupe.remove(dedupeKey);
+        }
+
+        res.json({
+          ok: true,
+          handled: true,
+          type: alertEvent.type,
+          emailId: alertEvent.emailId || null,
+          activeTokens: delivery.totalTokens,
+          sent: delivery.sent,
+          failed: delivery.failed,
+          deactivated: delivery.invalidTokens.length,
+        });
+      } catch (err) {
+        resendWebhookDedupe.remove(dedupeKey);
+        console.error('[webhook/resend] Failed to dispatch FCM push:', err);
+        res.status(500).json({ error: 'Failed to dispatch FCM push notification.' });
+      }
     },
   );
 
