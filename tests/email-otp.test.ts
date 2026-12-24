@@ -271,6 +271,9 @@ test('sendEmailViaResend defaults sender to verify@edunex.pk, checks API key, an
 
 test('public page route resolver maps home, login, register, and legal/info routes cleanly', () => {
   assert.equal(resolvePublicPageFromPathname('/'), 'home');
+  assert.equal(resolvePublicPageFromPathname('/plans'), 'plans');
+  assert.equal(resolvePublicPageFromPathname('/pricing/'), 'plans');
+  assert.equal(resolvePublicPageFromPathname('/billing-plans'), 'plans');
   assert.equal(resolvePublicPageFromPathname('/login'), 'login');
   assert.equal(resolvePublicPageFromPathname('/sign-in/'), 'login');
   assert.equal(resolvePublicPageFromPathname('/register'), 'create');
@@ -284,5 +287,6 @@ test('public page route resolver maps home, login, register, and legal/info rout
   assert.equal(isLegalOrInfoPage('terms'), true);
   assert.equal(isLegalOrInfoPage('contact'), true);
   assert.equal(isLegalOrInfoPage('home'), false);
+  assert.equal(isLegalOrInfoPage('plans'), false);
   assert.equal(isLegalOrInfoPage('login'), false);
 });

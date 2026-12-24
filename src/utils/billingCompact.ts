@@ -579,6 +579,7 @@ const INST_COLS = [
   'sb',
   'pr',
   'ua',
+  'te',
 ] as const;
 
 export function packInstituteSummaryTable(
@@ -604,6 +605,7 @@ export function packInstituteSummaryTable(
       sb: packSubscription(it.subscription, config),
       pr: it.pendingRequestCount || 0,
       ua: it.lastUpdatedAt || null,
+      te: it.isTrialExpired ? 1 : 0,
     };
     const row = INST_COLS.map((k) => {
       const v = rec[k];
@@ -623,7 +625,7 @@ export function unpackInstituteSummaryTable(
   if (Array.isArray(raw)) return raw;
   if (!Array.isArray(raw.c) || !Array.isArray(raw.r)) return [];
   return raw.r
-    .map((row) => {
+    .map((row): BillingInstituteSummary | null => {
       const o: Record<string, unknown> = {};
       for (let i = 0; i < raw.c.length; i++) {
         const val = row[i];
@@ -645,10 +647,11 @@ export function unpackInstituteSummaryTable(
         effectiveStudentLimit: o.sl === undefined || o.sl === null ? null : Number(o.sl),
         proDesignActive: o.pd === 1,
         isExpiredPaidPlan: o.ex === 1,
+        isTrialExpired: o.te === 1,
         subscription: unpackSubscription(o.sb as CompactSubTuple | undefined, config),
         pendingRequestCount: Number(o.pr || 0),
         ...(o.ua ? { lastUpdatedAt: String(o.ua) } : {}),
-      } satisfies BillingInstituteSummary;
+      };
     })
     .filter((item): item is BillingInstituteSummary => item !== null);
 }

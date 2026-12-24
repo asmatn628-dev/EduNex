@@ -1,7 +1,16 @@
-export type PublicPageId = 'home' | 'login' | 'create' | 'about' | 'privacy' | 'terms' | 'contact';
+export type PublicPageId =
+  | 'home'
+  | 'plans'
+  | 'login'
+  | 'create'
+  | 'about'
+  | 'privacy'
+  | 'terms'
+  | 'contact';
 
 export const PUBLIC_PAGE_PATHS: Record<PublicPageId, string> = {
   home: '/',
+  plans: '/plans',
   login: '/login',
   create: '/register',
   about: '/about',
@@ -10,7 +19,10 @@ export const PUBLIC_PAGE_PATHS: Record<PublicPageId, string> = {
   contact: '/contact',
 };
 
-export const PUBLIC_INFO_NAV: Array<{ id: Exclude<PublicPageId, 'home' | 'login' | 'create'>; label: string }> = [
+export const PUBLIC_INFO_NAV: Array<{
+  id: Exclude<PublicPageId, 'home' | 'plans' | 'login' | 'create'>;
+  label: string;
+}> = [
   { id: 'about', label: 'About' },
   { id: 'privacy', label: 'Privacy Policy' },
   { id: 'terms', label: 'Terms of Service' },
@@ -20,6 +32,10 @@ export const PUBLIC_INFO_NAV: Array<{ id: Exclude<PublicPageId, 'home' | 'login'
 export function resolvePublicPageFromPathname(pathname: string): PublicPageId {
   const clean = (pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
   switch (clean) {
+    case '/plans':
+    case '/pricing':
+    case '/billing-plans':
+      return 'plans';
     case '/login':
     case '/signin':
     case '/sign-in':

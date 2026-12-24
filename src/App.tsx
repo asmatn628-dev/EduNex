@@ -185,6 +185,11 @@ const PublicInfoPage = React.lazy(() =>
     default: m.PublicInfoPage,
   }))
 );
+const PublicPlansPage = React.lazy(() =>
+  import('./components/PublicPlansPage').then((m) => ({
+    default: m.PublicPlansPage,
+  }))
+);
 
 function ModuleLoadingFallback() {
   return (
@@ -2320,6 +2325,20 @@ export default function App() {
         <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
           <div key="public-home" className="animate-fade-in">
             <PublicHomePage
+              onNavigate={navigatePublicPage}
+              onOpenEsheets={openPublicEsheet}
+              isOnline={isOnline}
+            />
+          </div>
+        </Suspense>
+      );
+    }
+
+    if (!pendingGoogleSetup && publicPage === 'plans') {
+      return (
+        <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+          <div key="public-plans" className="animate-fade-in">
+            <PublicPlansPage
               onNavigate={navigatePublicPage}
               onOpenEsheets={openPublicEsheet}
               isOnline={isOnline}

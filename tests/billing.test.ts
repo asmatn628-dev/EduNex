@@ -12,6 +12,10 @@ import {
   isProDesignActive,
   normalizeSubscription,
 } from '../src/utils/billing.ts';
+import {
+  unpackBillingConfig,
+  unpackInstituteSummaryTable,
+} from '../src/utils/billingCompact.ts';
 
 test('default billing catalog matches 7-day/10-student trial and 100/350/500/1000/2000 student tiers', () => {
   assert.equal(DEFAULT_PLATFORM_BILLING_CONFIG.freeStudentLimit, 10);
@@ -1049,6 +1053,26 @@ test('owner can edit trial days, trial student limit, and tier prices; expired t
       })
     ).json()) as { isTrialExpired: boolean };
     assert.equal(meAfter.isTrialExpired, true);
+
+    // 4. Compact super-admin overview preserves isTrialExpired flag
+    const compactOverviewRes = await fetch(
+      `${base}/api/super-admin/billing/overview?compact=1`,
+      { headers: { Authorization: `Bearer ${ownerToken}` } },
+    );
+    assert.equal(compactOverviewRes.status, 200);
+    const compactOverview = (await compactOverviewRes.json()) as {
+      c: Parameters<typeof unpackBillingConfig>[0];
+      ins: Parameters<typeof unpackInstituteSummaryTable>[0];
+    };
+    const unpackedInsts = unpackInstituteSummaryTable(
+      compactOverview.ins,
+      unpackBillingConfig(compactOverview.c),
+    );
+    const expiredEntry = unpackedInsts.find(
+      (i) => i.instituteId === regData.user.instituteId,
+    );
+    assert.ok(expiredEntry, 'Expected Trial Lock School in compact overview');
+    assert.equal(expiredEntry.isTrialExpired, true);
   } finally {
     invalidateBillingCache();
     await new Promise<void>((resolve) => server.close(() => resolve()));

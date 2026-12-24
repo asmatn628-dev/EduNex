@@ -62,6 +62,20 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
           >
             Home
           </a>
+          <a
+            href={PUBLIC_PAGE_PATHS.plans}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('plans');
+            }}
+            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+              activePage === 'plans'
+                ? 'border-[#1B4332] text-[#1B4332]'
+                : 'border-transparent hover:text-[#1E293B]'
+            }`}
+          >
+            Plans
+          </a>
           {onOpenEsheets && (
             <button
               type="button"
@@ -190,6 +204,18 @@ export const PublicSiteFooter: React.FC<PublicFooterProps> = ({ onNavigate, onOp
                 className="hover:text-[#1B4332] transition-colors"
               >
                 Home &amp; Features
+              </a>
+            </li>
+            <li>
+              <a
+                href={PUBLIC_PAGE_PATHS.plans}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('plans');
+                }}
+                className="hover:text-[#1B4332] transition-colors"
+              >
+                Plans &amp; Pricing
               </a>
             </li>
             <li>

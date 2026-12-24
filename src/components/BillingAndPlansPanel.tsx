@@ -662,9 +662,11 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
                 <div className="mt-4 pt-2 text-[11px] font-semibold text-[#1B4332]">
                   {isFree
-                    ? selectedPlan === null
-                      ? 'Add-Ons Only'
-                      : 'Switch to Add-Ons Only'
+                    ? expiredTrial
+                      ? 'Trial Ended · Choose a Paid Plan'
+                      : selectedPlan === null
+                        ? 'Add-Ons Only'
+                        : 'Switch to Add-Ons Only'
                     : isSelected
                       ? 'Selected'
                       : `Select ${plan.name}`}
