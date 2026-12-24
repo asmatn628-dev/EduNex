@@ -6,6 +6,7 @@ import {
   Edit3,
   Eye,
   Loader2,
+  Mail,
   RefreshCw,
   Save,
   Search,
@@ -13,6 +14,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { OwnerEmailsPanel } from './OwnerEmailsPanel';
 import type {
   BillingInstituteSummary,
   BillingOverviewStats,
@@ -51,7 +53,7 @@ interface SuperAdminBillingPanelProps {
   onSubscriptionChanged?: () => void;
 }
 
-type AdminSubTab = 'requests' | 'institutes' | 'config';
+type AdminSubTab = 'requests' | 'institutes' | 'emails' | 'config';
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -648,11 +650,12 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
 
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-[#F3EFE6] p-1">
+        <div className="inline-flex flex-wrap rounded-xl bg-[#F3EFE6] p-1 gap-0.5">
           {(
             [
               { id: 'institutes', label: `Institutes (${stats.totalInstitutes})` },
               { id: 'requests', label: `Payment Queue (${stats.pendingRequests})` },
+              { id: 'emails', label: 'Emails' },
               { id: 'config', label: 'Accounts & Pricing' },
             ] as const
           ).map((tab) => (
@@ -660,18 +663,19 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
+              className={`whitespace-nowrap inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
                 subTab === tab.id
                   ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
                   : 'text-[#526071] hover:text-[#1E293B]'
               }`}
             >
-              {tab.label}
+              {tab.id === 'emails' && <Mail className="w-3.5 h-3.5 text-[#1B4332]" />}
+              <span>{tab.label}</span>
             </button>
           ))}
         </div>
 
-        {subTab !== 'config' && (
+        {subTab !== 'config' && subTab !== 'emails' && (
           <div className="flex flex-wrap items-center gap-2">
             {subTab === 'requests' && (
               <div className="inline-flex flex-wrap rounded-xl bg-[#F3EFE6] p-1 gap-0.5">
@@ -713,7 +717,9 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
       </div>
 
       {/* Tab Content */}
-      {loading ? (
+      {subTab === 'emails' ? (
+        <OwnerEmailsPanel token={token} embedded />
+      ) : loading ? (
         <div className="rounded-xl border border-[#E5DFD3] bg-white p-10 flex items-center justify-center gap-2 text-sm text-[#526071]">
           <Loader2 className="w-4 h-4 animate-spin text-[#1B4332]" />
           <span>Loading console data...</span>

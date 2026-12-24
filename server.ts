@@ -72,6 +72,15 @@ import {
   sendEmailViaResend,
   verifyAdminOtpChallenge,
 } from './server/emailOtp.ts';
+import {
+  clampResendLimit,
+  getResendEmailDetail,
+  getResendReceivedAttachment,
+  listResendDomains,
+  listResendEmails,
+  parseResendBox,
+  sendOwnerEmailViaResend,
+} from './server/resendInbox.ts';
 import { sanitizeSafeMediaUrl } from './src/utils/compact.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from './server/seedData.ts';
 import { hashPassword, verifyPassword } from './server/store.ts';
@@ -3776,6 +3785,114 @@ export function createApiApp() {
       });
     }
   });
+
+  // Owner / Super Admin Resend Emails Console
+  const ownerEmailSendLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 30,
+    message: 'Too many emails sent in a short time. Please wait a minute before sending more.',
+    keyFn: (req) => `owner-email:${req.authUser?.id || getClientIp(req)}`,
+  });
+
+  app.get('/api/super-admin/emails/status', requireSuperAdmin, async (_req: AuthedRequest, res) => {
+    const cfg = getResendConfig();
+    if (!cfg.configured) {
+      res.json({
+        configured: false,
+        defaultFrom: cfg.fromEmail,
+        domains: [],
+      });
+      return;
+    }
+    const domainsResult = await listResendDomains();
+    res.json({
+      configured: true,
+      defaultFrom: cfg.fromEmail,
+      domains: domainsResult.ok ? domainsResult.data : [],
+      domainsError: domainsResult.ok ? null : domainsResult.error,
+    });
+  });
+
+  app.get('/api/super-admin/emails', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const box = parseResendBox(req.query.box);
+    const limit = clampResendLimit(req.query.limit);
+    const after = typeof req.query.after === 'string' ? req.query.after : undefined;
+    const before = typeof req.query.before === 'string' ? req.query.before : undefined;
+
+    const result = await listResendEmails({ box, limit, after, before });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
+      return;
+    }
+    res.json(result.data);
+  });
+
+  app.get('/api/super-admin/emails/:box/:id', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const rawBox = String(req.params.box || '');
+    if (rawBox !== 'sent' && rawBox !== 'received' && rawBox !== 'inbox') {
+      res.status(400).json({ error: 'Invalid mailbox type. Use "sent" or "received".' });
+      return;
+    }
+    const box = parseResendBox(rawBox);
+    const id = String(req.params.id || '').trim();
+    const result = await getResendEmailDetail({ box, id });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
+      return;
+    }
+    res.json({ email: result.data });
+  });
+
+  app.get(
+    '/api/super-admin/emails/received/:id/attachments/:attachmentId',
+    requireSuperAdmin,
+    async (req: AuthedRequest, res) => {
+      const emailId = String(req.params.id || '').trim();
+      const attachmentId = String(req.params.attachmentId || '').trim();
+      const result = await getResendReceivedAttachment({ emailId, attachmentId });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.json({ attachment: result.data });
+    },
+  );
+
+  app.post(
+    '/api/super-admin/emails/send',
+    requireSuperAdmin,
+    ownerEmailSendLimiter,
+    async (req: AuthedRequest, res) => {
+      const body = (req.body || {}) as {
+        from?: unknown;
+        to?: unknown;
+        cc?: unknown;
+        bcc?: unknown;
+        replyTo?: unknown;
+        subject?: unknown;
+        text?: unknown;
+        inReplyTo?: unknown;
+        useBrandedTemplate?: unknown;
+      };
+      const result = await sendOwnerEmailViaResend({
+        from: body.from,
+        to: body.to,
+        cc: body.cc,
+        bcc: body.bcc,
+        replyTo: body.replyTo,
+        subject: body.subject,
+        text: body.text,
+        inReplyTo: body.inReplyTo,
+        useBrandedTemplate:
+          typeof body.useBrandedTemplate === 'boolean' ? body.useBrandedTemplate : true,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.status(201).json({ email: result.data });
+    },
+  );
 
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('[api] Unhandled server error:', err);

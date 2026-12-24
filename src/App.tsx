@@ -14,6 +14,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
+  Mail,
   Menu,
   RefreshCw,
   Search,
@@ -165,6 +166,11 @@ const SuperAdminBillingPanel = React.lazy(() =>
     default: m.SuperAdminBillingPanel,
   }))
 );
+const OwnerEmailsPanel = React.lazy(() =>
+  import('./components/OwnerEmailsPanel').then((m) => ({
+    default: m.OwnerEmailsPanel,
+  }))
+);
 const BillingAndPlansPanel = React.lazy(() =>
   import('./components/BillingAndPlansPanel').then((m) => ({
     default: m.BillingAndPlansPanel,
@@ -218,7 +224,8 @@ type NavTab =
   | 'payroll'
   | 'calendar'
   | 'settings'
-  | 'super_admin';
+  | 'super_admin'
+  | 'owner_emails';
 
 const VALID_TABS: NavTab[] = [
   'overview',
@@ -235,6 +242,7 @@ const VALID_TABS: NavTab[] = [
   'calendar',
   'settings',
   'super_admin',
+  'owner_emails',
 ];
 
 export default function App() {
@@ -953,7 +961,7 @@ export default function App() {
           if (!data?.user) return;
           setIsSuperAdmin(Boolean(data.isSuperAdmin));
           if (data.isOwnerSession) {
-            setActiveTab('super_admin');
+            setActiveTab((curr) => (curr === 'owner_emails' ? curr : 'super_admin'));
           }
           restoreSessionPayload({
             token: data.token || restored.token,
@@ -995,7 +1003,7 @@ export default function App() {
             ) {
               setIsSuperAdmin(Boolean(cookieData.isSuperAdmin));
               if (cookieData.isOwnerSession) {
-                setActiveTab('super_admin');
+                setActiveTab((curr) => (curr === 'owner_emails' ? curr : 'super_admin'));
               }
               restoreSessionPayload({
                 token: cookieData.token,
@@ -2583,6 +2591,13 @@ export default function App() {
             icon: ShieldCheck,
             roles: ['admin', 'teacher', 'parent', 'student'] as UserRole[],
           },
+          {
+            id: 'owner_emails' as NavTab,
+            label: 'Emails',
+            group: 'Administration' as const,
+            icon: Mail,
+            roles: ['admin', 'teacher', 'parent', 'student'] as UserRole[],
+          },
         ]
       : []),
   ];
@@ -2733,7 +2748,7 @@ export default function App() {
   }
 
   const visibleNav = isOwnerOnlySession
-    ? navItems.filter((n) => n.id === 'super_admin')
+    ? navItems.filter((n) => n.id === 'super_admin' || n.id === 'owner_emails')
     : navItems.filter((n) => n.roles.includes(effectiveRole));
   const navGroups: Array<'Daily Workspace' | 'Records & Academics' | 'Administration'> = [
     'Daily Workspace',
@@ -3715,6 +3730,10 @@ export default function App() {
                 token={token}
                 onSubscriptionChanged={() => flushSyncQueue(token, user, undefined, undefined, true)}
               />
+            )}
+
+            {activeTab === 'owner_emails' && isSuperAdmin && (
+              <OwnerEmailsPanel token={token} />
             )}
             </Suspense>
             </AppErrorBoundary>
