@@ -2794,16 +2794,39 @@ export function createApiApp() {
   });
 
   // Web Push Notifications Status & Device Subscription Endpoints
+  const resolvePushScope = (
+    user: StoredUser,
+    requestedScope: unknown
+  ): { ok: true; isOwnerScope: boolean } | { ok: false; status: number; error: string } => {
+    if (user.instituteId === PLATFORM_OWNER_INSTITUTE_ID) {
+      return { ok: true, isOwnerScope: true };
+    }
+    const raw = typeof requestedScope === 'string' ? requestedScope.trim().toLowerCase() : '';
+    if (raw === 'owner') {
+      if (!isSuperAdminEmail(user.email)) {
+        return { ok: false, status: 403, error: 'Super admin privileges required for owner alert scope.' };
+      }
+      return { ok: true, isOwnerScope: true };
+    }
+    return { ok: true, isOwnerScope: false };
+  };
+
   app.get('/api/notifications/status', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const scopeRes = resolvePushScope(user, req.query.scope);
+    if (!scopeRes.ok) {
+      res.status(scopeRes.status).json({ error: scopeRes.error });
+      return;
+    }
+    const isOwnerScope = scopeRes.isOwnerScope;
     const cfg = getWebPushConfig();
     const endpointParam = typeof req.query.endpoint === 'string' ? req.query.endpoint.trim() : '';
-    const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
     const subs = isOwnerScope
       ? await listOwnerWebPushSubscriptions()
-      : await listInstitutePushSubscriptions(user.instituteId);
+      : await listInstitutePushSubscriptions(user.instituteId, true);
     const userSubs = isOwnerScope ? subs : subs.filter((s) => s.userId === user.id);
     res.json({
+      scope: isOwnerScope ? 'owner' : 'institute',
       vapidConfigured: cfg.configured,
       vapidPublicKey: cfg.configured ? cfg.publicKey : '',
       subscribedCount: userSubs.length,
@@ -2815,23 +2838,34 @@ export function createApiApp() {
 
   app.post('/api/notifications/subscribe', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const scopeRes = resolvePushScope(user, req.body?.scope);
+    if (!scopeRes.ok) {
+      res.status(scopeRes.status).json({ error: scopeRes.error });
+      return;
+    }
+    const isOwnerScope = scopeRes.isOwnerScope;
     const validated = validatePushSubscriptionInput(req.body);
     if (!validated) {
       res.status(400).json({ error: 'Valid HTTPS Web Push subscription and keys are required.' });
       return;
     }
-    const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
     if (isOwnerScope) {
       try {
         const allOwnerSubs = await upsertOwnerWebPushSubscription({
-          instituteId: user.instituteId,
+          instituteId: PLATFORM_OWNER_INSTITUTE_ID,
           userId: user.id,
-          role: user.role,
+          role: 'admin',
           endpoint: validated.endpoint,
           keys: validated.keys,
         });
+        const persisted = allOwnerSubs.some((s) => s.endpoint === validated.endpoint);
+        if (!persisted) {
+          res.status(502).json({ error: 'Owner push subscription could not be verified after saving.' });
+          return;
+        }
         res.json({
           ok: true,
+          scope: 'owner',
           subscribedCount: allOwnerSubs.length,
         });
       } catch (err) {
@@ -2843,28 +2877,46 @@ export function createApiApp() {
     }
     const userAgent =
       typeof req.body?.userAgent === 'string' ? req.body.userAgent.slice(0, 140) : '';
-    const allSubs = await upsertUserPushSubscription({
-      instituteId: user.instituteId,
-      userId: user.id,
-      role: user.role,
-      endpoint: validated.endpoint,
-      keys: validated.keys,
-      userAgent,
-    });
-    res.json({
-      ok: true,
-      subscribedCount: allSubs.filter((s) => s.userId === user.id).length,
-    });
+    try {
+      const allSubs = await upsertUserPushSubscription({
+        instituteId: user.instituteId,
+        userId: user.id,
+        role: user.role,
+        endpoint: validated.endpoint,
+        keys: validated.keys,
+        userAgent,
+      });
+      const userSubs = allSubs.filter((s) => s.userId === user.id);
+      const persisted = userSubs.some((s) => s.endpoint === validated.endpoint);
+      if (!persisted) {
+        res.status(502).json({ error: 'Push subscription could not be verified after saving.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        scope: 'institute',
+        subscribedCount: userSubs.length,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Could not persist device push subscription.',
+      });
+    }
   });
 
   app.post('/api/notifications/unsubscribe', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const scopeRes = resolvePushScope(user, req.body?.scope);
+    if (!scopeRes.ok) {
+      res.status(scopeRes.status).json({ error: scopeRes.error });
+      return;
+    }
+    const isOwnerScope = scopeRes.isOwnerScope;
     const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
     if (!endpoint) {
       res.status(400).json({ error: 'Subscription endpoint is required.' });
       return;
     }
-    const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
     const removed = isOwnerScope
       ? await removeOwnerWebPushSubscriptions({ endpoints: [endpoint] })
       : await removeInstitutePushSubscriptions({
@@ -2872,7 +2924,7 @@ export function createApiApp() {
           userId: user.id,
           endpoints: [endpoint],
         });
-    res.json({ ok: true, removed });
+    res.json({ ok: true, scope: isOwnerScope ? 'owner' : 'institute', removed });
   });
 
   app.post(
@@ -2881,6 +2933,12 @@ export function createApiApp() {
     testPushLimiter,
     async (req: AuthedRequest, res) => {
       const user = req.authUser!;
+      const scopeRes = resolvePushScope(user, req.body?.scope);
+      if (!scopeRes.ok) {
+        res.status(scopeRes.status).json({ error: scopeRes.error });
+        return;
+      }
+      const isOwnerScope = scopeRes.isOwnerScope;
       const cfg = getWebPushConfig();
       if (!cfg.configured) {
         res.status(400).json({
@@ -2889,10 +2947,9 @@ export function createApiApp() {
         });
         return;
       }
-      const isOwnerScope = user.instituteId === PLATFORM_OWNER_INSTITUTE_ID;
       const subs = isOwnerScope
         ? await listOwnerWebPushSubscriptions()
-        : (await listInstitutePushSubscriptions(user.instituteId)).filter(
+        : (await listInstitutePushSubscriptions(user.instituteId, true)).filter(
             (s) => s.userId === user.id
           );
       if (subs.length === 0) {

@@ -13,6 +13,7 @@ import {
 } from '../server/ownerAlertsStore.ts';
 import { R2_REGISTRY_TENANT } from '../server/r2PartitionStore.ts';
 import type { StoredPushSubscription } from '../server/seedData.ts';
+import { doesPushKeyMatchVapidKey } from '../src/services/notifications.ts';
 
 describe('ownerAlertsStore', () => {
   it('merges owner FCM records preferring newer updates while preserving lastNotifiedAt', () => {
@@ -209,5 +210,14 @@ describe('ownerAlertsStore', () => {
     assert.equal(msg.includes('apikey987654'), false);
     assert.equal(msg.includes('AIzaSyFakeKey123456'), false);
     assert.equal(msg.includes('\n'), false);
+  });
+
+  it('detects matching and rotated VAPID public keys accurately', () => {
+    const sampleBytes = new Uint8Array([4, 10, 20, 30, 40, 50, 60, 70]);
+    const otherBytes = new Uint8Array([4, 10, 20, 30, 40, 50, 60, 99]);
+    const sampleB64 = Buffer.from(sampleBytes).toString('base64url');
+    assert.equal(doesPushKeyMatchVapidKey(sampleBytes.buffer, sampleB64), true);
+    assert.equal(doesPushKeyMatchVapidKey(otherBytes.buffer, sampleB64), false);
+    assert.equal(doesPushKeyMatchVapidKey(null, sampleB64), true);
   });
 });

@@ -411,7 +411,7 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
       setWebPushCount(typeof data.webPushCount === 'number' ? data.webPushCount : 0);
       setFcmTokens(Array.isArray(data.tokens) ? data.tokens : []);
       if (token) {
-        const pushStatus = await fetchServerPushStatus(token);
+        const pushStatus = await fetchServerPushStatus(token, 'owner');
         if (pushStatus) {
           setCurrentDeviceSubscribed(Boolean(pushStatus.currentDeviceSubscribed));
         }
@@ -448,7 +448,7 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
         setFcmError('Notification permission was blocked by the browser.');
         return;
       }
-      const res = await registerWebPushSubscription(token, webPushPublicKey);
+      const res = await registerWebPushSubscription(token, webPushPublicKey, { scope: 'owner' });
       if (!res.subscribed) {
         setFcmError(res.reason || 'Could not enable browser email alerts.');
         return;
@@ -469,10 +469,14 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
     setFcmSuccess(null);
     setTestingWebPush(true);
     try {
-      const result = await sendServerTestPush(token, {
-        title: 'EduNex Owner Email Alert Test',
-        body: 'Browser push alerts are working for incoming Resend emails.',
-      });
+      const result = await sendServerTestPush(
+        token,
+        {
+          title: 'EduNex Owner Email Alert Test',
+          body: 'Browser push alerts are working for incoming Resend emails.',
+        },
+        'owner'
+      );
       if (!result.ok) {
         setFcmError(result.error || 'Could not send test push alert.');
         return;
@@ -489,7 +493,7 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
     setFcmSuccess(null);
     setDisablingWebPush(true);
     try {
-      await unregisterWebPushSubscription(token);
+      await unregisterWebPushSubscription(token, 'owner');
       setCurrentDeviceSubscribed(false);
       setFcmSuccess('Browser alerts disabled on this device.');
       await loadFcmStatus();
@@ -1018,7 +1022,7 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
                   {webPushConfigured
                     ? currentDeviceSubscribed
                       ? 'This browser is subscribed for Resend email alerts. Send a test notification anytime.'
-                      : 'Receive Resend email alerts directly in this browser without pasting an FCM token.'
+                      : 'Receive Resend email alerts directly in this browser. Once browser notification permission is allowed, EduNex automatically saves and re-saves this device.'
                     : 'Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY on the server to enable browser email alerts.'}
                 </div>
               </div>

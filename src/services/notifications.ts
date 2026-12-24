@@ -34,7 +34,7 @@ export function isEmbeddedIframe(): boolean {
 }
 
 export async function getActiveServiceWorkerRegistration(
-  timeoutMs = 1500
+  timeoutMs = 4000
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
@@ -59,7 +59,7 @@ export async function getNotificationDiagnostics(): Promise<NotificationDiagnost
     typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
   const pushSupported =
     typeof window !== 'undefined' && 'PushManager' in window && serviceWorkerSupported;
-  const reg = serviceWorkerSupported ? await getActiveServiceWorkerRegistration(600) : null;
+  const reg = serviceWorkerSupported ? await getActiveServiceWorkerRegistration(2500) : null;
 
   return {
     permission: getNotificationPermission(),
@@ -177,7 +177,8 @@ export async function syncAppBadge(unreadCount: number): Promise<void> {
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
+  const decode = typeof window !== 'undefined' && typeof window.atob === 'function' ? window.atob.bind(window) : atob;
+  const rawData = decode(base64);
   const buffer = new ArrayBuffer(rawData.length);
   const outputArray = new Uint8Array(buffer);
   for (let i = 0; i < rawData.length; i += 1) {
@@ -186,8 +187,32 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+export type PushScope = 'institute' | 'owner';
+
+export function doesPushKeyMatchVapidKey(
+  existingKey: ArrayBuffer | ArrayBufferView | null | undefined,
+  vapidPublicKey: string
+): boolean {
+  if (!existingKey || !vapidPublicKey) return true;
+  try {
+    const existingBytes =
+      existingKey instanceof ArrayBuffer
+        ? new Uint8Array(existingKey)
+        : new Uint8Array(existingKey.buffer, existingKey.byteOffset, existingKey.byteLength);
+    if (existingBytes.byteLength === 0) return true;
+    const expectedBytes = urlBase64ToUint8Array(vapidPublicKey);
+    if (existingBytes.byteLength !== expectedBytes.byteLength) return false;
+    for (let i = 0; i < existingBytes.byteLength; i += 1) {
+      if (existingBytes[i] !== expectedBytes[i]) return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export async function getCurrentPushEndpoint(): Promise<string | null> {
-  const reg = await getActiveServiceWorkerRegistration(800);
+  const reg = await getActiveServiceWorkerRegistration(2500);
   if (!reg?.pushManager) return null;
   try {
     const existing = await reg.pushManager.getSubscription();
@@ -197,11 +222,32 @@ export async function getCurrentPushEndpoint(): Promise<string | null> {
   }
 }
 
-export async function fetchServerPushStatus(token: string | null): Promise<ServerPushStatus | null> {
+export async function hasMismatchedLocalPushSubscription(
+  vapidPublicKey: string
+): Promise<boolean> {
+  if (!vapidPublicKey) return false;
+  const reg = await getActiveServiceWorkerRegistration(2500);
+  if (!reg?.pushManager) return false;
+  try {
+    const existing = await reg.pushManager.getSubscription();
+    if (!existing) return false;
+    return !doesPushKeyMatchVapidKey(existing.options?.applicationServerKey, vapidPublicKey);
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchServerPushStatus(
+  token: string | null,
+  scope?: PushScope
+): Promise<ServerPushStatus | null> {
   if (!token) return null;
   try {
     const currentEndpoint = await getCurrentPushEndpoint();
-    const qs = currentEndpoint ? `?endpoint=${encodeURIComponent(currentEndpoint)}` : '';
+    const params = new URLSearchParams();
+    if (currentEndpoint) params.set('endpoint', currentEndpoint);
+    if (scope === 'owner') params.set('scope', 'owner');
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await fetch(`/api/notifications/status${qs}`, {
       credentials: 'include',
       headers: { Authorization: `Bearer ${token}` },
@@ -215,21 +261,28 @@ export async function fetchServerPushStatus(token: string | null): Promise<Serve
 
 export async function registerWebPushSubscription(
   token: string,
-  vapidPublicKey: string
-): Promise<{ subscribed: boolean; endpoint?: string; reason?: string }> {
+  vapidPublicKey: string,
+  options?: { scope?: PushScope }
+): Promise<{ subscribed: boolean; endpoint?: string; reason?: string; reSubscribed?: boolean }> {
   if (!token || !vapidPublicKey) {
     return { subscribed: false, reason: 'VAPID public key is not configured on the server.' };
   }
   if (typeof window === 'undefined' || !('PushManager' in window)) {
     return { subscribed: false, reason: 'PushManager is not supported in this browser.' };
   }
-  const reg = await getActiveServiceWorkerRegistration(2500);
+  const reg = await getActiveServiceWorkerRegistration(8000);
   if (!reg?.pushManager) {
     return { subscribed: false, reason: 'Service worker is not active yet.' };
   }
 
   try {
     let sub = await reg.pushManager.getSubscription();
+    let reSubscribed = false;
+    if (sub && !doesPushKeyMatchVapidKey(sub.options?.applicationServerKey, vapidPublicKey)) {
+      await sub.unsubscribe().catch(() => false);
+      sub = null;
+      reSubscribed = true;
+    }
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
@@ -253,14 +306,22 @@ export async function registerWebPushSubscription(
           p256dh: json.keys.p256dh,
           auth: json.keys.auth,
         },
+        ...(options?.scope === 'owner' ? { scope: 'owner' } : {}),
         userAgent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : '',
       }),
     });
-    if (!res.ok) {
-      const errData = (await res.json().catch(() => null)) as { error?: string } | null;
-      return { subscribed: false, reason: errData?.error || 'Could not save device push subscription.' };
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      subscribedCount?: number;
+      error?: string;
+    } | null;
+    if (!res.ok || !data?.ok || Number(data.subscribedCount || 0) <= 0) {
+      return {
+        subscribed: false,
+        reason: data?.error || 'Could not save device push subscription on the server.',
+      };
     }
-    return { subscribed: true, endpoint: json.endpoint };
+    return { subscribed: true, endpoint: json.endpoint, reSubscribed };
   } catch (err) {
     return {
       subscribed: false,
@@ -269,12 +330,15 @@ export async function registerWebPushSubscription(
   }
 }
 
-export async function unregisterWebPushSubscription(token: string): Promise<boolean> {
+export async function unregisterWebPushSubscription(
+  token: string,
+  scope?: PushScope
+): Promise<boolean> {
   try {
-    const reg = await getActiveServiceWorkerRegistration(1200);
+    const reg = await getActiveServiceWorkerRegistration(2500);
     const sub = await reg?.pushManager?.getSubscription();
     const endpoint = sub?.endpoint;
-    if (sub) {
+    if (sub && scope !== 'owner') {
       await sub.unsubscribe().catch(() => false);
     }
     if (endpoint && token) {
@@ -285,7 +349,10 @@ export async function unregisterWebPushSubscription(token: string): Promise<bool
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ endpoint }),
+        body: JSON.stringify({
+          endpoint,
+          ...(scope === 'owner' ? { scope: 'owner' } : {}),
+        }),
       });
     }
     return true;
@@ -296,7 +363,8 @@ export async function unregisterWebPushSubscription(token: string): Promise<bool
 
 export async function sendServerTestPush(
   token: string,
-  payload?: { title?: string; body?: string }
+  payload?: { title?: string; body?: string },
+  scope?: PushScope
 ): Promise<{ ok: boolean; sent: number; error?: string }> {
   try {
     const res = await fetch('/api/notifications/test', {
@@ -306,7 +374,10 @@ export async function sendServerTestPush(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify(payload || {}),
+      body: JSON.stringify({
+        ...(payload || {}),
+        ...(scope === 'owner' ? { scope: 'owner' } : {}),
+      }),
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;

@@ -104,6 +104,7 @@ import {
   dispatchCampusPushNotification,
   fetchServerPushStatus,
   getNotificationDiagnostics,
+  hasMismatchedLocalPushSubscription,
   registerWebPushSubscription,
   requestPushPermission,
   sendServerTestPush,
@@ -1264,31 +1265,88 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    void (async () => {
-      const [diag, srv] = await Promise.all([
-        getNotificationDiagnostics(),
-        authMode === 'server' && isOnline ? fetchServerPushStatus(token) : Promise.resolve(null),
-      ]);
-      if (cancelled) return;
-      setNotificationDiagnostics(diag);
-      setServerPushStatus(srv);
-      if (
-        diag.permission === 'granted' &&
-        srv?.vapidConfigured &&
-        srv.vapidPublicKey &&
-        !srv.currentDeviceSubscribed
-      ) {
-        const reg = await registerWebPushSubscription(token, srv.vapidPublicKey);
-        if (!cancelled && reg.subscribed) {
-          const updated = await fetchServerPushStatus(token);
-          if (!cancelled && updated) setServerPushStatus(updated);
+    let inFlight = false;
+    let lastCheckedAt = 0;
+
+    const syncDevicePush = async (force = false) => {
+      if (cancelled || inFlight) return;
+      const now = Date.now();
+      if (!force && now - lastCheckedAt < 30_000) return;
+      inFlight = true;
+      lastCheckedAt = now;
+      try {
+        const [diag, srv] = await Promise.all([
+          getNotificationDiagnostics(),
+          authMode === 'server' && isOnline ? fetchServerPushStatus(token) : Promise.resolve(null),
+        ]);
+        if (cancelled) return;
+        setNotificationDiagnostics(diag);
+        setServerPushStatus(srv);
+
+        if (
+          authMode === 'server' &&
+          isOnline &&
+          diag.permission === 'granted' &&
+          srv?.vapidConfigured &&
+          srv.vapidPublicKey
+        ) {
+          const keyMismatch = await hasMismatchedLocalPushSubscription(srv.vapidPublicKey);
+          if (cancelled) return;
+
+          if (!srv.currentDeviceSubscribed || keyMismatch) {
+            const reg = await registerWebPushSubscription(token, srv.vapidPublicKey);
+            if (!cancelled && reg.subscribed) {
+              const updated = await fetchServerPushStatus(token);
+              if (!cancelled && updated) setServerPushStatus(updated);
+            }
+          }
+
+          if (isSuperAdmin && user.instituteId !== '__platform_owner__') {
+            const ownerSrv = await fetchServerPushStatus(token, 'owner');
+            if (
+              !cancelled &&
+              ownerSrv?.vapidConfigured &&
+              ownerSrv.vapidPublicKey &&
+              (!ownerSrv.currentDeviceSubscribed || keyMismatch)
+            ) {
+              await registerWebPushSubscription(token, ownerSrv.vapidPublicKey, { scope: 'owner' });
+            }
+          }
         }
+      } finally {
+        inFlight = false;
       }
-    })();
+    };
+
+    void syncDevicePush(true);
+
+    const onOnline = () => {
+      void syncDevicePush(true);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void syncDevicePush(false);
+      }
+    };
+    const onControllerChange = () => {
+      void syncDevicePush(true);
+    };
+
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+    }
+
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      }
     };
-  }, [token, user?.id, user?.instituteId, authMode, isOnline]);
+  }, [token, user?.id, user?.instituteId, authMode, isOnline, isSuperAdmin]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1461,11 +1519,20 @@ export default function App() {
       }
 
       let serverSubscribed = false;
+      let serverReason: string | undefined;
       if (tokenRef.current && authModeRef.current === 'server') {
         const srv = await fetchServerPushStatus(tokenRef.current);
         if (srv?.vapidConfigured && srv.vapidPublicKey) {
           const subRes = await registerWebPushSubscription(tokenRef.current, srv.vapidPublicKey);
           serverSubscribed = subRes.subscribed;
+          if (!subRes.subscribed) {
+            serverReason = subRes.reason;
+          }
+          if (isSuperAdmin && user?.instituteId && user.instituteId !== '__platform_owner__') {
+            await registerWebPushSubscription(tokenRef.current, srv.vapidPublicKey, {
+              scope: 'owner',
+            });
+          }
         }
         const refreshed = await fetchServerPushStatus(tokenRef.current);
         setServerPushStatus(refreshed);
@@ -1481,12 +1548,14 @@ export default function App() {
       showToast(
         serverSubscribed
           ? 'Push notifications enabled for this device.'
+          : serverReason
+          ? `Browser notifications enabled, but server push registration failed: ${serverReason}`
           : 'Browser notifications enabled.'
       );
     } finally {
       setEnablingPush(false);
     }
-  }, [showToast]);
+  }, [showToast, isSuperAdmin, user?.instituteId]);
 
   const handleSendTestAlert = useCallback(async () => {
     setTestingPush(true);

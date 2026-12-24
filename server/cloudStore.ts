@@ -1209,10 +1209,13 @@ async function hydrateFromR2(
 }
 
 export async function loadInstituteSnapshot(
-  instituteId: string
+  instituteId: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<{ bucket: InstituteDataBucket; users: StoredUser[]; versionKey: string } | null> {
+  const forceRefresh = Boolean(options?.forceRefresh);
   const existingCached = instituteCache.get(instituteId);
   if (
+    !forceRefresh &&
     existingCached &&
     (pendingDeferredReceipts.has(instituteId) ||
       Date.now() - existingCached.lastCheckedAt < SNAPSHOT_FRESH_TTL_MS)
@@ -1272,7 +1275,7 @@ export async function loadInstituteSnapshot(
 
     if (getR2Config().isConfigured) {
       try {
-        const reg = await loadR2Registry();
+        const reg = await loadR2Registry(forceRefresh);
         const meta = reg.institutes[instituteId];
         if (meta) {
           const v = meta.versions || DEFAULT_VERSIONS;
@@ -1806,9 +1809,10 @@ export async function listAuditLogs(
 }
 
 export async function listInstitutePushSubscriptions(
-  instituteId: string
+  instituteId: string,
+  forceRefresh = false
 ): Promise<StoredPushSubscription[]> {
-  const snap = await loadInstituteSnapshot(instituteId);
+  const snap = await loadInstituteSnapshot(instituteId, forceRefresh ? { forceRefresh: true } : undefined);
   return snap?.bucket.pushSubscriptions || [];
 }
 
@@ -1821,8 +1825,10 @@ export async function upsertUserPushSubscription(params: {
   userAgent?: string;
 }): Promise<StoredPushSubscription[]> {
   return withInstituteLock(params.instituteId, async () => {
-    const snap = await loadInstituteSnapshot(params.instituteId);
-    if (!snap) return [];
+    const snap = await loadInstituteSnapshot(params.instituteId, { forceRefresh: true });
+    if (!snap) {
+      throw new Error('Institute data could not be loaded; push subscription was not saved.');
+    }
     const prevSubs = [...(snap.bucket.pushSubscriptions || [])];
     const nowIso = new Date().toISOString();
     const existing = prevSubs.find((s) => s.endpoint === params.endpoint);
@@ -1857,7 +1863,7 @@ export async function removeInstitutePushSubscriptions(params: {
 }): Promise<number> {
   if (params.endpoints.length === 0) return 0;
   return withInstituteLock(params.instituteId, async () => {
-    const snap = await loadInstituteSnapshot(params.instituteId);
+    const snap = await loadInstituteSnapshot(params.instituteId, { forceRefresh: true });
     if (!snap) return 0;
     const prevSubs = [...(snap.bucket.pushSubscriptions || [])];
     const endpointSet = new Set(params.endpoints);
