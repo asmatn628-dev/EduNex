@@ -1118,7 +1118,10 @@ export function applyInstituteMutation(
           const limitCheck = canAddNewStudents(
             bucket.institute.subscription,
             bucket.students.length,
-            1
+            1,
+            Date.now(),
+            undefined,
+            bucket.institute.createdAt,
           );
           if (!limitCheck.allowed) {
             throw new Error(

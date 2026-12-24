@@ -91,7 +91,7 @@ function createFixtures(): {
       email: 'office@edunex.edu',
       academicYear: '2026–2027',
       logoUrl: '/icon.svg',
-      createdAt: '2026-09-01T00:00:00.000Z',
+      createdAt: new Date().toISOString(),
     },
     classes: [
       {

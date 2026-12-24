@@ -8,7 +8,6 @@ import {
   Layers,
   Receipt,
   ShieldCheck,
-  Sparkles,
   Wallet,
 } from 'lucide-react';
 import campusHeroBanner from '../assets/images/campus_hero_banner_1797767946228.jpg';
@@ -507,7 +506,7 @@ export const HeroCampus3DStage: React.FC = () => {
                 }`}
               >
                 {view.id === 'overview' && <Layers className="w-3.5 h-3.5" />}
-                {view.id === 'sync' && <Sparkles className="w-3.5 h-3.5" />}
+                {view.id === 'sync' && <Bell className="w-3.5 h-3.5" />}
                 <span>{view.label}</span>
               </button>
             );

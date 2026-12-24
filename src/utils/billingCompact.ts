@@ -335,13 +335,19 @@ export function unpackBillingConfig(
       plans.length === defaults.plans.length &&
       plans.every((pl) => validExpectedIds.has(pl.id));
     const trialDays =
-      typeof c.td === 'number' && Number.isFinite(c.td) && c.td >= 1
+      hasCurrentCatalog &&
+      typeof c.td === 'number' &&
+      Number.isFinite(c.td) &&
+      c.td >= 1
         ? Math.min(365, Math.floor(c.td))
         : defaults.trialDays;
     return {
       currency: 'PKR',
       freeStudentLimit:
-        typeof c.fl === 'number' && Number.isFinite(c.fl) && c.fl > 0
+        hasCurrentCatalog &&
+        typeof c.fl === 'number' &&
+        Number.isFinite(c.fl) &&
+        c.fl > 0
           ? Math.floor(c.fl)
           : defaults.freeStudentLimit,
       trialDays,
@@ -388,11 +394,16 @@ export function unpackBillingConfig(
   return {
     currency: 'PKR',
     freeStudentLimit:
-      typeof legacy.freeStudentLimit === 'number' && legacy.freeStudentLimit > 0
+      legacyHasCurrentCatalog &&
+      typeof legacy.freeStudentLimit === 'number' &&
+      legacy.freeStudentLimit > 0
         ? Math.floor(legacy.freeStudentLimit)
         : defaults.freeStudentLimit,
     trialDays:
-      typeof legacy.trialDays === 'number' && Number.isFinite(legacy.trialDays) && legacy.trialDays >= 1
+      legacyHasCurrentCatalog &&
+      typeof legacy.trialDays === 'number' &&
+      Number.isFinite(legacy.trialDays) &&
+      legacy.trialDays >= 1
         ? Math.min(365, Math.floor(legacy.trialDays))
         : defaults.trialDays,
     plans: legacyHasCurrentCatalog ? legacy.plans! : defaults.plans,

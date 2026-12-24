@@ -513,6 +513,88 @@
   animation: floatZAlt 7.2s ease-in-out infinite;
 }
 
+/* Home 3D Architectural Backdrop & Depth Surfaces */
+.hero-bg-parallax {
+  transform: translate3d(var(--bg-tx, 0px), calc(var(--bg-ty, 0px) + var(--bg-sy, 0px)), 0)
+    scale(1.06);
+  transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.hero-bg-parallax[data-pointer="true"] {
+  transition: transform 140ms linear;
+}
+
+.hero-floor-grid-3d {
+  background-image:
+    linear-gradient(to right, rgba(20, 46, 34, 0.085) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 46, 34, 0.085) 1px, transparent 1px);
+  background-size: 64px 48px;
+  transform: perspective(900px) rotateX(68deg);
+  transform-origin: center bottom;
+  mask-image: radial-gradient(75% 90% at 50% 100%, rgba(0, 0, 0, 0.72), transparent 82%);
+  -webkit-mask-image: radial-gradient(75% 90% at 50% 100%, rgba(0, 0, 0, 0.72), transparent 82%);
+}
+
+@keyframes sunbeamDrift {
+  0%, 100% {
+    opacity: 0.42;
+    transform: translate3d(-2%, 0, 0) rotate(-18deg);
+  }
+  50% {
+    opacity: 0.62;
+    transform: translate3d(2%, -1.5%, 0) rotate(-16deg);
+  }
+}
+
+.hero-light-beam {
+  background: linear-gradient(
+    90deg,
+    rgba(240, 207, 160, 0) 0%,
+    rgba(240, 207, 160, 0.28) 42%,
+    rgba(255, 250, 238, 0.42) 55%,
+    rgba(240, 207, 160, 0) 100%
+  );
+  animation: sunbeamDrift 12s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.glass-architectural-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.glass-portal-card {
+  background: rgba(250, 248, 244, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow:
+    0 24px 48px -16px rgba(6, 18, 12, 0.54),
+    0 6px 16px -8px rgba(6, 18, 12, 0.36),
+    0 1px 0 0 rgba(255, 255, 255, 0.9) inset;
+}
+
+.hero-metrics-glass {
+  background: rgba(250, 248, 244, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow:
+    0 12px 26px -18px rgba(20, 46, 34, 0.28),
+    0 1px 0 0 rgba(255, 255, 255, 0.85) inset;
+}
+
+.ambient-relief-overlay {
+  background:
+    linear-gradient(180deg, #FAF8F4 0%, rgba(250, 248, 244, 0.42) 18%, rgba(250, 248, 244, 0.45) 82%, #FAF8F4 100%);
+}
+
+.portals-gallery-scrim {
+  background:
+    radial-gradient(68% 60% at 50% 35%, rgba(14, 34, 25, 0.42) 0%, rgba(11, 27, 20, 0.82) 100%),
+    linear-gradient(180deg, rgba(14, 34, 25, 0.88) 0%, rgba(14, 34, 25, 0.46) 38%, rgba(11, 27, 20, 0.88) 100%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -543,21 +625,24 @@
   .animate-drawer-up,
   .animate-float-slow,
   .animate-float-mid,
-  .animate-float-alt {
+  .animate-float-alt,
+  .hero-light-beam {
     animation: none !important;
   }
 
   .card-interactive,
   .tilt-3d-surface,
   .tilt-3d-sheen,
-  .depth-button-3d {
+  .depth-button-3d,
+  .hero-bg-parallax {
     transition: none !important;
   }
 
   .card-interactive:hover,
   .tilt-3d-surface,
   .depth-button-3d:hover,
-  .depth-button-3d:active {
+  .depth-button-3d:active,
+  .hero-bg-parallax {
     transform: none !important;
   }
 }

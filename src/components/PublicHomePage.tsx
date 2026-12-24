@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -17,7 +17,9 @@ import {
   Wallet,
   WifiOff,
 } from 'lucide-react';
-import homeHeroBackdrop from '../assets/images/home_hero_backdrop.jpg';
+import home3dHeroBg from '../assets/images/home_3d_hero_bg.jpg';
+import home3dAmbientTexture from '../assets/images/home_3d_ambient_texture.jpg';
+import home3dPortalsBg from '../assets/images/home_3d_portals_bg.jpg';
 import { DepthBevelIcon, HeroCampus3DStage, Tilt3DCard } from './Home3DShowcase';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import type { PublicPageId } from '../utils/publicPages';
@@ -33,6 +35,7 @@ interface PublicHomePageProps {
 
 const FEATURE_GROUPS: Array<{
   id: string;
+  index: string;
   icon: React.FC<{ className?: string }>;
   title: string;
   description: string;
@@ -42,6 +45,7 @@ const FEATURE_GROUPS: Array<{
 }> = [
   {
     id: 'attendance',
+    index: '01',
     icon: CheckSquare,
     title: 'Daily Attendance & Leave Flow',
     description:
@@ -52,6 +56,7 @@ const FEATURE_GROUPS: Array<{
   },
   {
     id: 'fees',
+    index: '02',
     icon: Wallet,
     title: 'Family Fees & Discount Ledgers',
     description:
@@ -62,6 +67,7 @@ const FEATURE_GROUPS: Array<{
   },
   {
     id: 'academics',
+    index: '03',
     icon: BookOpen,
     title: 'Tests, Homework & Report Cards',
     description:
@@ -72,6 +78,7 @@ const FEATURE_GROUPS: Array<{
   },
   {
     id: 'payroll',
+    index: '04',
     icon: CreditCard,
     title: 'Faculty Payroll & Payslips',
     description:
@@ -82,6 +89,7 @@ const FEATURE_GROUPS: Array<{
   },
   {
     id: 'offline',
+    index: '05',
     icon: WifiOff,
     title: 'Offline-First PWA & Push Alerts',
     description:
@@ -92,6 +100,7 @@ const FEATURE_GROUPS: Array<{
   },
   {
     id: 'esheets',
+    index: '06',
     icon: IdCard,
     title: 'ID Cards & Branded E-Sheets',
     description:
@@ -107,7 +116,7 @@ const FeatureMiniDiagram: React.FC<{ id: string }> = ({ id }) => {
     return (
       <div
         aria-hidden="true"
-        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3 grid grid-cols-7 gap-1.5"
+        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/90 p-3 grid grid-cols-7 gap-1.5"
       >
         {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, idx) => (
           <div
@@ -141,7 +150,7 @@ const FeatureMiniDiagram: React.FC<{ id: string }> = ({ id }) => {
     return (
       <div
         aria-hidden="true"
-        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3 flex items-center justify-between gap-3"
+        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/90 p-3 flex items-center justify-between gap-3"
       >
         <div className="flex items-center gap-2">
           <span className="h-7 w-7 rounded-lg bg-[#1B4332] text-[#F0CFA0] inline-flex items-center justify-center">
@@ -162,7 +171,7 @@ const FeatureMiniDiagram: React.FC<{ id: string }> = ({ id }) => {
     return (
       <div
         aria-hidden="true"
-        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3 space-y-2"
+        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/90 p-3 space-y-2"
       >
         <div className="flex items-center justify-between text-[10px] font-semibold text-[#526071]">
           <span>Term Mark Sheet</span>
@@ -183,7 +192,7 @@ const FeatureMiniDiagram: React.FC<{ id: string }> = ({ id }) => {
     return (
       <div
         aria-hidden="true"
-        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3 flex items-center justify-between gap-2"
+        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/90 p-3 flex items-center justify-between gap-2"
       >
         <div className="space-y-0.5">
           <div className="text-[10px] font-semibold text-[#1E293B]">Monthly Payslip</div>
@@ -199,7 +208,7 @@ const FeatureMiniDiagram: React.FC<{ id: string }> = ({ id }) => {
     return (
       <div
         aria-hidden="true"
-        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3 flex items-center gap-2.5"
+        className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/90 p-3 flex items-center gap-2.5"
       >
         <span className="h-8 w-8 rounded-lg bg-[#142E22] text-[#F0CFA0] inline-flex items-center justify-center font-display text-xs font-semibold shrink-0">
           ID
@@ -297,6 +306,82 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
   onOpenEsheets,
   isOnline = true,
 }) => {
+  const heroSectionRef = useRef<HTMLElement>(null);
+  const heroBgRef = useRef<HTMLDivElement>(null);
+  const pointerRafRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const canParallaxRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const fine = window.matchMedia('(hover: hover) and (pointer: fine)');
+
+    const syncCapabilities = () => {
+      canParallaxRef.current = fine.matches && !reduced.matches;
+      if (reduced.matches && heroBgRef.current) {
+        heroBgRef.current.style.setProperty('--bg-tx', '0px');
+        heroBgRef.current.style.setProperty('--bg-ty', '0px');
+        heroBgRef.current.style.setProperty('--bg-sy', '0px');
+      }
+    };
+    syncCapabilities();
+    reduced.addEventListener?.('change', syncCapabilities);
+    fine.addEventListener?.('change', syncCapabilities);
+
+    const handleScroll = () => {
+      if (reduced.matches || !heroSectionRef.current || !heroBgRef.current) return;
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const heroEl = heroSectionRef.current;
+        const bgEl = heroBgRef.current;
+        if (!heroEl || !bgEl) return;
+        const rect = heroEl.getBoundingClientRect();
+        if (rect.bottom < -120) return;
+        const offset = Math.max(-40, Math.min(72, -rect.top * 0.12));
+        bgEl.style.setProperty('--bg-sy', `${offset.toFixed(1)}px`);
+      });
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      reduced.removeEventListener?.('change', syncCapabilities);
+      fine.removeEventListener?.('change', syncCapabilities);
+      window.removeEventListener('scroll', handleScroll);
+      if (pointerRafRef.current !== null) cancelAnimationFrame(pointerRafRef.current);
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
+
+  const handleHeroPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    if (!canParallaxRef.current || !heroSectionRef.current || !heroBgRef.current) return;
+    const rect = heroSectionRef.current.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = (e.clientX - rect.left) / rect.width - 0.5;
+    const ny = (e.clientY - rect.top) / rect.height - 0.5;
+    const tx = -nx * 18;
+    const ty = -ny * 12;
+
+    if (pointerRafRef.current !== null) cancelAnimationFrame(pointerRafRef.current);
+    pointerRafRef.current = requestAnimationFrame(() => {
+      const bg = heroBgRef.current;
+      if (!bg) return;
+      bg.dataset.pointer = 'true';
+      bg.style.setProperty('--bg-tx', `${tx.toFixed(1)}px`);
+      bg.style.setProperty('--bg-ty', `${ty.toFixed(1)}px`);
+    });
+  }, []);
+
+  const handleHeroPointerLeave = useCallback(() => {
+    if (pointerRafRef.current !== null) cancelAnimationFrame(pointerRafRef.current);
+    const bg = heroBgRef.current;
+    if (!bg) return;
+    bg.dataset.pointer = 'false';
+    bg.style.setProperty('--bg-tx', '0px');
+    bg.style.setProperty('--bg-ty', '0px');
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col overflow-x-clip">
       <PublicSiteHeader
@@ -307,19 +392,43 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
       />
 
       <main className="flex-1">
-        {/* Executive 3D Studio Hero Section with Architectural Backdrop */}
-        <section className="relative border-b border-[#E5DFD3] bg-[#FAF8F4] overflow-hidden">
-          {/* Generated 3D sunlit architectural plaster & botanical courtyard backdrop */}
-          <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
-            <img
-              src={homeHeroBackdrop}
-              alt=""
-              className="w-full h-full object-cover object-center opacity-85 scale-[1.02]"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#FAF8F4]/92 via-[#FAF8F4]/65 to-[#FAF8F4]/30" />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4]/65 via-transparent to-[#FAF8F4]/90" />
-            <div className="absolute inset-0 hero-radial-wash opacity-80" />
+        {/* Executive 3D Studio Hero with Sunlit Architectural Parallax Courtyard */}
+        <section
+          ref={heroSectionRef}
+          onPointerMove={handleHeroPointerMove}
+          onPointerLeave={handleHeroPointerLeave}
+          className="relative border-b border-[#E5DFD3] bg-[#EAE4D7] overflow-hidden"
+        >
+          {/* Multi-layer 3D architectural background (zero-rerender parallax) */}
+          <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none overflow-hidden">
+            <div
+              ref={heroBgRef}
+              data-pointer="false"
+              className="hero-bg-parallax absolute inset-0"
+            >
+              <img
+                src={home3dHeroBg}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-[70%_45%]"
+              />
+            </div>
+
+            {/* Subtle volumetric morning sunlight shaft sweeping across the arches */}
+            <div className="hero-light-beam absolute -top-24 left-[36%] h-[160%] w-[220px] sm:w-[320px]" />
+
+            {/* Receding 3D perspective architectural floor grid for spatial depth */}
+            <div className="hero-floor-grid-3d hidden sm:block absolute left-0 right-0 bottom-0 h-[44%]" />
+
+            {/* Mobile full-bleed calm readability wash */}
+            <div className="absolute inset-0 bg-[#FAF8F4]/75 sm:hidden" />
+
+            {/* Measured warm-ivory readability scrims: crisp typography left, vibrant 3D arches right */}
+            <div className="hidden sm:block absolute inset-0 bg-gradient-to-r from-[#FAF8F4]/95 via-[#FAF8F4]/70 to-[#FAF8F4]/15" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4]/50 via-transparent to-[#FAF8F4]/60" />
+            <div className="absolute inset-0 hero-radial-wash opacity-70" />
           </div>
+
           <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16 lg:py-22 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             <div className="lg:col-span-5 space-y-6">
               <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
@@ -330,7 +439,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 Every register, fee voucher, and report card — in one calm campus workspace.
               </h1>
 
-              <p className="text-base sm:text-lg text-[#526071] leading-relaxed max-w-xl">
+              <p className="text-base sm:text-lg text-[#334155] leading-relaxed max-w-xl">
                 EduNex unites principals, teachers, parents, and students in a fast, offline-ready platform for daily attendance, sibling fee ledgers, grades, payroll, ID cards, and instant push alerts.
               </p>
 
@@ -338,7 +447,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('login')}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] px-6 py-3.5 text-sm font-semibold depth-button-3d min-h-[48px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] px-6 py-3.5 text-sm font-semibold depth-button-3d min-h-[48px] whitespace-nowrap cursor-pointer"
                 >
                   <span>Sign In to Your Portal</span>
                   <ArrowRight className="w-4 h-4" />
@@ -346,30 +455,30 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('plans')}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-[#FFFFFF] hover:bg-[#F3EFE6] text-[#1B4332] px-6 py-3.5 text-sm font-semibold depth-shadow-card min-h-[48px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white/95 backdrop-blur-md hover:bg-[#F3EFE6] text-[#1B4332] px-6 py-3.5 text-sm font-semibold depth-shadow-card min-h-[48px] whitespace-nowrap cursor-pointer"
                 >
                   <span>View Plans</span>
                 </button>
               </div>
 
-              <div className="pt-5 border-t border-[#E5DFD3] grid grid-cols-3 gap-4 sm:gap-5 text-xs">
-                <div>
-                  <div className="font-display text-xl sm:text-2xl font-semibold text-[#1B4332] tabular-nums">
+              <div className="rounded-2xl border border-[#142E22]/15 bg-[#FAF8F4]/90 backdrop-blur-md shadow-[0_14px_30px_-16px_rgba(20,46,34,0.28)] px-4 py-4 sm:px-5 grid grid-cols-3 gap-3 sm:gap-5 text-xs">
+                <div className="min-w-0">
+                  <div className="font-display text-lg sm:text-xl font-semibold text-[#1B4332] tabular-nums leading-tight">
                     4 Portals
                   </div>
-                  <div className="text-[#526071] mt-0.5">Admin, Staff, Parent, Student</div>
+                  <div className="text-[#475569] mt-1 leading-snug">Admin, Staff, Parent, Student</div>
                 </div>
-                <div>
-                  <div className="font-display text-xl sm:text-2xl font-semibold text-[#1B4332]">
+                <div className="min-w-0">
+                  <div className="font-display text-lg sm:text-xl font-semibold text-[#1B4332] leading-tight">
                     Offline Ready
                   </div>
-                  <div className="text-[#526071] mt-0.5">Auto-syncs on reconnect</div>
+                  <div className="text-[#475569] mt-1 leading-snug">Auto-syncs on reconnect</div>
                 </div>
-                <div>
-                  <div className="font-display text-xl sm:text-2xl font-semibold text-[#1B4332]">
+                <div className="min-w-0">
+                  <div className="font-display text-lg sm:text-xl font-semibold text-[#1B4332] leading-tight">
                     Isolated Data
                   </div>
-                  <div className="text-[#526071] mt-0.5">Strict role-based access</div>
+                  <div className="text-[#475569] mt-1 leading-snug">Strict role-based access</div>
                 </div>
               </div>
             </div>
@@ -381,7 +490,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
         </section>
 
         {/* Architectural Capability Strip */}
-        <section className="border-b border-[#E5DFD3] bg-[#FFFFFF]">
+        <section className="relative border-b border-[#E5DFD3] bg-[#FFFFFF]/95 backdrop-blur-md">
           <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             {TRUST_SIGNALS.map((item) => {
               const Icon = item.icon;
@@ -398,94 +507,116 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
           </div>
         </section>
 
-        {/* 3D Max Feature Suite Bento Grid */}
-        <section
-          id="features"
-          className="scroll-mt-20 max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-10"
-        >
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div className="max-w-2xl space-y-3">
-              <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
-                Complete Campus Suite
-              </p>
-              <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22] leading-tight text-balance">
-                Everything your office, teachers, and parents rely on — without switching apps.
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('plans')}
-              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1B4332] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>Compare Plans</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+        {/* 3D Max Feature Suite Bento Grid over Sculpted Architectural Relief */}
+        <section id="features" className="relative scroll-mt-20 overflow-hidden bg-[#FAF8F4]">
+          <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+            <img
+              src={home3dAmbientTexture}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center opacity-75"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4] via-[#FAF8F4]/35 to-[#FAF8F4]" />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-            {FEATURE_GROUPS.map((feature) => {
-              const isWide = feature.span === 'wide';
-              return (
-                <Tilt3DCard
-                  key={feature.id}
-                  maxTilt={isWide ? 4 : 5.5}
-                  className={`rounded-2xl border border-[#E5DFD3] bg-[#FFFFFF] p-6 flex flex-col justify-between gap-5 depth-shadow-card hover:border-[#C7BFA9] ${
-                    isWide ? 'lg:col-span-2' : 'lg:col-span-1'
-                  }`}
-                >
-                  <div className="space-y-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <DepthBevelIcon
-                        icon={feature.icon}
-                        tone={feature.tone === 'gold' ? 'gold' : 'forest'}
-                      />
-                      <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[#64748B]">
-                        Module
-                      </span>
+          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-10">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div className="max-w-2xl space-y-3">
+                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
+                  Complete Campus Suite
+                </p>
+                <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22] leading-tight text-balance">
+                  Everything your office, teachers, and parents rely on — without switching apps.
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('plans')}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1B4332] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Compare Plans</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+              {FEATURE_GROUPS.map((feature) => {
+                const isWide = feature.span === 'wide';
+                return (
+                  <Tilt3DCard
+                    key={feature.id}
+                    maxTilt={isWide ? 4 : 5.5}
+                    className={`rounded-2xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-6 flex flex-col justify-between gap-5 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)] hover:border-[#B9B09E] ${
+                      isWide ? 'lg:col-span-2' : 'lg:col-span-1'
+                    }`}
+                  >
+                    <div className="space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <DepthBevelIcon
+                          icon={feature.icon}
+                          tone={feature.tone === 'gold' ? 'gold' : 'forest'}
+                        />
+                        <span className="font-mono text-xs font-semibold tabular-nums text-[#64748B]">
+                          {feature.index}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        <h3 className="font-display text-xl font-semibold text-[#1E293B]">
+                          {feature.title}
+                        </h3>
+                        <p className="text-sm text-[#526071] leading-relaxed">
+                          {feature.description}
+                        </p>
+                      </div>
+
+                      <FeatureMiniDiagram id={feature.id} />
                     </div>
 
-                    <div className="space-y-2">
-                      <h3 className="font-display text-xl font-semibold text-[#1E293B]">
-                        {feature.title}
-                      </h3>
-                      <p className="text-sm text-[#526071] leading-relaxed">
-                        {feature.description}
-                      </p>
-                    </div>
-
-                    <FeatureMiniDiagram id={feature.id} />
-                  </div>
-
-                  <ul className="space-y-1.5 pt-4 border-t border-[#E5DFD3] text-xs text-[#334155]">
-                    {feature.highlights.map((h) => (
-                      <li key={h} className="flex items-center gap-2">
-                        <Check className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
-                        <span>{h}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </Tilt3DCard>
-              );
-            })}
+                    <ul className="space-y-1.5 pt-4 border-t border-[#E5DFD3] text-xs text-[#334155]">
+                      {feature.highlights.map((h) => (
+                        <li key={h} className="flex items-center gap-2">
+                          <Check className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+                          <span>{h}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </Tilt3DCard>
+                );
+              })}
+            </div>
           </div>
         </section>
 
-        {/* Dedicated Role Portals 3D Deck */}
-        <section id="portals" className="scroll-mt-20 border-t border-b border-[#E5DFD3] bg-[#FFFFFF]">
-          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-10">
+        {/* Dedicated Role Portals 3D Deck inside Forest Colonnade Gallery */}
+        <section
+          id="portals"
+          className="relative scroll-mt-20 border-t border-b border-[#142E22]/30 bg-[#10261C] text-[#FAF8F4] overflow-hidden"
+        >
+          <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+            <img
+              src={home3dPortalsBg}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center opacity-90"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#0E2219]/85 via-[#0E2219]/45 to-[#0B1B14]/88" />
+          </div>
+
+          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-16 sm:py-22 space-y-10">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div className="max-w-2xl space-y-2.5">
-                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
+                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F0CFA0]">
                   Four Tailored Portals
                 </p>
-                <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22] leading-tight">
+                <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white leading-tight text-balance">
                   Choose your role to sign in immediately.
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('login')}
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1B4332] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#F0CFA0] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Open Portal Sign In</span>
                 <ArrowRight className="w-4 h-4" />
@@ -497,7 +628,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 <Tilt3DCard
                   key={role.id}
                   maxTilt={6}
-                  className="rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 flex flex-col justify-between gap-6 depth-shadow-card hover:border-[#C7BFA9]"
+                  className="rounded-2xl border border-[#F0CFA0]/30 bg-[#FAF8F4]/95 backdrop-blur-md shadow-[0_24px_48px_-16px_rgba(6,18,12,0.58),0_6px_16px_-8px_rgba(6,18,12,0.36)] p-6 flex flex-col justify-between gap-6 text-[#1E293B] hover:border-[#F0CFA0]/70"
                 >
                   <div className="space-y-3.5">
                     <DepthBevelIcon
@@ -505,10 +636,10 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                       tone={role.id === 'admin' ? 'gold' : 'forest'}
                     />
                     <div>
-                      <h3 className="font-display text-xl font-semibold text-[#1E293B]">
+                      <h3 className="font-display text-xl font-semibold text-[#142E22]">
                         {role.title}
                       </h3>
-                      <p className="text-xs text-[#526071] mt-1 leading-relaxed">
+                      <p className="text-xs text-[#475569] mt-1 leading-relaxed">
                         {role.subtitle}
                       </p>
                     </div>
@@ -525,7 +656,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('login', { role: role.id })}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#1B4332]/25 bg-white hover:bg-[#1B4332] hover:text-white text-[#1B4332] py-2.5 px-3 text-xs font-semibold transition-colors min-h-[42px] cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#1B4332]/25 bg-white hover:bg-[#1B4332] hover:text-white text-[#1B4332] py-2.5 px-3 text-xs font-semibold transition-colors min-h-[42px] whitespace-nowrap cursor-pointer"
                   >
                     <span>Sign in as {role.title.split(' ')[0]}</span>
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -536,101 +667,128 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
           </div>
         </section>
 
-        {/* Elevated Isometric Onboarding Timeline */}
-        <section className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-10">
-          <div className="max-w-xl space-y-2.5">
-            <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
-              Simple Onboarding
-            </p>
-            <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22]">
-              From zero to a running school portal in minutes.
-            </h2>
+        {/* Elevated Isometric Onboarding Timeline & Conversion Zone */}
+        <section className="relative bg-[#FAF8F4] overflow-hidden">
+          <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+            <img
+              src={home3dAmbientTexture}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center opacity-55 scale-x-[-1] scale-y-[-1]"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4] via-[#FAF8F4]/35 to-[#FAF8F4]" />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {WORKFLOW_HIGHLIGHTS.map((item) => (
-              <Tilt3DCard
-                key={item.step}
-                maxTilt={4.5}
-                className="rounded-2xl border border-[#E5DFD3] bg-[#FFFFFF] p-6 space-y-3 depth-shadow-card"
-              >
-                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl depth-bevel-green font-mono text-xs font-semibold text-[#F0CFA0] tabular-nums">
-                  {item.step}
-                </div>
-                <h3 className="font-display text-xl font-semibold text-[#1E293B]">
-                  {item.title}
-                </h3>
-                <p className="text-sm text-[#526071] leading-relaxed">{item.text}</p>
-              </Tilt3DCard>
-            ))}
-          </div>
-        </section>
-
-        {/* Free Printable E-Sheets + Final 3D Layered Conversion Slab */}
-        <section className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 pb-16 sm:pb-20 space-y-6">
-          {onOpenEsheets && (
-            <Tilt3DCard
-              maxTilt={3}
-              className="rounded-2xl border border-[#E5DFD3] bg-[#FFFFFF] p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-5 depth-shadow-card"
-            >
-              <div className="space-y-1.5 max-w-2xl">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332]">
-                  <FileText className="w-4 h-4" />
-                  <span>Free Public Resource</span>
-                </div>
-                <h3 className="font-display text-2xl font-semibold text-[#1E293B]">
-                  Customize &amp; download printable E-Sheets with your school name.
-                </h3>
-                <p className="text-sm text-[#526071]">
-                  Pick your colors, add your institution header, and download ready-to-print practice PDFs instantly — no account required.
+          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 space-y-12">
+            <div className="space-y-10">
+              <div className="max-w-xl space-y-2.5">
+                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#1B4332]">
+                  Simple Onboarding
                 </p>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenEsheets}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white text-[#1B4332] px-5 py-3 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[46px] cursor-pointer"
-              >
-                <span>Open E-Sheets</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </Tilt3DCard>
-          )}
-
-          <div className="stage-3d relative">
-            <Tilt3DCard
-              dark
-              maxTilt={3}
-              className="relative rounded-3xl border border-[#F0CFA0]/25 bg-gradient-to-br from-[#1B4332] via-[#142E22] to-[#0E2219] text-[#FAF8F4] px-6 py-10 sm:px-12 sm:py-14 flex flex-col lg:flex-row lg:items-center justify-between gap-8 depth-shadow-stage"
-            >
-              <div className="space-y-3 max-w-2xl">
-                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F0CFA0]">
-                  Start Today
-                </p>
-                <h2 className="font-display text-3xl sm:text-4xl font-semibold text-white leading-tight text-balance">
-                  Ready to bring every classroom, voucher, and parent onto EduNex?
+                <h2 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#142E22]">
+                  From zero to a running school portal in minutes.
                 </h2>
-                <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
-                  Sign in to your school portal from any phone or desktop — or explore flexible plans built for growing campuses.
-                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('login')}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#FAF8F4] hover:bg-white text-[#142E22] px-6 py-3.5 text-sm font-semibold transition-colors min-h-[48px] shadow-md cursor-pointer"
-                >
-                  <span>Sign In Now</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('plans')}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#F0CFA0]/40 hover:bg-white/10 text-white px-6 py-3.5 text-sm font-semibold transition-colors min-h-[48px] cursor-pointer"
-                >
-                  <span>Explore Plans</span>
-                </button>
+
+              <div className="relative grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div
+                  aria-hidden="true"
+                  className="hidden md:block absolute top-11 left-[12%] right-[12%] h-px bg-gradient-to-r from-[#1B4332]/25 via-[#1B4332]/45 to-[#1B4332]/25"
+                />
+                {WORKFLOW_HIGHLIGHTS.map((item) => (
+                  <Tilt3DCard
+                    key={item.step}
+                    maxTilt={4.5}
+                    className="rounded-2xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-6 space-y-3 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
+                  >
+                    <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl depth-bevel-green font-mono text-xs font-semibold text-[#F0CFA0] tabular-nums">
+                      {item.step}
+                    </div>
+                    <h3 className="font-display text-xl font-semibold text-[#1E293B]">
+                      {item.title}
+                    </h3>
+                    <p className="text-sm text-[#526071] leading-relaxed">{item.text}</p>
+                  </Tilt3DCard>
+                ))}
               </div>
-            </Tilt3DCard>
+            </div>
+
+            <div className="space-y-6">
+              {onOpenEsheets && (
+                <Tilt3DCard
+                  maxTilt={3}
+                  className="rounded-2xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
+                >
+                  <div className="space-y-1.5 max-w-2xl">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332]">
+                      <FileText className="w-4 h-4" />
+                      <span>Free Public Resource</span>
+                    </div>
+                    <h3 className="font-display text-2xl font-semibold text-[#1E293B]">
+                      Customize &amp; download printable E-Sheets with your school name.
+                    </h3>
+                    <p className="text-sm text-[#526071]">
+                      Pick your colors, add your institution header, and download ready-to-print practice PDFs instantly — no account required.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenEsheets}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white text-[#1B4332] px-5 py-3 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[46px] cursor-pointer"
+                  >
+                    <span>Open E-Sheets</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </Tilt3DCard>
+              )}
+
+              <div className="stage-3d relative">
+                <Tilt3DCard
+                  dark
+                  maxTilt={3}
+                  className="relative overflow-hidden rounded-3xl border border-[#F0CFA0]/28 bg-[#10261C] text-[#FAF8F4] px-6 py-10 sm:px-12 sm:py-14 flex flex-col lg:flex-row lg:items-center justify-between gap-8 depth-shadow-stage"
+                >
+                  <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+                    <img
+                      src={home3dPortalsBg}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-bottom opacity-35"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-br from-[#1B4332]/92 via-[#142E22]/86 to-[#0E2219]/95" />
+                  </div>
+
+                  <div className="relative space-y-3 max-w-2xl">
+                    <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F0CFA0]">
+                      Start Today
+                    </p>
+                    <h2 className="font-display text-3xl sm:text-4xl font-semibold text-white leading-tight text-balance">
+                      Ready to bring every classroom, voucher, and parent onto EduNex?
+                    </h2>
+                    <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
+                      Sign in to your school portal from any phone or desktop — or explore flexible plans built for growing campuses.
+                    </p>
+                  </div>
+                  <div className="relative flex flex-wrap items-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('login')}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#FAF8F4] hover:bg-white text-[#142E22] px-6 py-3.5 text-sm font-semibold transition-colors min-h-[48px] shadow-md whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Sign In Now</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('plans')}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#F0CFA0]/45 hover:bg-white/10 text-white px-6 py-3.5 text-sm font-semibold transition-colors min-h-[48px] whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Explore Plans</span>
+                    </button>
+                  </div>
+                </Tilt3DCard>
+              </div>
+            </div>
           </div>
         </section>
       </main>

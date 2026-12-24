@@ -140,12 +140,26 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
             <PWAInstallButton compact />
           </div>
           <a
+            href={PUBLIC_PAGE_PATHS.plans}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('plans');
+            }}
+            className={`md:hidden text-xs font-semibold px-2 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              activePage === 'plans'
+                ? 'text-[#1B4332] bg-[#E8EFEA]'
+                : 'text-[#526071] hover:bg-[#EFECE4]'
+            }`}
+          >
+            Plans
+          </a>
+          <a
             href={PUBLIC_PAGE_PATHS.login}
             onClick={(e) => {
               e.preventDefault();
               onNavigate('login');
             }}
-            className={`text-xs sm:text-sm font-semibold px-3 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            className={`text-xs sm:text-sm font-semibold px-2.5 sm:px-3 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
               activePage === 'login'
                 ? 'text-[#1B4332] bg-[#E8EFEA]'
                 : 'text-[#1E293B] hover:bg-[#EFECE4]'
@@ -159,7 +173,7 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
               e.preventDefault();
               onNavigate('create');
             }}
-            className="text-xs sm:text-sm font-semibold px-3.5 sm:px-4 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] transition-colors whitespace-nowrap shrink-0"
+            className="text-xs sm:text-sm font-semibold px-3 sm:px-4 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] transition-colors whitespace-nowrap shrink-0"
           >
             Create Campus
           </a>

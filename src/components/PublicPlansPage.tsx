@@ -10,9 +10,12 @@ import {
   Palette,
   ScanLine,
   ShieldCheck,
-  Sparkles,
+  TrendingUp,
   Users,
 } from 'lucide-react';
+import home3dHeroBg from '../assets/images/home_3d_hero_bg.jpg';
+import home3dAmbientTexture from '../assets/images/home_3d_ambient_texture.jpg';
+import home3dPortalsBg from '../assets/images/home_3d_portals_bg.jpg';
 import { DepthBevelIcon, Tilt3DCard } from './Home3DShowcase';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import type { PublicPageId } from '../utils/publicPages';
@@ -71,6 +74,9 @@ function computeSavingsPct(plan: BasePlanConfig, cycle: TermCycle): number {
 function formatPerStudentLabel(monthlyEq: number, limit: number | null): string {
   if (!limit || limit <= 0 || monthlyEq <= 0) return '';
   const perStudent = monthlyEq / limit;
+  if (perStudent < 5) {
+    return `~Rs ${perStudent.toFixed(2).replace(/\.?0+$/, '')} / student / mo`;
+  }
   if (perStudent < 10) {
     return `~Rs ${perStudent.toFixed(1).replace(/\.0$/, '')} / student / mo`;
   }
@@ -150,8 +156,17 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
 
       <main className="flex-1">
         {/* 3D Architectural Plans Hero */}
-        <section className="relative border-b border-[#E5DFD3] iso-grid-bg overflow-x-clip">
-          <div aria-hidden="true" className="absolute inset-0 hero-radial-wash pointer-events-none" />
+        <section className="relative border-b border-[#E5DFD3] bg-[#EAE4D7] overflow-hidden">
+          <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+            <img
+              src={home3dHeroBg}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-[72%_40%] opacity-85"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#FAF8F4]/95 via-[#FAF8F4]/80 to-[#FAF8F4]/50" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4]/60 via-transparent to-[#FAF8F4]/85" />
+          </div>
           <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-14 lg:py-16 space-y-8">
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8">
               <div className="max-w-2xl space-y-4">
@@ -224,7 +239,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
             {/* Easy Interactive Campus Size Selector */}
             <Tilt3DCard
               maxTilt={2}
-              className="rounded-3xl border border-[#E5DFD3] bg-[#FFFFFF] p-5 sm:p-6 depth-shadow-card"
+              className="rounded-3xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-5 sm:p-6 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
             >
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                 <div className="space-y-3 flex-1">
@@ -298,18 +313,37 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
           </div>
         </section>
 
-        {/* 7-Day Trial Featured 3D Slab + 5 Student Tier Cards */}
-        <section className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16 space-y-8">
+        {/* 7-Day Trial Featured 3D Slab + 5 Student Tier Cards over Sculpted Relief */}
+        <section className="relative bg-[#FAF8F4] overflow-hidden">
+          <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+            <img
+              src={home3dAmbientTexture}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center opacity-60"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4] via-[#FAF8F4]/35 to-[#FAF8F4]" />
+          </div>
+          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16 space-y-8">
           <div className="stage-3d">
             <Tilt3DCard
               dark
               maxTilt={2.5}
-              className="rounded-3xl border border-[#F0CFA0]/30 bg-gradient-to-br from-[#1B4332] via-[#142E22] to-[#0E2219] text-[#FAF8F4] p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 depth-shadow-stage"
+              className="relative overflow-hidden rounded-3xl border border-[#F0CFA0]/30 bg-[#10261C] text-[#FAF8F4] p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 depth-shadow-stage"
             >
-              <div className="space-y-2.5 max-w-2xl">
+              <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+                <img
+                  src={home3dPortalsBg}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover object-center opacity-35"
+                />
+                <div className="absolute inset-0 bg-gradient-to-br from-[#1B4332]/90 via-[#142E22]/85 to-[#0E2219]/95" />
+              </div>
+              <div className="relative space-y-2.5 max-w-2xl">
                 <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-[#F0CFA0] uppercase tracking-wider">
                   <CalendarDays className="w-4 h-4" />
-                  <span>{trialPlan.name}</span>
+                  <span>Free Trial</span>
                   <span className="text-white/35">·</span>
                   <span className="tabular-nums">Up to {trialLimit} Students</span>
                   <span className="text-white/35">·</span>
@@ -322,7 +356,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                   {trialPlan.tagline}. Explore daily attendance, sibling fee ledgers, class tests, homework, and parent/student portals. After {trialDays} days, upgrade to a student plan to continue.
                 </p>
               </div>
-              <div className="flex flex-col sm:flex-row md:flex-col items-stretch sm:items-center md:items-end gap-2.5 shrink-0">
+              <div className="relative flex flex-col sm:flex-row md:flex-col items-stretch sm:items-center md:items-end gap-2.5 shrink-0">
                 <div className="font-display text-3xl font-semibold text-white tabular-nums md:text-right">
                   Rs 0
                 </div>
@@ -464,8 +498,9 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
           </div>
 
           <p className="text-xs text-[#526071] text-center">
-            All plan prices, student caps, and trial durations are configurable live by the platform owner.
+            All prices are shown in PKR. Upgrade your student tier anytime with zero data loss.
           </p>
+          </div>
         </section>
 
         {/* Optional Add-Ons 3D Deck */}
@@ -672,7 +707,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
             {[
               { icon: CreditCard, title: 'Local PKR Payments', desc: 'JazzCash, EasyPaisa, or Bank Transfer' },
               { icon: ShieldCheck, title: 'Isolated Workspaces', desc: 'Private data per school and role' },
-              { icon: Sparkles, title: 'Safe Upgrades', desc: 'Zero data loss when scaling tiers' },
+              { icon: TrendingUp, title: 'Safe Upgrades', desc: 'Zero data loss when scaling tiers' },
             ].map((item) => (
               <div
                 key={item.title}
@@ -712,9 +747,18 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
             <Tilt3DCard
               dark
               maxTilt={3}
-              className="rounded-3xl border border-[#F0CFA0]/25 bg-gradient-to-br from-[#1B4332] via-[#142E22] to-[#0E2219] text-[#FAF8F4] p-8 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6 depth-shadow-stage"
+              className="relative overflow-hidden rounded-3xl border border-[#F0CFA0]/25 bg-[#10261C] text-[#FAF8F4] p-8 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6 depth-shadow-stage"
             >
-              <div className="space-y-2 max-w-xl">
+              <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+                <img
+                  src={home3dPortalsBg}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover object-bottom opacity-35"
+                />
+                <div className="absolute inset-0 bg-gradient-to-br from-[#1B4332]/90 via-[#142E22]/85 to-[#0E2219]/95" />
+              </div>
+              <div className="relative space-y-2 max-w-xl">
                 <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white">
                   Ready to start your {trialDays}-day free trial?
                 </h2>
@@ -722,7 +766,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                   Create your campus workspace in minutes with up to {trialLimit} active students, or sign in to manage an existing plan.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <div className="relative flex flex-wrap items-center gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={() => onNavigate('create')}

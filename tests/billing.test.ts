@@ -1083,3 +1083,116 @@ test('owner can edit trial days, trial student limit, and tier prices; expired t
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('legacy 4-plan configs with 50-student limit migrate to 10-student / 7-day trial and expired legacy trials block UPSERT_STUDENT', async () => {
+  // 1. Legacy compact 4-plan payload with freeStudentLimit: 50 and trialDays: 30
+  const unpackedCompact = unpackBillingConfig({
+    fl: 50,
+    td: 30,
+    p: [
+      ['F', 'Free', 'Old free tier', 50, [0, 0, 0], []],
+      ['3', 'Standard', 'Old standard', 350, [3000, 5400, 9600], []],
+    ],
+    sm: [],
+    ai: [],
+    pd: ['Pro Design', '', [1500, 2700, 4800], []],
+    pa: [],
+    u: '2026-01-01T00:00:00.000Z',
+  });
+  assert.equal(unpackedCompact.freeStudentLimit, 10);
+  assert.equal(unpackedCompact.trialDays, 7);
+  assert.equal(unpackedCompact.plans.find((p) => p.id === 'free')?.studentLimit, 10);
+
+  // 2. Legacy verbose payload with freeStudentLimit: 50 and missing new tier IDs
+  const unpackedVerbose = unpackBillingConfig({
+    ...DEFAULT_PLATFORM_BILLING_CONFIG,
+    freeStudentLimit: 50,
+    trialDays: 30,
+    plans: DEFAULT_PLATFORM_BILLING_CONFIG.plans.slice(0, 2),
+  });
+  assert.equal(unpackedVerbose.freeStudentLimit, 10);
+  assert.equal(unpackedVerbose.trialDays, 7);
+
+  // 3. Mutation layer blocks creating student #2 on a legacy free institute (>7 days old) without explicit expiresAt
+  const { applyInstituteMutation } = await import('../server/mutations.ts');
+  const instituteId = 'inst-legacy-trial-expired';
+  const adminUser = {
+    id: 'usr-legacy-admin',
+    instituteId,
+    displayName: 'Principal',
+    email: 'principal@legacytrial.edu',
+    phone: '+923001112233',
+    passwordHash: 'hash',
+    role: 'admin' as const,
+    linkedStudentIds: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  const bucket = {
+    institute: {
+      id: instituteId,
+      name: 'Legacy Trial School',
+      code: 'LT-100',
+      tagline: 'Test',
+      address: 'Main Rd',
+      phone: '+923001112233',
+      email: 'principal@legacytrial.edu',
+      academicYear: '2026-2027',
+      logoUrl: '',
+      createdAt: '2026-01-01T00:00:00.000Z', // Well past 7-day trial
+      subscription: normalizeSubscription({
+        planId: 'free',
+        studentLimit: 10,
+        expiresAt: null,
+      }),
+    },
+    classes: [
+      {
+        id: 'cls-1',
+        instituteId,
+        name: 'Grade 1',
+        gradeLevel: '1',
+        section: 'A',
+        classTeacherId: '',
+        room: '101',
+        subjects: [],
+        capacity: 100,
+        academicYear: '2026-2027',
+      },
+    ],
+    teachers: [],
+    students: [],
+    attendance: [],
+    grades: [],
+    homework: [],
+    announcements: [],
+    fees: [],
+    payroll: [],
+    teacherAttendance: [],
+    processedMutationIds: [],
+    calendarEvents: [],
+    timetable: [],
+    leaveRequests: [],
+    subjects: [],
+    classTests: [],
+  };
+
+  assert.throws(
+    () =>
+      applyInstituteMutation(bucket, adminUser, {
+        mutationId: 'm-legacy-expired-1',
+        type: 'UPSERT_STUDENT',
+        payload: {
+          id: 'stu-1',
+          fullName: 'First Student',
+          classId: 'cls-1',
+          rollNo: '1',
+          guardianName: 'Guardian',
+          guardianPhone: '+923009999999',
+        },
+        queuedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    /trial|expired|plan/i,
+  );
+  assert.equal(bucket.students.length, 0);
+});
+

@@ -145,11 +145,17 @@ function sanitizeLoadedConfig(raw: PlatformBillingConfig): PlatformBillingConfig
   return {
     currency: 'PKR',
     freeStudentLimit:
-      typeof raw.freeStudentLimit === 'number' && Number.isFinite(raw.freeStudentLimit) && raw.freeStudentLimit > 0
+      hasCurrentCatalog &&
+      typeof raw.freeStudentLimit === 'number' &&
+      Number.isFinite(raw.freeStudentLimit) &&
+      raw.freeStudentLimit > 0
         ? Math.floor(raw.freeStudentLimit)
         : defaults.freeStudentLimit,
     trialDays:
-      typeof raw.trialDays === 'number' && Number.isFinite(raw.trialDays) && raw.trialDays >= 1
+      hasCurrentCatalog &&
+      typeof raw.trialDays === 'number' &&
+      Number.isFinite(raw.trialDays) &&
+      raw.trialDays >= 1
         ? Math.min(365, Math.floor(raw.trialDays))
         : defaults.trialDays,
     plans: hasCurrentCatalog ? raw.plans : defaults.plans,

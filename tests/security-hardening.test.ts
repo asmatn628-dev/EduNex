@@ -33,7 +33,7 @@ function makeTestBucketAndAdmin(): { bucket: InstituteDataBucket; admin: StoredU
       email: '',
       academicYear: '2026-2027',
       logoUrl: '/src/assets/images/school_crest_emblem_1797767946279.jpg',
-      createdAt: '2026-01-01T00:00:00.000Z',
+      createdAt: new Date().toISOString(),
     },
     classes: [
       {
