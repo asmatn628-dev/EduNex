@@ -26,11 +26,20 @@ export interface OwnerAlertsR2Doc {
   updatedAt: string;
   fcm: StoredOwnerFcmToken[];
   webPush: StoredPushSubscription[];
+  /** Tombstones (`fcmId -> deletedAt ISO`) preventing stale Firestore records from resurrecting deleted tokens. */
+  deletedFcmIds?: Record<string, string>;
 }
 
 export const OWNER_ALERTS_R2_SHARD = 'notices' as const;
 export const OWNER_FCM_MAX_TOKENS = 200;
+export const OWNER_FCM_MAX_TOMBSTONES = 200;
 export const OWNER_WEB_PUSH_MAX_SUBS = 50;
+
+export function compareIsoAsc(a: string, b: string): number {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
 
 export function sanitizeOwnerFcmRecord(
   raw: Partial<StoredOwnerFcmToken> | null | undefined,
@@ -77,7 +86,7 @@ export function sanitizeOwnerWebPushSubscription(
   const endpoint = typeof raw.endpoint === 'string' ? raw.endpoint.trim() : '';
   const p256dh = typeof raw.keys?.p256dh === 'string' ? raw.keys.p256dh.trim() : '';
   const auth = typeof raw.keys?.auth === 'string' ? raw.keys.auth.trim() : '';
-  if (!endpoint || !p256dh || !auth) return null;
+  if (!endpoint || !endpoint.startsWith('https://') || !p256dh || !auth) return null;
   const role: UserRole =
     raw.role === 'teacher' || raw.role === 'student' || raw.role === 'parent'
       ? raw.role
@@ -98,18 +107,43 @@ export function sanitizeOwnerWebPushSubscription(
   };
 }
 
+export function normalizeDeletedFcmTombstones(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .filter(
+      ([id, ts]) =>
+        /^fcm_[a-f0-9]{16,64}$/.test(id) && typeof ts === 'string' && ts.trim().length > 0
+    )
+    .map(([id, ts]) => [id, (ts as string).trim()] as const)
+    .sort((a, b) => compareIsoAsc(b[1], a[1]))
+    .slice(0, OWNER_FCM_MAX_TOMBSTONES);
+  const out: Record<string, string> = {};
+  for (const [id, ts] of entries) {
+    out[id] = ts;
+  }
+  return out;
+}
+
 export function normalizeOwnerAlertsDoc(raw: unknown): OwnerAlertsR2Doc {
   if (!raw || typeof raw !== 'object') {
     return { v: 1, updatedAt: '', fcm: [], webPush: [] };
   }
-  const obj = raw as { updatedAt?: unknown; fcm?: unknown; webPush?: unknown };
+  const obj = raw as {
+    updatedAt?: unknown;
+    fcm?: unknown;
+    webPush?: unknown;
+    deletedFcmIds?: unknown;
+  };
+  const deletedFcmIds = normalizeDeletedFcmTombstones(obj.deletedFcmIds);
   const fcmMap = new Map<string, StoredOwnerFcmToken>();
   if (Array.isArray(obj.fcm)) {
     for (const item of obj.fcm) {
       const rec = sanitizeOwnerFcmRecord(item as Partial<StoredOwnerFcmToken>);
       if (!rec) continue;
+      const deletedAt = deletedFcmIds[rec.id];
+      if (deletedAt && compareIsoAsc(rec.updatedAt, deletedAt) <= 0) continue;
       const prev = fcmMap.get(rec.id);
-      if (!prev || rec.updatedAt.localeCompare(prev.updatedAt) >= 0) {
+      if (!prev || compareIsoAsc(rec.updatedAt, prev.updatedAt) >= 0) {
         fcmMap.set(rec.id, rec);
       }
     }
@@ -120,7 +154,7 @@ export function normalizeOwnerAlertsDoc(raw: unknown): OwnerAlertsR2Doc {
       const sub = sanitizeOwnerWebPushSubscription(item as Partial<StoredPushSubscription>);
       if (!sub) continue;
       const prev = webPushMap.get(sub.endpoint);
-      if (!prev || sub.updatedAt.localeCompare(prev.updatedAt) >= 0) {
+      if (!prev || compareIsoAsc(sub.updatedAt, prev.updatedAt) >= 0) {
         webPushMap.set(sub.endpoint, sub);
       }
     }
@@ -130,31 +164,37 @@ export function normalizeOwnerAlertsDoc(raw: unknown): OwnerAlertsR2Doc {
     v: 1,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
     fcm: Array.from(fcmMap.values())
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .sort((a, b) => compareIsoAsc(b.updatedAt, a.updatedAt))
       .slice(0, OWNER_FCM_MAX_TOKENS),
     webPush: Array.from(webPushMap.values())
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .sort((a, b) => compareIsoAsc(b.updatedAt, a.updatedAt))
       .slice(0, OWNER_WEB_PUSH_MAX_SUBS),
+    ...(Object.keys(deletedFcmIds).length > 0 ? { deletedFcmIds } : {}),
   };
 }
 
 export function mergeOwnerFcmRecords(
   primary: StoredOwnerFcmToken[],
-  secondary: StoredOwnerFcmToken[]
+  secondary: StoredOwnerFcmToken[],
+  deletedFcmIds: Record<string, string> = {}
 ): StoredOwnerFcmToken[] {
   const byId = new Map<string, StoredOwnerFcmToken>();
   for (const item of [...secondary, ...primary]) {
     const rec = sanitizeOwnerFcmRecord(item);
     if (!rec) continue;
+    const deletedAt = deletedFcmIds[rec.id];
+    if (deletedAt && compareIsoAsc(rec.updatedAt, deletedAt) <= 0) {
+      continue;
+    }
     const prev = byId.get(rec.id);
     if (!prev) {
       byId.set(rec.id, rec);
       continue;
     }
-    const newer = rec.updatedAt.localeCompare(prev.updatedAt) >= 0 ? rec : prev;
+    const newer = compareIsoAsc(rec.updatedAt, prev.updatedAt) >= 0 ? rec : prev;
     const older = newer === rec ? prev : rec;
     const mergedNotified =
-      (newer.lastNotifiedAt || '') >= (older.lastNotifiedAt || '')
+      compareIsoAsc(newer.lastNotifiedAt || '', older.lastNotifiedAt || '') >= 0
         ? newer.lastNotifiedAt || older.lastNotifiedAt
         : older.lastNotifiedAt;
     byId.set(rec.id, {
@@ -164,7 +204,7 @@ export function mergeOwnerFcmRecords(
     });
   }
   return Array.from(byId.values())
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .sort((a, b) => compareIsoAsc(b.updatedAt, a.updatedAt))
     .slice(0, OWNER_FCM_MAX_TOKENS);
 }
 
@@ -223,6 +263,8 @@ export function sanitizeCloudErrorMessage(err: unknown): string {
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
     .replace(/X-R2-Sync-Token[:=]\s*\S+/gi, 'X-R2-Sync-Token=[redacted]')
+    .replace(/\b(whsec|re)_[A-Za-z0-9_+/=-]{6,}/gi, '$1_[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}/g, 'AIza[redacted]')
     .trim()
     .slice(0, 180);
 }

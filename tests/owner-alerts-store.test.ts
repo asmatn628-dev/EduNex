@@ -151,12 +151,63 @@ describe('ownerAlertsStore', () => {
     );
   });
 
+  it('respects deletion tombstones and allows newer re-registration', () => {
+    const staleDeleted: StoredOwnerFcmToken = {
+      id: 'fcm_dddddddddddddddddddddddddddddddd',
+      token: 'tok_del_12345678901234567890',
+      ownerEmail: 'asmatullah9327@gmail.com',
+      ownerUid: 'uid_1',
+      platform: 'android',
+      active: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    };
+    const tombstones = { [staleDeleted.id]: '2026-12-05T00:00:00.000Z' };
+
+    // Older Firestore copy must NOT resurrect after deletion
+    assert.equal(mergeOwnerFcmRecords([], [staleDeleted], tombstones).length, 0);
+
+    // Newer explicit re-registration overrides tombstone cleanly
+    const reregistered: StoredOwnerFcmToken = {
+      ...staleDeleted,
+      updatedAt: '2026-12-06T00:00:00.000Z',
+    };
+    const merged = mergeOwnerFcmRecords([reregistered], [staleDeleted], tombstones);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].updatedAt, '2026-12-06T00:00:00.000Z');
+  });
+
+  it('drops non-https Web Push endpoints when normalizing persisted docs', () => {
+    const normalized = normalizeOwnerAlertsDoc({
+      v: 1,
+      webPush: [
+        {
+          id: 'bad',
+          endpoint: 'http://insecure.example.com/push',
+          keys: { p256dh: 'p256dh_key_value_1234567890', auth: 'auth_key_123456' },
+        },
+        {
+          id: 'good',
+          endpoint: 'https://push.example.com/sub/ok',
+          keys: { p256dh: 'p256dh_key_value_1234567890', auth: 'auth_key_123456' },
+        },
+      ],
+    });
+    assert.equal(normalized.webPush.length, 1);
+    assert.equal(normalized.webPush[0].id, 'good');
+  });
+
   it('redacts sensitive tokens in error diagnostics', () => {
     const msg = sanitizeCloudErrorMessage(
-      new Error('Failed with Bearer abc.def.ghi and X-R2-Sync-Token=supersecret123\nline2')
+      new Error(
+        'Failed with Bearer abc.def.ghi X-R2-Sync-Token=supersecret123 whsec_secret987654 re_apikey987654 AIzaSyFakeKey123456\nline2'
+      )
     );
     assert.equal(msg.includes('abc.def.ghi'), false);
     assert.equal(msg.includes('supersecret123'), false);
+    assert.equal(msg.includes('secret987654'), false);
+    assert.equal(msg.includes('apikey987654'), false);
+    assert.equal(msg.includes('AIzaSyFakeKey123456'), false);
     assert.equal(msg.includes('\n'), false);
   });
 });

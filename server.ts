@@ -39,15 +39,14 @@ import {
   getOtpChallengeRecord,
   getOwnerFcmStorageStatus,
   isInstituteCodeTaken,
-  listActiveOwnerFcmTokens,
   listAuditLogs,
   listInstitutePushSubscriptions,
-  listOwnerFcmTokenSummaries,
   listOwnerWebPushSubscriptions,
   listParentFamilyInstitutes,
   listPublicInstitutes,
   loadAttendanceOnDemand,
   loadInstituteSnapshot,
+  loadOwnerAlertsSnapshot,
   lookupAdminAccountsByEmail,
   lookupAdminAccountsByGoogle,
   lookupAuthAccountsByIdentifier,
@@ -3960,16 +3959,13 @@ export function createApiApp() {
     const webhookCfg = getResendWebhookConfig();
     const messaging = getAdminMessaging();
     const webPushCfg = getWebPushConfig();
-    const [tokens, webPushSubs] = await Promise.all([
-      listOwnerFcmTokenSummaries(),
-      listOwnerWebPushSubscriptions(),
-    ]);
-    const storage = getOwnerFcmStorageStatus();
+    const { tokens, webPushSubs, storage } = await loadOwnerAlertsSnapshot();
     res.json({
       webhookConfigured: webhookCfg.configured,
       messagingReady: Boolean(messaging),
       storageMode: storage.storageMode,
       r2Configured: storage.r2Configured,
+      r2Healthy: storage.r2Healthy,
       firestoreAvailable: storage.firestoreAvailable,
       lastCloudError: storage.lastCloudError,
       webPushConfigured: webPushCfg.configured,
@@ -4111,14 +4107,15 @@ export function createApiApp() {
         return;
       }
 
-      const [activeTokens, ownerWebPushSubs] = await Promise.all([
-        listActiveOwnerFcmTokens(),
-        listOwnerWebPushSubscriptions(),
-      ]);
-      const storage = getOwnerFcmStorageStatus();
+      const {
+        activeTokens,
+        webPushSubs: ownerWebPushSubs,
+        storage,
+      } = await loadOwnerAlertsSnapshot();
       const webPushCfg = getWebPushConfig();
 
       if (activeTokens.length === 0 && ownerWebPushSubs.length === 0) {
+        resendWebhookDedupe.remove(dedupeKey);
         res.json({
           ok: true,
           handled: true,
@@ -4144,6 +4141,7 @@ export function createApiApp() {
       const canSendWebPush = Boolean(ownerWebPushSubs.length > 0 && webPushCfg.configured);
 
       if (!canSendFcm && !canSendWebPush) {
+        resendWebhookDedupe.remove(dedupeKey);
         res.json({
           ok: true,
           handled: true,

@@ -59,8 +59,10 @@ import {
   unpackNoticesCompact,
 } from './r2PartitionStore.ts';
 import {
+  compareIsoAsc,
   loadOwnerAlertsDocFromR2,
   mergeOwnerFcmRecords,
+  normalizeDeletedFcmTombstones,
   normalizeOwnerAlertsDoc,
   OWNER_FCM_MAX_TOKENS,
   OWNER_WEB_PUSH_MAX_SUBS,
@@ -2003,15 +2005,26 @@ export interface OwnerFcmTokenSummary {
 export interface OwnerFcmStorageStatus {
   storageMode: OwnerAlertsStorageMode;
   r2Configured: boolean;
+  r2Healthy: boolean | null;
   firestoreAvailable: boolean;
   lastCloudError: string | null;
+}
+
+export interface OwnerAlertsSnapshot {
+  tokens: OwnerFcmTokenSummary[];
+  activeTokens: string[];
+  webPushSubs: StoredPushSubscription[];
+  storage: OwnerFcmStorageStatus;
 }
 
 const OWNER_FCM_COLLECTION = 'owner_fcm_tokens';
 const ownerFcmMemoryCache = new Map<string, StoredOwnerFcmToken>();
 let ownerWebPushMemoryCache: StoredPushSubscription[] = [];
+let ownerDeletedFcmTombstones: Record<string, string> = {};
 let ownerAlertsLockQueue: Promise<unknown> = Promise.resolve();
-let lastOwnerAlertsCloudError: string | null = null;
+let lastR2AlertsError: string | null = null;
+let lastFirestoreAlertsError: string | null = null;
+let lastR2AlertsHealthy: boolean | null = null;
 
 function withOwnerAlertsLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = ownerAlertsLockQueue.then(fn, fn);
@@ -2084,7 +2097,7 @@ function writeLocalOwnerFcmMap(map: Record<string, StoredOwnerFcmToken>): void {
   try {
     const entries = Object.entries(map)
       .filter(([, v]) => v && typeof v.id === 'string' && typeof v.token === 'string')
-      .sort((a, b) => String(b[1].updatedAt || '').localeCompare(String(a[1].updatedAt || '')))
+      .sort((a, b) => compareIsoAsc(String(b[1].updatedAt || ''), String(a[1].updatedAt || '')))
       .slice(0, OWNER_FCM_MAX_TOKENS);
     const pruned: Record<string, StoredOwnerFcmToken> = {};
     for (const [k, v] of entries) {
@@ -2125,8 +2138,22 @@ function writeLocalOwnerWebPushList(subs: StoredPushSubscription[]): void {
   }
 }
 
-function recordOwnerCloudError(prefix: string, err: unknown): void {
-  lastOwnerAlertsCloudError = `${prefix}: ${sanitizeCloudErrorMessage(err)}`.slice(0, 220);
+function recordOwnerR2Error(err: unknown): void {
+  lastR2AlertsHealthy = false;
+  lastR2AlertsError = `R2: ${sanitizeCloudErrorMessage(err)}`.slice(0, 220);
+}
+
+function clearOwnerR2Error(): void {
+  lastR2AlertsHealthy = true;
+  lastR2AlertsError = null;
+}
+
+function recordOwnerFirestoreError(err: unknown): void {
+  lastFirestoreAlertsError = `Firestore: ${sanitizeCloudErrorMessage(err)}`.slice(0, 220);
+}
+
+function clearOwnerFirestoreError(): void {
+  lastFirestoreAlertsError = null;
 }
 
 function hydrateMemoryFromOwnerAlertsDoc(doc: OwnerAlertsR2Doc): void {
@@ -2135,6 +2162,7 @@ function hydrateMemoryFromOwnerAlertsDoc(doc: OwnerAlertsR2Doc): void {
     ownerFcmMemoryCache.set(rec.id, rec);
   }
   ownerWebPushMemoryCache = [...doc.webPush];
+  ownerDeletedFcmTombstones = normalizeDeletedFcmTombstones(doc.deletedFcmIds);
 }
 
 async function readOwnerAlertsFromR2Safe(): Promise<OwnerAlertsR2Doc | null> {
@@ -2142,12 +2170,10 @@ async function readOwnerAlertsFromR2Safe(): Promise<OwnerAlertsR2Doc | null> {
   try {
     const doc = await loadOwnerAlertsDocFromR2();
     hydrateMemoryFromOwnerAlertsDoc(doc);
-    if (lastOwnerAlertsCloudError?.startsWith('R2:')) {
-      lastOwnerAlertsCloudError = null;
-    }
+    clearOwnerR2Error();
     return doc;
   } catch (err) {
-    recordOwnerCloudError('R2', err);
+    recordOwnerR2Error(err);
     return null;
   }
 }
@@ -2161,9 +2187,7 @@ async function readOwnerFcmFromFirestoreSafe(): Promise<StoredOwnerFcmToken[] | 
       .limit(OWNER_FCM_MAX_TOKENS)
       .get();
     markCloudOk();
-    if (lastOwnerAlertsCloudError?.startsWith('Firestore:')) {
-      lastOwnerAlertsCloudError = null;
-    }
+    clearOwnerFirestoreError();
     const records: StoredOwnerFcmToken[] = [];
     for (const doc of snap.docs) {
       const rec = sanitizeOwnerFcmRecord(doc.data() as Partial<StoredOwnerFcmToken>, doc.id);
@@ -2174,7 +2198,7 @@ async function readOwnerFcmFromFirestoreSafe(): Promise<StoredOwnerFcmToken[] | 
     return records;
   } catch (err) {
     markCloudError(err);
-    recordOwnerCloudError('Firestore', err);
+    recordOwnerFirestoreError(err);
     return null;
   }
 }
@@ -2187,54 +2211,81 @@ export function getOwnerFcmStorageStatus(): OwnerFcmStorageStatus {
     : firestoreAvailable
     ? 'firestore'
     : 'local';
+  const combinedError =
+    r2Configured
+      ? lastR2AlertsError || lastFirestoreAlertsError
+      : lastFirestoreAlertsError || lastR2AlertsError;
   return {
     storageMode,
     r2Configured,
+    r2Healthy: r2Configured ? lastR2AlertsHealthy : null,
     firestoreAvailable,
-    lastCloudError: lastOwnerAlertsCloudError,
+    lastCloudError: combinedError,
   };
 }
 
-async function listAllOwnerFcmTokenRecords(): Promise<StoredOwnerFcmToken[]> {
+export async function loadOwnerAlertsSnapshot(): Promise<OwnerAlertsSnapshot> {
   const r2Configured = getR2Config().isConfigured;
-  const r2Doc = r2Configured ? await readOwnerAlertsFromR2Safe() : null;
-  const firestoreRecords = await readOwnerFcmFromFirestoreSafe();
+  const [r2Doc, firestoreRecords] = await Promise.all([
+    r2Configured ? readOwnerAlertsFromR2Safe() : Promise.resolve(null),
+    readOwnerFcmFromFirestoreSafe(),
+  ]);
 
+  let fcmRecords: StoredOwnerFcmToken[];
   if (r2Doc || firestoreRecords) {
-    const merged = mergeOwnerFcmRecords(r2Doc?.fcm || [], firestoreRecords || []);
+    const tombstones = r2Doc?.deletedFcmIds || ownerDeletedFcmTombstones;
+    fcmRecords = mergeOwnerFcmRecords(r2Doc?.fcm || [], firestoreRecords || [], tombstones);
     ownerFcmMemoryCache.clear();
-    for (const rec of merged) {
+    for (const rec of fcmRecords) {
       ownerFcmMemoryCache.set(rec.id, rec);
     }
-    return merged;
+  } else {
+    const localMap = readLocalOwnerFcmMap();
+    for (const [k, v] of Object.entries(localMap)) {
+      const sanitized = sanitizeOwnerFcmRecord(v, k);
+      if (sanitized && !ownerFcmMemoryCache.has(sanitized.id)) {
+        ownerFcmMemoryCache.set(sanitized.id, sanitized);
+      }
+    }
+    fcmRecords = Array.from(ownerFcmMemoryCache.values())
+      .sort((a, b) => compareIsoAsc(b.updatedAt, a.updatedAt))
+      .slice(0, OWNER_FCM_MAX_TOKENS);
   }
 
-  const localMap = readLocalOwnerFcmMap();
-  for (const [k, v] of Object.entries(localMap)) {
-    const sanitized = sanitizeOwnerFcmRecord(v, k);
-    if (sanitized && !ownerFcmMemoryCache.has(sanitized.id)) {
-      ownerFcmMemoryCache.set(sanitized.id, sanitized);
+  let webPushSubs: StoredPushSubscription[];
+  if (r2Doc) {
+    webPushSubs = r2Doc.webPush;
+  } else {
+    const localSubs = readLocalOwnerWebPushList();
+    if (localSubs.length > 0 && ownerWebPushMemoryCache.length === 0) {
+      ownerWebPushMemoryCache = localSubs;
+    }
+    webPushSubs = ownerWebPushMemoryCache;
+  }
+
+  const activeSet = new Set<string>();
+  for (const rec of fcmRecords) {
+    if (rec.active && rec.token.trim()) {
+      activeSet.add(rec.token.trim());
     }
   }
-  return Array.from(ownerFcmMemoryCache.values())
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, OWNER_FCM_MAX_TOKENS);
+
+  return {
+    tokens: fcmRecords.map(toOwnerFcmSummary),
+    activeTokens: Array.from(activeSet),
+    webPushSubs,
+    storage: getOwnerFcmStorageStatus(),
+  };
 }
 
 export async function listActiveOwnerFcmTokens(): Promise<string[]> {
-  const all = await listAllOwnerFcmTokenRecords();
-  const seen = new Set<string>();
-  for (const rec of all) {
-    if (rec.active && rec.token.trim()) {
-      seen.add(rec.token.trim());
-    }
-  }
-  return Array.from(seen);
+  const snapshot = await loadOwnerAlertsSnapshot();
+  return snapshot.activeTokens;
 }
 
 export async function listOwnerFcmTokenSummaries(): Promise<OwnerFcmTokenSummary[]> {
-  const records = await listAllOwnerFcmTokenRecords();
-  return records.map(toOwnerFcmSummary);
+  const snapshot = await loadOwnerAlertsSnapshot();
+  return snapshot.tokens;
 }
 
 export async function upsertOwnerFcmToken(params: {
@@ -2256,14 +2307,22 @@ export async function upsertOwnerFcmToken(params: {
     let currentDoc: OwnerAlertsR2Doc = normalizeOwnerAlertsDoc({
       fcm: Array.from(ownerFcmMemoryCache.values()),
       webPush: ownerWebPushMemoryCache,
+      deletedFcmIds: ownerDeletedFcmTombstones,
     });
     if (r2Configured) {
-      currentDoc = await loadOwnerAlertsDocFromR2();
+      try {
+        currentDoc = await loadOwnerAlertsDocFromR2();
+        clearOwnerR2Error();
+      } catch (err) {
+        recordOwnerR2Error(err);
+        throw new Error(`Failed to read owner alerts from Cloudflare R2: ${sanitizeCloudErrorMessage(err)}`);
+      }
     } else {
       const localMap = readLocalOwnerFcmMap();
       currentDoc = normalizeOwnerAlertsDoc({
         fcm: Object.values(localMap),
         webPush: readLocalOwnerWebPushList(),
+        deletedFcmIds: ownerDeletedFcmTombstones,
       });
     }
 
@@ -2289,6 +2348,8 @@ export async function upsertOwnerFcmToken(params: {
       ...(existing?.lastNotifiedAt ? { lastNotifiedAt: existing.lastNotifiedAt } : {}),
     };
 
+    const nextTombstones = { ...(currentDoc.deletedFcmIds || {}) };
+    delete nextTombstones[id];
     const nextFcm = [record, ...currentDoc.fcm.filter((r) => r.id !== id)].slice(
       0,
       OWNER_FCM_MAX_TOKENS
@@ -2299,13 +2360,12 @@ export async function upsertOwnerFcmToken(params: {
         const saved = await saveOwnerAlertsDocToR2({
           ...currentDoc,
           fcm: nextFcm,
+          deletedFcmIds: nextTombstones,
         });
         hydrateMemoryFromOwnerAlertsDoc(saved);
-        if (lastOwnerAlertsCloudError?.startsWith('R2:')) {
-          lastOwnerAlertsCloudError = null;
-        }
+        clearOwnerR2Error();
       } catch (err) {
-        recordOwnerCloudError('R2', err);
+        recordOwnerR2Error(err);
         throw new Error(`Failed to persist FCM token to Cloudflare R2: ${sanitizeCloudErrorMessage(err)}`);
       }
     }
@@ -2315,16 +2375,15 @@ export async function upsertOwnerFcmToken(params: {
       try {
         await db.collection(OWNER_FCM_COLLECTION).doc(id).set(record);
         markCloudOk();
-        if (lastOwnerAlertsCloudError?.startsWith('Firestore:')) {
-          lastOwnerAlertsCloudError = null;
-        }
+        clearOwnerFirestoreError();
       } catch (err) {
         markCloudError(err);
-        recordOwnerCloudError('Firestore', err);
+        recordOwnerFirestoreError(err);
       }
     }
 
     ownerFcmMemoryCache.set(id, record);
+    delete ownerDeletedFcmTombstones[id];
     if (!r2Configured) {
       const localMap = readLocalOwnerFcmMap();
       localMap[id] = record;
@@ -2351,7 +2410,9 @@ export async function deactivateOwnerFcmTokens(
     if (r2Configured) {
       try {
         const doc = await loadOwnerAlertsDocFromR2();
+        const seenIds = new Set<string>();
         const nextFcm = doc.fcm.map((rec) => {
+          seenIds.add(rec.id);
           if (idSet.has(rec.id) && rec.active) {
             updated++;
             return {
@@ -2364,12 +2425,27 @@ export async function deactivateOwnerFcmTokens(
           }
           return rec;
         });
+        for (const id of idSet) {
+          if (seenIds.has(id)) continue;
+          const cached = ownerFcmMemoryCache.get(id);
+          if (cached && cached.active && !doc.deletedFcmIds?.[id]) {
+            updated++;
+            nextFcm.unshift({
+              ...cached,
+              active: false,
+              invalidatedAt: nowIso,
+              updatedAt: nowIso,
+              lastFailureCode: safeCode,
+            });
+          }
+        }
         if (updated > 0) {
           const saved = await saveOwnerAlertsDocToR2({ ...doc, fcm: nextFcm });
           hydrateMemoryFromOwnerAlertsDoc(saved);
         }
+        clearOwnerR2Error();
       } catch (err) {
-        recordOwnerCloudError('R2', err);
+        recordOwnerR2Error(err);
       }
     }
 
@@ -2401,9 +2477,10 @@ export async function deactivateOwnerFcmTokens(
             { merge: true }
           );
           markCloudOk();
+          clearOwnerFirestoreError();
         } catch (err) {
           markCloudError(err);
-          recordOwnerCloudError('Firestore', err);
+          recordOwnerFirestoreError(err);
         }
       }
     }
@@ -2438,8 +2515,9 @@ export async function markOwnerFcmTokensNotified(tokens: string[]): Promise<void
           const saved = await saveOwnerAlertsDocToR2({ ...doc, fcm: nextFcm });
           hydrateMemoryFromOwnerAlertsDoc(saved);
         }
+        clearOwnerR2Error();
       } catch (err) {
-        recordOwnerCloudError('R2', err);
+        recordOwnerR2Error(err);
       }
     }
 
@@ -2459,9 +2537,10 @@ export async function markOwnerFcmTokensNotified(tokens: string[]): Promise<void
             .doc(id)
             .set({ lastNotifiedAt: nowIso }, { merge: true });
           markCloudOk();
+          clearOwnerFirestoreError();
         } catch (err) {
           markCloudError(err);
-          recordOwnerCloudError('Firestore', err);
+          recordOwnerFirestoreError(err);
         }
       }
     }
@@ -2476,22 +2555,36 @@ export async function removeOwnerFcmTokenById(id: string): Promise<boolean> {
   if (!/^fcm_[a-f0-9]{16,64}$/.test(cleanId)) return false;
 
   return withOwnerAlertsLock(async () => {
-    let removed = ownerFcmMemoryCache.delete(cleanId);
+    const nowIso = new Date().toISOString();
     const r2Configured = getR2Config().isConfigured;
+    let removed = false;
 
     if (r2Configured) {
       try {
         const doc = await loadOwnerAlertsDocFromR2();
         const nextFcm = doc.fcm.filter((r) => r.id !== cleanId);
-        if (nextFcm.length !== doc.fcm.length) {
-          const saved = await saveOwnerAlertsDocToR2({ ...doc, fcm: nextFcm });
+        const existedInR2 = nextFcm.length !== doc.fcm.length;
+        const existedInMemory = ownerFcmMemoryCache.has(cleanId);
+        if (existedInR2 || existedInMemory) {
+          const nextTombstones = normalizeDeletedFcmTombstones({
+            ...(doc.deletedFcmIds || {}),
+            [cleanId]: nowIso,
+          });
+          const saved = await saveOwnerAlertsDocToR2({
+            ...doc,
+            fcm: nextFcm,
+            deletedFcmIds: nextTombstones,
+          });
           hydrateMemoryFromOwnerAlertsDoc(saved);
-          removed = true;
+          removed = existedInR2 || existedInMemory;
         }
+        clearOwnerR2Error();
       } catch (err) {
-        recordOwnerCloudError('R2', err);
+        recordOwnerR2Error(err);
         throw new Error(`Failed to remove FCM token from Cloudflare R2: ${sanitizeCloudErrorMessage(err)}`);
       }
+    } else if (ownerFcmMemoryCache.delete(cleanId)) {
+      removed = true;
     }
 
     const localMap = readLocalOwnerFcmMap();
@@ -2510,27 +2603,23 @@ export async function removeOwnerFcmTokenById(id: string): Promise<boolean> {
           removed = true;
         }
         markCloudOk();
+        clearOwnerFirestoreError();
       } catch (err) {
         markCloudError(err);
-        recordOwnerCloudError('Firestore', err);
+        recordOwnerFirestoreError(err);
       }
     }
+    ownerDeletedFcmTombstones = normalizeDeletedFcmTombstones({
+      ...ownerDeletedFcmTombstones,
+      [cleanId]: nowIso,
+    });
     return removed;
   });
 }
 
 export async function listOwnerWebPushSubscriptions(): Promise<StoredPushSubscription[]> {
-  if (getR2Config().isConfigured) {
-    const doc = await readOwnerAlertsFromR2Safe();
-    if (doc) {
-      return doc.webPush;
-    }
-  }
-  const localSubs = readLocalOwnerWebPushList();
-  if (localSubs.length > 0 && ownerWebPushMemoryCache.length === 0) {
-    ownerWebPushMemoryCache = localSubs;
-  }
-  return ownerWebPushMemoryCache;
+  const snapshot = await loadOwnerAlertsSnapshot();
+  return snapshot.webPushSubs;
 }
 
 export async function upsertOwnerWebPushSubscription(params: {
@@ -2545,13 +2634,21 @@ export async function upsertOwnerWebPushSubscription(params: {
     let currentDoc: OwnerAlertsR2Doc = normalizeOwnerAlertsDoc({
       fcm: Array.from(ownerFcmMemoryCache.values()),
       webPush: ownerWebPushMemoryCache,
+      deletedFcmIds: ownerDeletedFcmTombstones,
     });
     if (r2Configured) {
-      currentDoc = await loadOwnerAlertsDocFromR2();
+      try {
+        currentDoc = await loadOwnerAlertsDocFromR2();
+        clearOwnerR2Error();
+      } catch (err) {
+        recordOwnerR2Error(err);
+        throw new Error(`Failed to read owner alerts from Cloudflare R2: ${sanitizeCloudErrorMessage(err)}`);
+      }
     } else {
       currentDoc = normalizeOwnerAlertsDoc({
         fcm: Object.values(readLocalOwnerFcmMap()),
         webPush: readLocalOwnerWebPushList(),
+        deletedFcmIds: ownerDeletedFcmTombstones,
       });
     }
 
@@ -2563,12 +2660,10 @@ export async function upsertOwnerWebPushSubscription(params: {
           webPush: nextSubs,
         });
         hydrateMemoryFromOwnerAlertsDoc(saved);
-        if (lastOwnerAlertsCloudError?.startsWith('R2:')) {
-          lastOwnerAlertsCloudError = null;
-        }
+        clearOwnerR2Error();
         return saved.webPush;
       } catch (err) {
-        recordOwnerCloudError('R2', err);
+        recordOwnerR2Error(err);
         throw new Error(`Failed to persist owner push subscription to Cloudflare R2: ${sanitizeCloudErrorMessage(err)}`);
       }
     }
@@ -2599,9 +2694,10 @@ export async function removeOwnerWebPushSubscriptions(params: {
           const saved = await saveOwnerAlertsDocToR2({ ...doc, webPush: nextSubs });
           hydrateMemoryFromOwnerAlertsDoc(saved);
         }
+        clearOwnerR2Error();
         return removed;
       } catch (err) {
-        recordOwnerCloudError('R2', err);
+        recordOwnerR2Error(err);
         return 0;
       }
     }

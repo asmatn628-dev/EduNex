@@ -24,7 +24,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { registerWebPushSubscription } from '../services/notifications';
+import {
+  fetchServerPushStatus,
+  registerWebPushSubscription,
+  sendServerTestPush,
+  unregisterWebPushSubscription,
+} from '../services/notifications';
 
 type EmailBox = 'received' | 'sent';
 type EmailSubView = 'received' | 'sent' | 'compose' | 'alerts';
@@ -250,11 +255,15 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
   const [webhookConfigured, setWebhookConfigured] = useState(false);
   const [messagingReady, setMessagingReady] = useState(false);
   const [storageMode, setStorageMode] = useState<'r2' | 'firestore' | 'local' | null>(null);
+  const [r2Healthy, setR2Healthy] = useState<boolean | null>(null);
   const [lastCloudError, setLastCloudError] = useState<string | null>(null);
   const [webPushConfigured, setWebPushConfigured] = useState(false);
   const [webPushPublicKey, setWebPushPublicKey] = useState('');
   const [webPushCount, setWebPushCount] = useState(0);
+  const [currentDeviceSubscribed, setCurrentDeviceSubscribed] = useState(false);
   const [enablingWebPush, setEnablingWebPush] = useState(false);
+  const [testingWebPush, setTestingWebPush] = useState(false);
+  const [disablingWebPush, setDisablingWebPush] = useState(false);
   const [fcmTokens, setFcmTokens] = useState<OwnerFcmTokenSummary[]>([]);
   const [fcmTokenInput, setFcmTokenInput] = useState('');
   const [fcmPlatform, setFcmPlatform] = useState<'android' | 'web' | 'ios'>('android');
@@ -381,6 +390,7 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
         webhookConfigured?: boolean;
         messagingReady?: boolean;
         storageMode?: 'r2' | 'firestore' | 'local';
+        r2Healthy?: boolean | null;
         lastCloudError?: string | null;
         webPushConfigured?: boolean;
         webPushPublicKey?: string;
@@ -394,17 +404,24 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
       setWebhookConfigured(Boolean(data.webhookConfigured));
       setMessagingReady(Boolean(data.messagingReady));
       setStorageMode(data.storageMode || null);
+      setR2Healthy(typeof data.r2Healthy === 'boolean' ? data.r2Healthy : null);
       setLastCloudError(typeof data.lastCloudError === 'string' ? data.lastCloudError : null);
       setWebPushConfigured(Boolean(data.webPushConfigured));
       setWebPushPublicKey(typeof data.webPushPublicKey === 'string' ? data.webPushPublicKey : '');
       setWebPushCount(typeof data.webPushCount === 'number' ? data.webPushCount : 0);
       setFcmTokens(Array.isArray(data.tokens) ? data.tokens : []);
+      if (token) {
+        const pushStatus = await fetchServerPushStatus(token);
+        if (pushStatus) {
+          setCurrentDeviceSubscribed(Boolean(pushStatus.currentDeviceSubscribed));
+        }
+      }
     } catch (err) {
       setFcmError(err instanceof Error ? err.message : 'Unable to load FCM push status.');
     } finally {
       setFcmLoading(false);
     }
-  }, [authHeaders]);
+  }, [authHeaders, token]);
 
   const handleEnableOwnerWebPush = async () => {
     setFcmError(null);
@@ -436,12 +453,48 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
         setFcmError(res.reason || 'Could not enable browser email alerts.');
         return;
       }
+      setCurrentDeviceSubscribed(true);
       setFcmSuccess('This browser is now subscribed to receive new-email push alerts.');
       await loadFcmStatus();
     } catch (err) {
       setFcmError(err instanceof Error ? err.message : 'Could not enable browser email alerts.');
     } finally {
       setEnablingWebPush(false);
+    }
+  };
+
+  const handleTestOwnerWebPush = async () => {
+    if (!token) return;
+    setFcmError(null);
+    setFcmSuccess(null);
+    setTestingWebPush(true);
+    try {
+      const result = await sendServerTestPush(token, {
+        title: 'EduNex Owner Email Alert Test',
+        body: 'Browser push alerts are working for incoming Resend emails.',
+      });
+      if (!result.ok) {
+        setFcmError(result.error || 'Could not send test push alert.');
+        return;
+      }
+      setFcmSuccess(`Test alert sent to ${result.sent} subscribed browser${result.sent === 1 ? '' : 's'}.`);
+    } finally {
+      setTestingWebPush(false);
+    }
+  };
+
+  const handleDisableOwnerWebPush = async () => {
+    if (!token) return;
+    setFcmError(null);
+    setFcmSuccess(null);
+    setDisablingWebPush(true);
+    try {
+      await unregisterWebPushSubscription(token);
+      setCurrentDeviceSubscribed(false);
+      setFcmSuccess('Browser alerts disabled on this device.');
+      await loadFcmStatus();
+    } finally {
+      setDisablingWebPush(false);
     }
   };
 
@@ -927,13 +980,15 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
                 {storageMode && (
                   <span
                     className={`rounded-lg border px-2.5 py-1 ${
-                      storageMode === 'r2' || storageMode === 'firestore'
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                        : 'border-amber-200 bg-amber-50 text-amber-800'
+                      storageMode === 'local' || (storageMode === 'r2' && r2Healthy === false)
+                        ? 'border-amber-200 bg-amber-50 text-amber-800'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-800'
                     }`}
                   >
                     {storageMode === 'r2'
-                      ? 'R2 storage'
+                      ? r2Healthy === false
+                        ? 'R2 unreachable'
+                        : 'R2 storage'
                       : storageMode === 'firestore'
                       ? 'Firestore storage'
                       : 'Local temp only'}
@@ -957,32 +1012,59 @@ export const OwnerEmailsPanel: React.FC<OwnerEmailsPanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-4 py-3">
               <div className="space-y-0.5">
                 <div className="text-xs font-semibold text-[#1E293B]">
-                  Browser Web Push Alerts ({webPushCount} subscribed)
+                  Browser Web Push Alerts ({webPushCount} subscribed{currentDeviceSubscribed ? ' · active here' : ''})
                 </div>
                 <div className="text-[11px] text-[#526071]">
                   {webPushConfigured
-                    ? 'Receive Resend email alerts directly in this browser without pasting an FCM token.'
+                    ? currentDeviceSubscribed
+                      ? 'This browser is subscribed for Resend email alerts. Send a test notification anytime.'
+                      : 'Receive Resend email alerts directly in this browser without pasting an FCM token.'
                     : 'Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY on the server to enable browser email alerts.'}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleEnableOwnerWebPush()}
-                disabled={enablingWebPush || !webPushConfigured}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50 min-h-[38px]"
-              >
-                {enablingWebPush ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Enabling...</span>
-                  </>
-                ) : (
-                  <>
-                    <Bell className="w-3.5 h-3.5" />
-                    <span>Enable Browser Alerts</span>
-                  </>
+              <div className="flex flex-wrap items-center gap-2">
+                {webPushCount > 0 && webPushConfigured && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTestOwnerWebPush()}
+                    disabled={testingWebPush}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B] disabled:opacity-50 min-h-[38px]"
+                  >
+                    {testingWebPush ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bell className="w-3.5 h-3.5" />}
+                    <span>{testingWebPush ? 'Sending...' : 'Test'}</span>
+                  </button>
                 )}
-              </button>
+                {currentDeviceSubscribed ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleDisableOwnerWebPush()}
+                    disabled={disablingWebPush}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 px-3 py-2 text-xs font-semibold text-[#526071] disabled:opacity-50 min-h-[38px]"
+                  >
+                    {disablingWebPush ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    <span>{disablingWebPush ? 'Removing...' : 'Disable'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleEnableOwnerWebPush()}
+                    disabled={enablingWebPush || !webPushConfigured}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50 min-h-[38px]"
+                  >
+                    {enablingWebPush ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Enabling...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bell className="w-3.5 h-3.5" />
+                        <span>Enable Browser Alerts</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="space-y-1.5">
