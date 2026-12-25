@@ -79,6 +79,7 @@ import {
   resolvePublicPageFromPathname,
   type PublicPageId,
 } from './utils/publicPages';
+import { applyDocumentSeo, CANONICAL_ORIGIN } from './utils/seo';
 import type {
   Institute,
   InstituteBundle,
@@ -2406,6 +2407,17 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    const routeKey = showPublicEsheet
+      ? 'esheet'
+      : token && user
+        ? 'portal'
+        : pendingGoogleSetup
+          ? 'create'
+          : publicPage;
+    applyDocumentSeo(routeKey, CANONICAL_ORIGIN);
+  }, [showPublicEsheet, token, user, pendingGoogleSetup, publicPage]);
 
   const navigatePublicPage = useCallback(
     (nextPage: PublicPageId, options?: { role?: UserRole }) => {

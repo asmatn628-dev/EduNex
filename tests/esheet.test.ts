@@ -458,6 +458,23 @@ test('public E-Sheet HTTP endpoints work without sign-in and enforce validation 
     const mathsStreams = inflateAllStreams(customMathsBytes);
     assert.ok(mathsStreams.includes('Pre-Board Examination'));
     assert.equal(mathsStreams.includes('(CRESCENT COLLEGIATE) Tj'), false);
+
+    // Live preview endpoint handles short/empty name cleanly and serves inline PDF
+    const previewRes = await fetch(`${base}/api/esheet/public/science/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: '',
+        primaryColor: '#1B4332',
+        secondaryColor: '#A61C1C',
+        accentColor: '#D4A017',
+      }),
+    });
+    assert.equal(previewRes.status, 200);
+    assert.equal(previewRes.headers.get('Content-Type'), 'application/pdf');
+    assert.ok((previewRes.headers.get('Content-Disposition') || '').startsWith('inline;'));
+    const previewBytes = Buffer.from(await previewRes.arrayBuffer());
+    assert.equal(previewBytes.subarray(0, 5).toString('ascii'), '%PDF-');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;

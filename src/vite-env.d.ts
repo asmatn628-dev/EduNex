@@ -10,3 +10,6 @@ interface AppVersionMeta {
 }
 
 declare const __APP_VERSION_META__: AppVersionMeta | undefined;
+
+declare module 'pdfjs-dist/build/pdf.mjs';
+

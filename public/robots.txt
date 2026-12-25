@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /version.json
+
+Sitemap: https://edunex.pk/sitemap.xml

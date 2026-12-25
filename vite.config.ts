@@ -96,7 +96,14 @@ export default defineConfig(({ command }) => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/version.json', 'src/assets/**', 'assets/html2canvas-*.js', 'assets/pdfGenerator-*.js', 'assets/index.es-*.js'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/, /^\/ESheet\//],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/version\.json$/,
+            /^\/ESheet\//,
+            /^\/robots\.txt$/i,
+            /^\/sitemap\.xml$/i,
+            /^\/google[a-z0-9]+\.html$/i,
+          ],
           runtimeCaching: [
             {
               urlPattern: /\/(?:api\/version|version\.json)(?:\?.*)?$/i,
@@ -174,6 +181,22 @@ export default defineConfig(({ command }) => {
               'utf8'
             );
           }
+        },
+      },
+      {
+        name: 'google-search-console-verification-meta',
+        transformIndexHtml(html) {
+          const rawCode = (
+            process.env.VITE_GOOGLE_SITE_VERIFICATION ||
+            process.env.GOOGLE_SITE_VERIFICATION ||
+            ''
+          ).trim();
+          const safeCode = rawCode.replace(/[^A-Za-z0-9_-]/g, '');
+          if (!safeCode) return html;
+          return html.replace(
+            '</head>',
+            `    <meta name="google-site-verification" content="${safeCode}" />\n  </head>`
+          );
         },
       },
       {

@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileText,
   Image as ImageIcon,
@@ -16,6 +18,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { EduNexLogo } from './EduNexLogo';
+import {
+  EsheetPdfCanvasPreview,
+  type EsheetPreviewSourceMode,
+} from './EsheetPdfCanvasPreview';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { Institute } from '../types/school';
@@ -157,7 +163,10 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   const initialPrefs = useMemo(() => loadSavedPublicPrefs(activeInstitute), []);
 
   const [subject, setSubject] = useState<EsheetSubject>(initialPrefs.subject);
-  const [previewMode, setPreviewMode] = useState<'cover' | 'inside'>('cover');
+  const [previewSource, setPreviewSource] = useState<EsheetPreviewSourceMode>('branded');
+  const [pageNumber, setPageNumber] = useState<number>(1);
+  const [totalPages, setTotalPages] = useState<number>(ESHEET_META[initialPrefs.subject].pages);
+  const [previewBusy, setPreviewBusy] = useState<boolean>(false);
   const [instituteName, setInstituteName] = useState(initialPrefs.instituteName);
   const [phone1, setPhone1] = useState(initialPrefs.phone1);
   const [phone2, setPhone2] = useState(initialPrefs.phone2);
@@ -277,18 +286,13 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   const safePrimary = normalizeHexColor(primaryColor, DEFAULT_ESHEET_COLORS.primary);
   const safeSecondary = normalizeHexColor(secondaryColor, DEFAULT_ESHEET_COLORS.secondary);
   const safeAccent = normalizeHexColor(accentColor, DEFAULT_ESHEET_COLORS.accent);
-  const previewName = sanitizeEsheetText(instituteName, 'Your Institute Name', 64);
+  const previewName = sanitizeEsheetText(instituteName, 'EduNex', 64);
   const previewSeriesSubtitle = sanitizeEsheetSeriesSubtitle(seriesSubtitle);
-  const showLogoWatermarkPreview =
-    Boolean(logoDataUrl) &&
-    (watermarkMode === 'logo' || (watermarkMode === 'auto' && showLogo));
-  const showTextWatermarkPreview =
-    watermarkMode === 'text' ||
-    (watermarkMode === 'auto' && (!showLogo || !logoDataUrl));
-  const formattedPhones = useMemo(
-    () => [sanitizeEsheetPhone(phone1), sanitizeEsheetPhone(phone2)].filter(Boolean).join(', '),
-    [phone1, phone2]
-  );
+  const activeTotalPages = totalPages || activeMeta.pages;
+
+  useEffect(() => {
+    setPageNumber((prev) => Math.max(1, Math.min(activeTotalPages, prev)));
+  }, [activeTotalPages, subject]);
 
   const activePresetId = useMemo(() => {
     const found = ESHEET_COLOR_PRESETS.find(
@@ -1029,311 +1033,138 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
             </div>
           </div>
 
-          {/* Right Zone: Live A4 Booklet Preview Stage */}
+          {/* Right Zone: Real Original & Live-Branded PDF Preview Stage */}
           <div className="lg:col-span-7 lg:sticky lg:top-24 bg-[#EDE8DC] rounded-2xl border border-[#DED7C7] p-4 sm:p-6 lg:p-8 flex flex-col justify-start gap-4 print:bg-white print:border-none print:p-0">
             {/* Stage Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 no-print">
-              <div className="flex items-center gap-1 p-1 bg-white/90 rounded-lg border border-[#DED7C7]">
-                {(
-                  [
-                    { id: 'cover', label: 'Cover Page' },
-                    { id: 'inside', label: 'Inside Sheet' },
-                  ] as const
-                ).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    aria-pressed={previewMode === mode.id}
-                    onClick={() => setPreviewMode(mode.id)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                      previewMode === mode.id
-                        ? 'bg-[#1B4332] text-[#FAF8F4]'
-                        : 'text-[#526071] hover:text-[#1E293B]'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSubject(otherSubject)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DED7C7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B] hover:bg-[#FAF8F4] whitespace-nowrap cursor-pointer"
-                  title={`Switch to ${otherMeta.title}`}
+            <div className="space-y-2.5 no-print">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div
+                  role="group"
+                  aria-label="Preview mode"
+                  className="flex items-center gap-1 p-1 bg-white/90 rounded-lg border border-[#DED7C7]"
                 >
-                  <ArrowLeftRight className="w-3 h-3 text-[#1B4332]" />
-                  <span>{otherMeta.shortTitle}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => typeof window !== 'undefined' && window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DED7C7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B] hover:bg-[#FAF8F4] whitespace-nowrap cursor-pointer"
-                  title="Print current preview page"
-                >
-                  <Printer className="w-3 h-3 text-[#1B4332]" />
-                  <span className="hidden sm:inline">Print Sheet</span>
-                </button>
-                <p className="hidden xl:block text-xs text-[#526071] font-mono tabular-nums">
-                  {activeMeta.paperSize}
-                </p>
-              </div>
-            </div>
-
-            {/* Proportioned A4 Sheet */}
-            <div className="w-full max-w-[540px] mx-auto">
-              <article
-                key={`${subject}-${previewMode}`}
-                aria-label={`${activeMeta.title} ${previewMode} live preview`}
-                className="animate-card-swap relative bg-white aspect-[210/297] w-full rounded-[4px] shadow-[0_18px_40px_-18px_rgba(30,41,59,0.28),0_2px_6px_rgba(30,41,59,0.08)] print:shadow-none overflow-hidden flex flex-col justify-between p-[6.2%] select-none"
-              >
-                {/* Right Vertical Margin Line on Inside Sheet */}
-                {previewMode === 'inside' && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-[13%] bottom-[9.5%] right-[4.2%] w-[1.5px]"
-                    style={{ backgroundColor: safeAccent }}
-                  />
-                )}
-
-                {/* Soft Center Watermark (Logo, Campus Text, or Clean Off) */}
-                {(showLogoWatermarkPreview || showTextWatermarkPreview) && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 flex items-center justify-center p-10"
-                  >
-                    {showLogoWatermarkPreview && logoDataUrl ? (
-                      <img
-                        src={logoDataUrl}
-                        alt=""
-                        className="w-[54%] h-[54%] object-contain opacity-[0.11]"
-                      />
-                    ) : (
-                      <span
-                        className="font-display text-3xl sm:text-4xl font-bold tracking-wide text-center leading-tight opacity-[0.06] -rotate-[38deg] max-w-[90%] break-words"
-                        style={{ color: safePrimary }}
-                      >
-                        {previewName}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Sheet Top Header */}
-                <div className="relative z-10">
-                  <div className="flex items-center gap-3">
-                    {showLogo && logoDataUrl && (
-                      <img
-                        src={logoDataUrl}
-                        alt={previewName}
-                        className="w-11 h-11 sm:w-12 sm:h-12 object-contain shrink-0"
-                      />
-                    )}
-                    <div className="flex-1 min-w-0 text-center">
-                      <div
-                        className="font-display font-bold leading-tight tracking-wide truncate"
-                        style={{
-                          color: safePrimary,
-                          fontSize:
-                            previewName.length > 34
-                              ? 'clamp(0.85rem, 1.4vw, 1.05rem)'
-                              : previewName.length > 22
-                              ? 'clamp(1rem, 1.8vw, 1.35rem)'
-                              : 'clamp(1.15rem, 2.2vw, 1.6rem)',
-                        }}
-                      >
-                        {previewName}
-                      </div>
-                      {showPhone && formattedPhones && (
-                        <div className="mt-1 flex items-center justify-center gap-1.5 text-[9px] sm:text-[10px] font-semibold">
-                          <span
-                            className="h-[1px] w-5 sm:w-8"
-                            style={{ backgroundColor: safeSecondary }}
-                          />
-                          <span
-                            className="w-1.5 h-1.5 rotate-45 inline-block shrink-0"
-                            style={{ backgroundColor: safeSecondary }}
-                          />
-                          <span
-                            className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-white shrink-0"
-                            style={{ backgroundColor: safeSecondary }}
-                          >
-                            <Phone className="w-2 h-2" />
-                          </span>
-                          <span className="font-mono tabular-nums text-[#1E293B] truncate">
-                            {formattedPhones}
-                          </span>
-                          <span
-                            className="w-1.5 h-1.5 rotate-45 inline-block shrink-0"
-                            style={{ backgroundColor: safeSecondary }}
-                          />
-                          <span
-                            className="h-[1px] w-5 sm:w-8"
-                            style={{ backgroundColor: safeSecondary }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="mt-2 space-y-[2.5px]">
-                    <div className="h-[2.5px] w-full" style={{ backgroundColor: safeSecondary }} />
-                    <div className="h-[1px] w-full" style={{ backgroundColor: safePrimary }} />
-                  </div>
-                </div>
-
-                {/* Sheet Center Content */}
-                {previewMode === 'cover' ? (
-                  <div className="relative z-10 flex-1 flex flex-col justify-between py-3 sm:py-7 gap-2.5 sm:gap-4 min-h-0">
-                    <div className="text-center space-y-0.5 sm:space-y-1.5">
-                      <p
-                        className="font-display text-lg sm:text-[28px] font-bold tracking-wider leading-tight"
-                        style={{ color: safePrimary }}
-                      >
-                        PRACTICE E-SHEET
-                      </p>
-                      <p
-                        className="text-[9px] sm:text-xs font-medium tracking-wide"
-                        style={{ color: safeSecondary }}
-                      >
-                        {previewSeriesSubtitle} · Matric · All Punjab Boards
-                      </p>
-                      <p
-                        className="pt-0.5 sm:pt-2 text-[9px] sm:text-sm font-bold tracking-wider"
-                        style={{ color: safePrimary }}
-                      >
-                        {activeMeta.coverHeading}
-                      </p>
-                    </div>
-
-                    {/* Student Info Fill Lines */}
-                    <div className="space-y-1.5 sm:space-y-3 text-[7.5px] sm:text-[11px] text-[#334155]">
-                      {[
-                        { left: 'Roll No.', right: 'Date' },
-                        { left: 'Student Name', right: 'Class' },
-                        { left: "Father's Name", right: 'Time' },
-                      ].map((row) => (
-                        <div key={row.left} className="grid grid-cols-12 gap-2 sm:gap-3 items-end">
-                          <div className="col-span-7 flex items-end gap-1">
-                            <span className="font-semibold shrink-0 whitespace-nowrap">{row.left}:</span>
-                            <span className="flex-1 border-b border-[#94A3B8] h-2 sm:h-3" />
-                          </div>
-                          <div className="col-span-5 flex items-end gap-1">
-                            <span className="font-semibold shrink-0 whitespace-nowrap">{row.right}:</span>
-                            <span className="flex-1 border-b border-[#94A3B8] h-2 sm:h-3" />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Marks Tally Grid */}
-                    <div className="border border-[#475569] rounded-[2px] overflow-hidden text-[7px] sm:text-[10px]">
-                      <div
-                        className="grid grid-cols-5 text-white font-semibold text-center"
-                        style={{ backgroundColor: safePrimary }}
-                      >
-                        <div className="py-1 sm:py-1.5 border-r border-white/25">Section</div>
-                        <div className="py-1 sm:py-1.5 border-r border-white/25">Q. No.</div>
-                        <div className="py-1 sm:py-1.5 border-r border-white/25">Total</div>
-                        <div className="py-1 sm:py-1.5 border-r border-white/25">Obtained</div>
-                        <div className="py-1 sm:py-1.5">Sign</div>
-                      </div>
-                      {(subject === 'science'
-                        ? ['MCQs', 'Short Qs', 'Long Qs']
-                        : ['MCQs', 'Short Qs', 'Theorems']
-                      ).map((sec) => (
-                        <div
-                          key={sec}
-                          className="grid grid-cols-5 text-center border-t border-[#94A3B8] h-5 sm:h-8 items-center text-[#334155]"
-                        >
-                          <div className="border-r border-[#CBD5E1] h-full flex items-center justify-center font-medium">
-                            {sec}
-                          </div>
-                          <div className="border-r border-[#CBD5E1] h-full" />
-                          <div className="border-r border-[#CBD5E1] h-full" />
-                          <div className="border-r border-[#CBD5E1] h-full" />
-                          <div className="h-full" />
-                        </div>
-                      ))}
-                      <div className="grid grid-cols-5 text-center border-t border-[#475569] h-5 sm:h-7 items-center font-semibold bg-[#F8FAFC]">
-                        <div className="col-span-2 border-r border-[#CBD5E1] h-full flex items-center justify-center">
-                          Grand Total
-                        </div>
-                        <div className="border-r border-[#CBD5E1] h-full" />
-                        <div className="border-r border-[#CBD5E1] h-full" />
-                        <div className="h-full" />
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative z-10 flex-1 flex flex-col justify-between py-4 pr-3">
-                    <div className="flex items-center justify-between text-[9px] text-[#526071] font-mono tabular-nums pb-2">
-                      <span>{subject === 'science' ? 'SHORT / LONG QUESTIONS' : 'STEP-BY-STEP SOLUTION'}</span>
-                      <span>Page 02 / {activeMeta.pages}</span>
-                    </div>
-
-                    {subject === 'science' ? (
-                      <div className="flex-1 flex flex-col justify-between">
-                        {Array.from({ length: 18 }).map((_, idx) => (
-                          <div
-                            key={idx}
-                            className="border-b border-[#CBD5E1] flex-1 min-h-[14px]"
-                          />
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="flex-1 grid grid-cols-12 border border-[#CBD5E1]">
-                        <div className="col-span-9 border-r border-[#94A3B8] flex flex-col justify-between">
-                          {Array.from({ length: 14 }).map((_, idx) => (
-                            <div
-                              key={idx}
-                              className="border-b border-dashed border-[#CBD5E1]/90 flex-1 min-h-[16px]"
-                            />
-                          ))}
-                        </div>
-                        <div className="col-span-3 flex flex-col justify-between bg-[#FAFAF9]/60">
-                          <div className="text-[8px] font-semibold text-center py-1 border-b border-[#CBD5E1] text-[#526071]">
-                            Rough Work
-                          </div>
-                          {Array.from({ length: 13 }).map((_, idx) => (
-                            <div
-                              key={idx}
-                              className="border-b border-dotted border-[#E2E8F0] flex-1"
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Sheet Bottom Footer */}
-                <div className="relative z-10 pt-2">
-                  <div className="space-y-[2px]">
-                    <div className="h-[1px] w-full" style={{ backgroundColor: safeSecondary }} />
-                    <div className="h-[1.8px] w-full" style={{ backgroundColor: safePrimary }} />
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[8px] sm:text-[9px]">
-                    <span className="font-semibold truncate max-w-[42%]" style={{ color: safePrimary }}>
-                      {previewName}
-                    </span>
-                    <span className="font-medium shrink-0" style={{ color: safeSecondary }}>
-                      Sample Practice E-Sheet
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex justify-center">
-                    <div
-                      className="text-[7px] sm:text-[8px] px-2.5 py-0.5 rounded-full border text-[#475569] truncate max-w-full"
-                      style={{ borderColor: safeAccent }}
+                  {(
+                    [
+                      { id: 'branded', label: 'Branded Live' },
+                      { id: 'original', label: 'Original E-Sheet' },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      aria-pressed={previewSource === mode.id}
+                      onClick={() => setPreviewSource(mode.id)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                        previewSource === mode.id
+                          ? 'bg-[#1B4332] text-[#FAF8F4]'
+                          : 'text-[#526071] hover:text-[#1E293B]'
+                      }`}
                     >
-                      For Institute Management with tests, HW, notifications, visit{' '}
-                      <span className="font-semibold" style={{ color: safeSecondary }}>
-                        EduNex.pk
-                      </span>
-                    </div>
-                  </div>
+                      {mode.label}
+                    </button>
+                  ))}
                 </div>
-              </article>
+
+                <div className="flex items-center gap-2">
+                  {previewBusy && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#526071]">
+                      <Loader2 className="w-3 h-3 animate-spin text-[#1B4332]" />
+                      Updating
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSubject(otherSubject)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#DED7C7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B] hover:bg-[#FAF8F4] whitespace-nowrap cursor-pointer"
+                    title={`Switch to ${otherMeta.title}`}
+                  >
+                    <ArrowLeftRight className="w-3 h-3 text-[#1B4332]" />
+                    <span>{otherMeta.shortTitle}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => typeof window !== 'undefined' && window.print()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#DED7C7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B] hover:bg-[#FAF8F4] whitespace-nowrap cursor-pointer"
+                    title="Print current preview page"
+                  >
+                    <Printer className="w-3 h-3 text-[#1B4332]" />
+                    <span className="hidden sm:inline">Print Sheet</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Page Quick Jumps & Stepper */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {[
+                    { page: 1, label: 'Cover' },
+                    { page: 3, label: 'MCQs' },
+                    { page: 5, label: 'Q. No. 2' },
+                  ].map((jump) => (
+                    <button
+                      key={jump.page}
+                      type="button"
+                      onClick={() => setPageNumber(jump.page)}
+                      aria-pressed={pageNumber === jump.page}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        pageNumber === jump.page
+                          ? 'border-[#1B4332] bg-[#1B4332]/10 text-[#1B4332]'
+                          : 'border-[#DED7C7] bg-white text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      {jump.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex items-center gap-1 rounded-lg border border-[#DED7C7] bg-white p-0.5">
+                  <button
+                    type="button"
+                    aria-label="Previous page"
+                    disabled={pageNumber <= 1}
+                    onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+                    className="p-1.5 rounded-md text-[#1E293B] hover:bg-[#F3EFE6] disabled:opacity-35 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="px-2 font-mono text-[11px] font-semibold text-[#1E293B] tabular-nums whitespace-nowrap">
+                    Page {pageNumber} / {activeTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Next page"
+                    disabled={pageNumber >= activeTotalPages}
+                    onClick={() => setPageNumber((p) => Math.min(activeTotalPages, p + 1))}
+                    className="p-1.5 rounded-md text-[#1E293B] hover:bg-[#F3EFE6] disabled:opacity-35 cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
             </div>
+
+            {/* Real Original / Branded A4 PDF Canvas */}
+            <EsheetPdfCanvasPreview
+              subject={subject}
+              pageNumber={pageNumber}
+              sourceMode={previewSource}
+              isOnline={isOnline}
+              onTotalPages={(n) => setTotalPages(n)}
+              onBusyChange={setPreviewBusy}
+              branding={{
+                instituteName: previewName,
+                seriesSubtitle: previewSeriesSubtitle,
+                showPhone,
+                phone1: sanitizeEsheetPhone(phone1),
+                phone2: sanitizeEsheetPhone(phone2),
+                showLogo,
+                watermarkMode,
+                primaryColor: safePrimary,
+                secondaryColor: safeSecondary,
+                accentColor: safeAccent,
+                logoDataUrl,
+              }}
+            />
           </div>
         </section>
 
@@ -1400,7 +1231,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                       type="button"
                       onClick={() => {
                         setSubject(id);
-                        setPreviewMode('inside');
+                        setPageNumber(5);
                         document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
                       }}
                       className="text-xs font-semibold text-[#526071] hover:text-[#1B4332] cursor-pointer"

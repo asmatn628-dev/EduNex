@@ -846,6 +846,12 @@ export function createApiApp() {
     message: 'Download limit reached for now. Please wait a few minutes and try again.',
     keyFn: (req) => `public-esheet:${getClientIp(req)}`,
   });
+  const publicEsheetPreviewLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 150,
+    message: 'Preview refresh limit reached for now. Please wait a few minutes and try again.',
+    keyFn: (req) => `public-esheet-preview:${getClientIp(req)}`,
+  });
   const adminOtpSendLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 12,
@@ -3185,97 +3191,113 @@ export function createApiApp() {
     });
   });
 
+  async function handlePublicEsheetRender(
+    req: express.Request,
+    res: express.Response,
+    opts: { allowDefaultNameFallback: boolean; disposition: 'attachment' | 'inline' }
+  ) {
+    try {
+      const rawSubject = String(req.params.subject || '').trim().toLowerCase();
+      if (rawSubject !== 'science' && rawSubject !== 'maths') {
+        res.status(400).json({ error: 'Invalid E-Sheet subject. Choose science or maths.' });
+        return;
+      }
+      const subject = rawSubject as EsheetSubject;
+
+      const body = (req.body || {}) as {
+        instituteName?: unknown;
+        phone1?: unknown;
+        phone2?: unknown;
+        showPhone?: unknown;
+        showLogo?: unknown;
+        watermarkMode?: unknown;
+        seriesSubtitle?: unknown;
+        primaryColor?: unknown;
+        secondaryColor?: unknown;
+        accentColor?: unknown;
+        logoDataUrl?: unknown;
+      };
+
+      const nameCheck = validatePublicEsheetInstituteName(
+        typeof body.instituteName === 'string' ? body.instituteName : undefined
+      );
+      if (!nameCheck.ok && !opts.allowDefaultNameFallback) {
+        res.status(400).json({ error: nameCheck.error });
+        return;
+      }
+      const resolvedInstituteName = nameCheck.ok ? nameCheck.value : 'EduNex';
+
+      const showPhone = body.showPhone !== false;
+      const showLogo = body.showLogo !== false;
+      const phone1 = typeof body.phone1 === 'string' ? body.phone1 : '';
+      const phone2 = typeof body.phone2 === 'string' ? body.phone2 : '';
+
+      let logo: { buffer: Buffer; mimeType: string } | null = null;
+      if (body.logoDataUrl !== undefined && body.logoDataUrl !== null && body.logoDataUrl !== '') {
+        const parsedLogo = parseValidatedLogoDataUrl(body.logoDataUrl);
+        if (parsedLogo.error) {
+          res.status(400).json({ error: parsedLogo.error });
+          return;
+        }
+        logo = parsedLogo.logo;
+      }
+
+      const watermarkMode =
+        typeof body.watermarkMode === 'string'
+          ? (body.watermarkMode as 'auto' | 'logo' | 'text' | 'none')
+          : 'auto';
+      const needsLogo = Boolean(logo) && (showLogo || watermarkMode === 'logo');
+      const { buffer: masterPdf, source } = await loadMasterEsheetPdf(subject);
+      const customized = customizeEsheetPdf(masterPdf, {
+        instituteName: resolvedInstituteName,
+        phone1,
+        phone2,
+        showPhone,
+        showLogo: showLogo && Boolean(logo),
+        watermarkMode,
+        seriesSubtitle:
+          typeof body.seriesSubtitle === 'string' ? body.seriesSubtitle : undefined,
+        primaryColor: normalizeHexColor(
+          typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
+          DEFAULT_ESHEET_COLORS.primary
+        ),
+        secondaryColor: normalizeHexColor(
+          typeof body.secondaryColor === 'string' ? body.secondaryColor : undefined,
+          DEFAULT_ESHEET_COLORS.secondary
+        ),
+        accentColor: normalizeHexColor(
+          typeof body.accentColor === 'string' ? body.accentColor : undefined,
+          DEFAULT_ESHEET_COLORS.accent
+        ),
+        logo: needsLogo ? logo : null,
+      });
+
+      const fileName = buildEsheetDownloadFilename(resolvedInstituteName, subject);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-ESheet-Source', source);
+      res.setHeader('Content-Disposition', `${opts.disposition}; filename="${fileName}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(customized);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to generate E-Sheet PDF.',
+      });
+    }
+  }
+
   app.post(
     '/api/esheet/public/:subject/download',
     publicEsheetLimiter,
     express.json({ limit: '4mb' }),
-    async (req, res) => {
-      try {
-        const rawSubject = String(req.params.subject || '').trim().toLowerCase();
-        if (rawSubject !== 'science' && rawSubject !== 'maths') {
-          res.status(400).json({ error: 'Invalid E-Sheet subject. Choose science or maths.' });
-          return;
-        }
-        const subject = rawSubject as EsheetSubject;
+    (req, res) => void handlePublicEsheetRender(req, res, { allowDefaultNameFallback: false, disposition: 'attachment' })
+  );
 
-        const body = (req.body || {}) as {
-          instituteName?: unknown;
-          phone1?: unknown;
-          phone2?: unknown;
-          showPhone?: unknown;
-          showLogo?: unknown;
-          watermarkMode?: unknown;
-          seriesSubtitle?: unknown;
-          primaryColor?: unknown;
-          secondaryColor?: unknown;
-          accentColor?: unknown;
-          logoDataUrl?: unknown;
-        };
-
-        const nameCheck = validatePublicEsheetInstituteName(
-          typeof body.instituteName === 'string' ? body.instituteName : undefined
-        );
-        if (!nameCheck.ok) {
-          res.status(400).json({ error: nameCheck.error });
-          return;
-        }
-
-        const showPhone = body.showPhone !== false;
-        const showLogo = body.showLogo !== false;
-        const phone1 = typeof body.phone1 === 'string' ? body.phone1 : '';
-        const phone2 = typeof body.phone2 === 'string' ? body.phone2 : '';
-
-        let logo: { buffer: Buffer; mimeType: string } | null = null;
-        if (body.logoDataUrl !== undefined && body.logoDataUrl !== null && body.logoDataUrl !== '') {
-          const parsedLogo = parseValidatedLogoDataUrl(body.logoDataUrl);
-          if (parsedLogo.error) {
-            res.status(400).json({ error: parsedLogo.error });
-            return;
-          }
-          logo = parsedLogo.logo;
-        }
-
-        const { buffer: masterPdf, source } = await loadMasterEsheetPdf(subject);
-        const customized = customizeEsheetPdf(masterPdf, {
-          instituteName: nameCheck.value,
-          phone1,
-          phone2,
-          showPhone,
-          showLogo: showLogo && Boolean(logo),
-          watermarkMode:
-            typeof body.watermarkMode === 'string'
-              ? (body.watermarkMode as 'auto' | 'logo' | 'text' | 'none')
-              : 'auto',
-          seriesSubtitle:
-            typeof body.seriesSubtitle === 'string' ? body.seriesSubtitle : undefined,
-          primaryColor: normalizeHexColor(
-            typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
-            DEFAULT_ESHEET_COLORS.primary
-          ),
-          secondaryColor: normalizeHexColor(
-            typeof body.secondaryColor === 'string' ? body.secondaryColor : undefined,
-            DEFAULT_ESHEET_COLORS.secondary
-          ),
-          accentColor: normalizeHexColor(
-            typeof body.accentColor === 'string' ? body.accentColor : undefined,
-            DEFAULT_ESHEET_COLORS.accent
-          ),
-          logo,
-        });
-
-        const fileName = buildEsheetDownloadFilename(nameCheck.value, subject);
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('X-ESheet-Source', source);
-        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-        res.setHeader('Cache-Control', 'no-store');
-        res.send(customized);
-      } catch (err) {
-        res.status(500).json({
-          error: err instanceof Error ? err.message : 'Unable to generate E-Sheet PDF.',
-        });
-      }
-    }
+  app.post(
+    '/api/esheet/public/:subject/preview',
+    publicEsheetPreviewLimiter,
+    express.json({ limit: '4mb' }),
+    (req, res) => void handlePublicEsheetRender(req, res, { allowDefaultNameFallback: true, disposition: 'inline' })
   );
 
   // Admin E-Sheet PDF download endpoints (customizes clean B&W master stored in R2 /ESheet)
