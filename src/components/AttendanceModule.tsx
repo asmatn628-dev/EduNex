@@ -82,6 +82,7 @@ interface AttendanceModuleProps {
     includeLeaves?: boolean;
   }) => void;
   loadingAttendance?: boolean;
+  focusedStudentId?: string;
 }
 
 export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
@@ -100,6 +101,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   onQuickAdd,
   onLoadAttendanceScope,
   loadingAttendance = false,
+  focusedStudentId,
 }) => {
   const isTeacher = effectiveRole === 'teacher';
   const canTakeStudentRollCall = effectiveRole === 'admin' || (isTeacher && isClassIncharge);
@@ -156,13 +158,19 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   // Leave request form state
   const [showLeaveForm, setShowLeaveForm] = useState(false);
   const [leaveStudentId, setLeaveStudentId] = useState(
-    user?.studentId || user?.linkedStudentIds?.[0] || bundle.students[0]?.id || ''
+    focusedStudentId || user?.studentId || user?.linkedStudentIds?.[0] || bundle.students[0]?.id || ''
   );
   const [leaveCategory, setLeaveCategory] = useState<LeaveRequest['category']>('sick');
   const [leaveStartDate, setLeaveStartDate] = useState(selectedDate);
   const [leaveEndDate, setLeaveEndDate] = useState(selectedDate);
   const [leaveReason, setLeaveReason] = useState('');
   const [leaveReviewNotes, setLeaveReviewNotes] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!canEdit && focusedStudentId) {
+      setLeaveStudentId(focusedStudentId);
+    }
+  }, [canEdit, focusedStudentId]);
 
   useEffect(() => {
     if (!onLoadAttendanceScope) return;
@@ -195,7 +203,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
   const openLeaveForm = () => {
     setLeaveStudentId(
-      user?.studentId || user?.linkedStudentIds?.[0] || bundle.students[0]?.id || ''
+      focusedStudentId || user?.studentId || user?.linkedStudentIds?.[0] || bundle.students[0]?.id || ''
     );
     setLeaveCategory('sick');
     setLeaveStartDate(selectedDate);
@@ -206,6 +214,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
   const scopedBaseStudents = useMemo(() => {
     if (canEdit) return bundle.students;
+    if (focusedStudentId) {
+      const focusedMatches = bundle.students.filter((s) => s.id === focusedStudentId);
+      if (focusedMatches.length > 0) return focusedMatches;
+    }
     if (user?.studentId) {
       return bundle.students.filter((s) => s.id === user.studentId);
     }
@@ -214,7 +226,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       return bundle.students.filter((s) => allowed.has(s.id));
     }
     return bundle.students;
-  }, [canEdit, bundle.students, user?.studentId, user?.linkedStudentIds]);
+  }, [canEdit, bundle.students, focusedStudentId, user?.studentId, user?.linkedStudentIds]);
 
   const filteredStudents = useMemo(() => {
     return scopedBaseStudents
@@ -411,7 +423,11 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
           <p className="text-xs text-[#526071]">
-            {canEdit ? 'Daily Roll Call & Leaves' : 'Attendance & Leave History'}
+            {canEdit
+              ? 'Daily Roll Call & Leaves'
+              : effectiveRole === 'parent' && scopedBaseStudents[0]
+              ? `Attendance & Leave History · ${scopedBaseStudents[0].fullName}`
+              : 'Attendance & Leave History'}
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
             Attendance

@@ -36,6 +36,12 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({
   );
   const [hoveredTerm, setHoveredTerm] = useState<string | null>(null);
 
+  React.useEffect(() => {
+    if (focusedStudentId) {
+      setSelectedStudentId(focusedStudentId);
+    }
+  }, [focusedStudentId]);
+
   const student =
     bundle.students.find(
       (s) =>

@@ -48,6 +48,7 @@ import type { QuickAddCreatedResult, QuickAddEntityMode } from './QuickAddEntity
 interface CalendarAndNoticesModuleProps {
   bundle: InstituteBundle;
   effectiveRole: UserRole;
+  focusedStudentId?: string;
   onEnablePush?: () => Promise<void>;
   onSendTestPush?: () => Promise<void>;
   onSaveEvent: (evt: Partial<CalendarEvent>) => void;
@@ -75,6 +76,7 @@ const WEEKDAYS = TIMETABLE_WEEKDAYS;
 export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> = ({
   bundle,
   effectiveRole,
+  focusedStudentId,
   onEnablePush,
   onSendTestPush,
   onSaveEvent,
@@ -89,7 +91,14 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
   const canEdit = effectiveRole === 'admin';
   const canManageTimetable = effectiveRole === 'admin';
   const isStudent = effectiveRole === 'student';
-  const studentOwnClass = isStudent ? bundle.classes[0] || null : null;
+  const isSingleStudentPortal = effectiveRole === 'student' || effectiveRole === 'parent';
+  const focusedStudent = useMemo(
+    () => bundle.students.find((s) => s.id === focusedStudentId) || bundle.students[0] || null,
+    [bundle.students, focusedStudentId]
+  );
+  const studentOwnClass = isSingleStudentPortal
+    ? bundle.classes.find((c) => c.id === focusedStudent?.classId) || bundle.classes[0] || null
+    : null;
   const canSaveTimetable = Boolean(onSaveTimetableSlots || onSaveTimetableSlot);
   const [subTab, setSubTab] = useState<'calendar' | 'timetable'>('calendar');
   useSystemBack(subTab !== 'calendar', () => setSubTab('calendar'), 20);
@@ -183,7 +192,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
     return cells;
   }, [year, month, monthPrefix]);
 
-  const effectiveTtClassId = isStudent ? (studentOwnClass?.id || 'all') : ttClassId;
+  const effectiveTtClassId = isSingleStudentPortal ? (studentOwnClass?.id || 'all') : ttClassId;
 
   const filteredSlots = useMemo(() => {
     return (bundle.timetable || [])
@@ -1457,15 +1466,21 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
             </form>
           </FormModal>
 
-          {/* Filter by Class (hidden for students who only view their own class) */}
+          {/* Filter by Class (hidden for students and parents who view the selected student's class) */}
           <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#526071]">
               <Clock className="w-4 h-4 text-[#1B4332]" />
-              <span>{isStudent ? 'My Class Timetable:' : 'Filter Timetable Section:'}</span>
+              <span>
+                {isStudent
+                  ? 'My Class Timetable:'
+                  : isSingleStudentPortal
+                  ? `${focusedStudent?.fullName || 'Student'}'s Timetable:`
+                  : 'Filter Timetable Section:'}
+              </span>
             </div>
-            {isStudent ? (
+            {isSingleStudentPortal ? (
               <span className="inline-flex items-center rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
-                {studentOwnClass?.name || 'My Class'}
+                {studentOwnClass?.name || focusedStudent?.section || 'Assigned Class'}
               </span>
             ) : (
               <select

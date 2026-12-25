@@ -67,6 +67,13 @@ export const StudentCardsModule: React.FC<StudentCardsModuleProps> = ({
   const [selectedId, setSelectedId] = useState<string>(
     focusedStudentId || bundle.students[0]?.id || ''
   );
+
+  React.useEffect(() => {
+    if (focusedStudentId) {
+      setSelectedId(focusedStudentId);
+    }
+  }, [focusedStudentId]);
+
   const [template, setTemplate] = useState<'classic' | 'horizontal' | 'compact'>('classic');
   const [showBack, setShowBack] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);

@@ -6,6 +6,7 @@ import {
   BookOpen,
   Building2,
   CalendarDays,
+  Check,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -141,6 +142,13 @@ import {
   type CampusNotificationItem,
   type NotificationPreferences,
 } from './utils/notificationFeed';
+import {
+  getLinkedStudentsForParent,
+  loadSelectedParentStudentId,
+  resolveSelectedParentStudent,
+  saveSelectedParentStudentId,
+  scopeBundleForParentStudent,
+} from './utils/parentPortal';
 
 const AnalyticsModule = React.lazy(() =>
   import('./components/AnalyticsModule').then((m) => ({ default: m.AnalyticsModule }))
@@ -321,6 +329,11 @@ export default function App() {
   const [parentFamilyInstitutes, setParentFamilyInstitutes] = useState<
     ParentFamilyInstituteSummary[]
   >([]);
+  const [selectedParentStudentId, setSelectedParentStudentId] = useState<string>(() =>
+    initialSession
+      ? loadSelectedParentStudentId(initialSession.user.instituteId, initialSession.user.id)
+      : ''
+  );
   const [switchingInstituteId, setSwitchingInstituteId] = useState<string | null>(null);
   const parentFamilyLoadedKeyRef = useRef<string | null>(null);
   const [pendingGoogleSetup, setPendingGoogleSetup] = useState<GoogleVerifiedProfile | null>(null);
@@ -506,11 +519,47 @@ export default function App() {
   const effectiveRole: UserRole =
     user?.role === 'admin' && previewRole ? previewRole : user?.role || 'student';
 
+  useEffect(() => {
+    if (!user) {
+      setSelectedParentStudentId('');
+      return;
+    }
+    setSelectedParentStudentId(loadSelectedParentStudentId(user.instituteId, user.id));
+  }, [user?.instituteId, user?.id]);
+
+  const parentLinkedStudents = useMemo(() => {
+    if (!bundle || !user) return [];
+    return getLinkedStudentsForParent(bundle.students, user, effectiveRole);
+  }, [bundle, user, effectiveRole]);
+
+  const activeParentStudent = useMemo(
+    () => resolveSelectedParentStudent(parentLinkedStudents, selectedParentStudentId),
+    [parentLinkedStudents, selectedParentStudentId]
+  );
+
+  const handleSelectParentStudent = useCallback(
+    (studentId: string, options?: { announce?: boolean }) => {
+      setSelectedParentStudentId(studentId);
+      if (user) {
+        saveSelectedParentStudentId(user.instituteId, user.id, studentId);
+      }
+      if (options?.announce) {
+        const picked = parentLinkedStudents.find((s) => s.id === studentId);
+        if (picked) {
+          showToast(`Viewing records for ${picked.fullName}`);
+        }
+      }
+    },
+    [user, parentLinkedStudents, showToast]
+  );
+
   const focusedStudentId =
-    user?.role === 'student'
-      ? user.studentId
-      : user?.role === 'parent'
-      ? user.linkedStudentIds[0]
+    effectiveRole === 'student'
+      ? user?.role === 'student'
+        ? user.studentId
+        : bundle?.students[0]?.id
+      : effectiveRole === 'parent'
+      ? activeParentStudent?.id || user?.linkedStudentIds?.[0] || bundle?.students[0]?.id
       : bundle?.students[0]?.id;
 
   const activeTeacherId =
@@ -607,6 +656,19 @@ export default function App() {
       classTests: (bundle.classTests || []).filter((t) => inchargeSet.has(t.classId)),
     };
   }, [bundle, effectiveRole, teacherInchargeClassIds]);
+
+  const parentScopedBundle = useMemo<InstituteBundle | null>(() => {
+    if (!bundle) return null;
+    if (effectiveRole !== 'parent' || !activeParentStudent) return bundle;
+    return scopeBundleForParentStudent(bundle, activeParentStudent.id, effectiveRole);
+  }, [bundle, effectiveRole, activeParentStudent]);
+
+  const activeWorkspaceBundle = useMemo<InstituteBundle | null>(() => {
+    if (!bundle) return null;
+    if (effectiveRole === 'teacher' && teacherScopedBundle) return teacherScopedBundle;
+    if (effectiveRole === 'parent' && parentScopedBundle) return parentScopedBundle;
+    return bundle;
+  }, [bundle, effectiveRole, teacherScopedBundle, parentScopedBundle]);
 
   useEffect(() => {
     if (effectiveRole !== 'admin' && activeTab === 'payroll') {
@@ -1630,9 +1692,10 @@ export default function App() {
   }, [navigateToTab]);
 
   const notificationFeed = useMemo(() => {
-    if (!bundle || !user) return [];
-    return buildNotificationFeed({ bundle, user, effectiveRole });
-  }, [bundle, user, effectiveRole]);
+    const targetBundle = activeWorkspaceBundle || bundle;
+    if (!targetBundle || !user) return [];
+    return buildNotificationFeed({ bundle: targetBundle, user, effectiveRole });
+  }, [activeWorkspaceBundle, bundle, user, effectiveRole]);
 
   const readNotificationIdSet = useMemo(() => new Set(readNotificationIds), [readNotificationIds]);
 
@@ -1647,7 +1710,9 @@ export default function App() {
 
   useEffect(() => {
     if (!user || !bundle) return;
-    const scopeKey = `${user.instituteId}:${user.id}:${effectiveRole}`;
+    const scopeKey = `${user.instituteId}:${user.id}:${effectiveRole}:${
+      effectiveRole === 'parent' ? activeParentStudent?.id || '' : ''
+    }`;
     const prev = prevNotificationFeedRef.current;
     if (!prev || prev.scopeKey !== scopeKey) {
       prevNotificationFeedRef.current = { scopeKey, feed: notificationFeed };
@@ -1706,7 +1771,7 @@ export default function App() {
         requireInteraction: false,
       }
     );
-  }, [user, bundle, effectiveRole, notificationFeed, notificationPrefs, readNotificationIdSet]);
+  }, [user, bundle, effectiveRole, activeParentStudent?.id, notificationFeed, notificationPrefs, readNotificationIdSet]);
 
   const handleUpdateNotificationPrefs = useCallback(
     (next: NotificationPreferences) => {
@@ -2939,6 +3004,8 @@ export default function App() {
       count:
         effectiveRole === 'teacher'
           ? (teacherInchargeBundle?.fees || []).filter((f) => f.status !== 'paid').length
+          : effectiveRole === 'parent'
+          ? (parentScopedBundle?.fees || []).filter((f) => f.status !== 'paid').length
           : bundle.fees.filter((f) => f.status !== 'paid').length,
     },
     {
@@ -3206,6 +3273,53 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        {/* Parent Multi-Child Switcher in Desktop Sidebar */}
+        {effectiveRole === 'parent' && parentLinkedStudents.length > 0 && (
+          <div className="p-3 border-b border-[#E5DFD3] bg-[#FAF8F4]/70 space-y-1.5">
+            <div className="px-1 flex items-center justify-between text-[11px] font-semibold text-[#526071]">
+              <span>
+                {parentLinkedStudents.length > 1 ? 'Select Student' : 'Active Student'}
+              </span>
+              {parentLinkedStudents.length > 1 && (
+                <span className="font-mono text-[#1B4332]">{parentLinkedStudents.length}</span>
+              )}
+            </div>
+            <div className="space-y-1 max-h-40 overflow-y-auto">
+              {parentLinkedStudents.map((child) => {
+                const isSelected = child.id === activeParentStudent?.id;
+                const childCls = bundle.classes.find((c) => c.id === child.classId);
+                return (
+                  <button
+                    key={child.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    disabled={parentLinkedStudents.length <= 1}
+                    onClick={() => handleSelectParentStudent(child.id, { announce: true })}
+                    className={`w-full flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors ${
+                      isSelected
+                        ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4] font-semibold'
+                        : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6] cursor-pointer'
+                    } disabled:cursor-default`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate">{child.fullName}</div>
+                      <div
+                        className={`text-[10px] font-mono truncate ${
+                          isSelected ? 'text-[#FAF8F4]/80' : 'text-[#526071]'
+                        }`}
+                      >
+                        {childCls ? `${childCls.gradeLevel} · ${childCls.section}` : `Sec ${child.section}`}
+                        {child.rollNo ? ` · #${child.rollNo}` : ''}
+                      </div>
+                    </div>
+                    {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <nav className="flex-1 p-3.5 space-y-5 overflow-y-auto" aria-label="Workspace navigation">
           {navGroups.map((group) => {
@@ -3650,19 +3764,16 @@ export default function App() {
           </div>
         )}
 
-        {/* Parent Multi-Child & Multi-Institute Switcher */}
+        {/* Parent Multi-Institute Switcher */}
         {effectiveRole === 'parent' &&
           user.role === 'parent' &&
-          (parentFamilyInstitutes.length > 1 ||
-            parentFamilyInstitutes.reduce((sum, i) => sum + i.studentCount, 0) > 1) && (
+          parentFamilyInstitutes.length > 1 && (
             <div className="border-b border-[#E5DFD3] bg-[#FAF8F4] px-4 sm:px-6 lg:px-8 py-2.5 no-print">
               <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#526071] shrink-0">
                     <Building2 className="w-3.5 h-3.5 text-[#1B4332]" />
-                    {parentFamilyInstitutes.length > 1
-                      ? `${parentFamilyInstitutes.length} Linked Institutes`
-                      : 'All Linked Children'}
+                    {parentFamilyInstitutes.length} Linked Institutes
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {parentFamilyInstitutes.map((inst) => {
@@ -3709,10 +3820,14 @@ export default function App() {
           <div key={`${activeTab}:${effectiveRole}`} className="animate-view-enter">
             {activeTab === 'overview' && (
               <DashboardOverview
-                bundle={effectiveRole === 'teacher' && teacherScopedBundle ? teacherScopedBundle : bundle}
+                bundle={activeWorkspaceBundle || bundle}
                 user={user}
                 effectiveRole={effectiveRole}
                 token={token}
+                parentLinkedStudents={parentLinkedStudents}
+                parentClasses={bundle.classes}
+                selectedParentStudentId={activeParentStudent?.id}
+                onSelectParentStudent={(sid) => handleSelectParentStudent(sid)}
                 onNavigate={(tab) => navigateToTab(tab as NavTab)}
                 onToggleHomework={(homeworkId, studentId, status, note) =>
                   enqueueMutation(
@@ -3846,7 +3961,7 @@ export default function App() {
                 />
               ) : (
                 <StudentCardsModule
-                  bundle={bundle}
+                  bundle={activeWorkspaceBundle || bundle}
                   effectiveRole={effectiveRole}
                   token={token}
                   focusedStudentId={focusedStudentId}
@@ -3859,11 +3974,12 @@ export default function App() {
                 bundle={
                   effectiveRole === 'teacher' && teacherInchargeBundle
                     ? teacherInchargeBundle
-                    : bundle
+                    : activeWorkspaceBundle || bundle
                 }
                 user={user}
                 effectiveRole={effectiveRole}
                 token={token}
+                focusedStudentId={focusedStudentId}
                 activeTeacherId={activeTeacherId}
                 isClassIncharge={isClassIncharge}
                 loadingAttendance={loadingAttendanceScope}
@@ -3896,11 +4012,7 @@ export default function App() {
 
             {activeTab === 'grades' && (
               <GradesAndHomeworkModule
-                bundle={
-                  effectiveRole === 'teacher' && teacherScopedBundle
-                    ? teacherScopedBundle
-                    : bundle
-                }
+                bundle={activeWorkspaceBundle || bundle}
                 effectiveRole={effectiveRole}
                 token={token}
                 focusedStudentId={focusedStudentId}
@@ -3989,11 +4101,7 @@ export default function App() {
 
             {activeTab === 'analytics' && (
               <AnalyticsModule
-                bundle={
-                  effectiveRole === 'teacher' && teacherScopedBundle
-                    ? teacherScopedBundle
-                    : bundle
-                }
+                bundle={activeWorkspaceBundle || bundle}
                 effectiveRole={effectiveRole}
                 focusedStudentId={focusedStudentId}
                 onQuickAdd={effectiveRole === 'admin' ? openQuickAdd : undefined}
@@ -4006,7 +4114,7 @@ export default function App() {
                   bundle={
                     effectiveRole === 'teacher' && teacherInchargeBundle
                       ? teacherInchargeBundle
-                      : bundle
+                      : activeWorkspaceBundle || bundle
                   }
                   effectiveRole={effectiveRole}
                   token={token}
@@ -4030,9 +4138,10 @@ export default function App() {
                 bundle={
                   effectiveRole === 'teacher' && teacherInchargeBundle
                     ? teacherInchargeBundle
-                    : bundle
+                    : activeWorkspaceBundle || bundle
                 }
                 effectiveRole={effectiveRole}
+                focusedStudentId={focusedStudentId}
                 onSaveFee={(fee) => enqueueMutation('UPSERT_FEE', fee, 'Invoice issued.')}
                 onRecordPayment={(payload) =>
                   enqueueMutation('RECORD_FEE_PAYMENT', payload, 'Payment recorded.')
@@ -4098,8 +4207,9 @@ export default function App() {
 
             {activeTab === 'calendar' && (
               <CalendarAndNoticesModule
-                bundle={bundle}
+                bundle={activeWorkspaceBundle || bundle}
                 effectiveRole={effectiveRole}
+                focusedStudentId={focusedStudentId}
                 onEnablePush={handleEnablePushAlerts}
                 onSendTestPush={handleSendTestAlert}
                 onSaveEvent={(evt) =>
@@ -4248,7 +4358,7 @@ export default function App() {
       {/* Command Palette Search Modal */}
       <CommandPaletteModal
         open={searchModalOpen}
-        bundle={bundle}
+        bundle={activeWorkspaceBundle || bundle}
         effectiveRole={effectiveRole}
         modules={visibleNav.map((n) => ({ id: n.id, label: n.label }))}
         onClose={() => setSearchModalOpen(false)}
@@ -4413,9 +4523,9 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 font-display text-lg font-semibold text-[#1E293B]">
+              <span className="inline-flex items-center gap-2 font-display text-base font-semibold text-[#1E293B] whitespace-nowrap min-w-0">
                 <EduNexLogo size="xs" showWordmark={false} />
-                <span>EduNex Modules</span>
+                <span className="truncate">EduNex Modules</span>
               </span>
               <div className="flex items-center gap-2">
                 <PWAInstallButton compact />
@@ -4429,6 +4539,74 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {effectiveRole === 'parent' && parentLinkedStudents.length > 0 && (
+              <div
+                data-testid="more-parent-student-switcher"
+                className="rounded-xl border border-[#E5DFD3] bg-white p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-[#526071]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>
+                      {parentLinkedStudents.length > 1
+                        ? `Select Student (${parentLinkedStudents.length})`
+                        : 'Selected Student'}
+                    </span>
+                  </span>
+                  {activeParentStudent && (
+                    <span className="font-mono text-[11px] text-[#1B4332] truncate max-w-[150px]">
+                      {activeParentStudent.fullName}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
+                  {parentLinkedStudents.map((child) => {
+                    const isSelected = child.id === activeParentStudent?.id;
+                    const childCls = bundle.classes.find((c) => c.id === child.classId);
+                    return (
+                      <button
+                        key={child.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        disabled={parentLinkedStudents.length <= 1}
+                        onClick={() => handleSelectParentStudent(child.id, { announce: true })}
+                        className={`w-full flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                          isSelected
+                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4] font-semibold'
+                            : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:bg-[#F3EFE6] cursor-pointer'
+                        } disabled:cursor-default`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <AvatarBox
+                            name={child.fullName}
+                            src={child.photoUrl}
+                            r2Key={child.photoKey}
+                            token={token}
+                            sizeClass="w-7 h-7"
+                            roundedClass="rounded-lg"
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate">{child.fullName}</div>
+                            <div
+                              className={`text-[11px] font-mono truncate ${
+                                isSelected ? 'text-[#FAF8F4]/80' : 'text-[#526071]'
+                              }`}
+                            >
+                              {childCls
+                                ? `${childCls.gradeLevel} · ${childCls.section}`
+                                : `Sec ${child.section}`}
+                              {child.rollNo ? ` · Roll ${child.rollNo}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        {isSelected && <Check className="w-4 h-4 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5">
               {visibleNav.map((item) => {

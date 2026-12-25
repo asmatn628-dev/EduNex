@@ -153,12 +153,14 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 }) => {
   const canEdit = effectiveRole === 'admin' || effectiveRole === 'teacher';
   const isStudent = effectiveRole === 'student';
+  const isParentPortal = effectiveRole === 'parent';
+  const isSingleStudentPortal = isStudent || isParentPortal;
   const studentOwnRecord = useMemo(
     () =>
-      isStudent
+      isSingleStudentPortal
         ? bundle.students.find((s) => s.id === focusedStudentId) || bundle.students[0] || null
         : null,
-    [isStudent, bundle.students, focusedStudentId]
+    [isSingleStudentPortal, bundle.students, focusedStudentId]
   );
   const studentOwnClassId = studentOwnRecord?.classId || bundle.classes[0]?.id || '';
   const studentOwnClass = useMemo(
@@ -174,7 +176,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const defaultSubTab = isStudent ? 'homework' : 'tests';
   useSystemBack(subTab !== defaultSubTab, () => setSubTab(defaultSubTab), 20);
   const [selectedClassId, setSelectedClassId] = useState<string>(bundle.classes[0]?.id || 'all');
-  const effectiveClassId = isStudent ? (studentOwnClassId || 'all') : selectedClassId;
+  const effectiveClassId = isSingleStudentPortal ? (studentOwnClassId || 'all') : selectedClassId;
   const [selectedTerm, setSelectedTerm] = useState<string>('Term 3');
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -187,6 +189,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
   const [seenTestId, setSeenTestId] = useState<string | null>(null);
   const [hwReviewNotes, setHwReviewNotes] = useState<Record<string, string>>({});
   const [page, setPage] = useState(1);
+
+  React.useEffect(() => {
+    setPage(1);
+    setExpandedTestId(null);
+  }, [focusedStudentId]);
   const [addingFilterSubject, setAddingFilterSubject] = useState(false);
   const [newFilterSubject, setNewFilterSubject] = useState('');
   const [gSubjectCustomMode, setGSubjectCustomMode] = useState(false);
@@ -1347,7 +1354,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
               subTab === 'homework' ? 'bg-white text-[#1B4332] shadow-sm' : 'text-[#526071] hover:text-[#1E293B]'
             }`}
           >
-            Homework ({isStudent ? bundle.homework.filter((h) => effectiveClassId === 'all' || h.classId === effectiveClassId).length : bundle.homework.length})
+            Homework ({isSingleStudentPortal ? bundle.homework.filter((h) => effectiveClassId === 'all' || h.classId === effectiveClassId).length : bundle.homework.length})
           </button>
           {canEdit && (
             <button
@@ -1367,9 +1374,13 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       {subTab !== 'marksheets' && (
       <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          {isStudent ? (
+          {isSingleStudentPortal ? (
             <div className="inline-flex items-center gap-2 rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
-              <span>My Class:</span>
+              <span>
+                {isParentPortal
+                  ? `${studentOwnRecord?.fullName || 'Selected Child'}:`
+                  : 'My Class:'}
+              </span>
               <span className="text-[#1E293B]">
                 {studentOwnClass?.name || studentOwnRecord?.section || 'Assigned Class'}
                 {studentOwnRecord?.rollNo ? ` · Roll ${studentOwnRecord.rollNo}` : ''}
@@ -2483,11 +2494,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                             : 'No grades match your current filters'}
                         </div>
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                          {((!isStudent && selectedClassId !== 'all') || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
+                          {((!isSingleStudentPortal && selectedClassId !== 'all') || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
                             <button
                               type="button"
                               onClick={() => {
-                                if (!isStudent) setSelectedClassId('all');
+                                if (!isSingleStudentPortal) setSelectedClassId('all');
                                 setSelectedTerm('all');
                                 setSelectedSubjectFilter('all');
                                 setSearchQuery('');
@@ -3263,7 +3274,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   {(testStatusFilter !== 'all' ||
-                    (!isStudent && selectedClassId !== 'all') ||
+                    (!isSingleStudentPortal && selectedClassId !== 'all') ||
                     selectedTerm !== 'all' ||
                     selectedSubjectFilter !== 'all' ||
                     searchQuery) && (
@@ -3271,7 +3282,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                       type="button"
                       onClick={() => {
                         setTestStatusFilter('all');
-                        if (!isStudent) setSelectedClassId('all');
+                        if (!isSingleStudentPortal) setSelectedClassId('all');
                         setSelectedTerm('all');
                         setSelectedSubjectFilter('all');
                         setSearchQuery('');
@@ -3435,7 +3446,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                             <SeenStatusAction
                               effectiveRole={effectiveRole}
                               targetStudents={
-                                isStudent && studentOwnRecord
+                                isSingleStudentPortal && studentOwnRecord
                                   ? studentOwnRecord.classId === test.classId
                                     ? [studentOwnRecord]
                                     : []
@@ -3738,11 +3749,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                         No student testing records match your current filter
                       </div>
                       <div className="flex flex-wrap items-center justify-center gap-2">
-                        {((!isStudent && selectedClassId !== 'all') || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
+                        {((!isSingleStudentPortal && selectedClassId !== 'all') || selectedTerm !== 'all' || selectedSubjectFilter !== 'all' || searchQuery) && (
                           <button
                             type="button"
                             onClick={() => {
-                              if (!isStudent) setSelectedClassId('all');
+                              if (!isSingleStudentPortal) setSelectedClassId('all');
                               setSelectedTerm('all');
                               setSelectedSubjectFilter('all');
                               setSearchQuery('');
@@ -4018,11 +4029,11 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                   : 'No homework assignments match your current filters'}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {((!isStudent && selectedClassId !== 'all') || selectedSubjectFilter !== 'all' || searchQuery || hwStatusFilter !== 'all') && (
+                {((!isSingleStudentPortal && selectedClassId !== 'all') || selectedSubjectFilter !== 'all' || searchQuery || hwStatusFilter !== 'all') && (
                   <button
                     type="button"
                     onClick={() => {
-                      if (!isStudent) setSelectedClassId('all');
+                      if (!isSingleStudentPortal) setSelectedClassId('all');
                       setSelectedSubjectFilter('all');
                       setSearchQuery('');
                       setHwStatusFilter('all');
@@ -4047,7 +4058,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
             </div>
           ) : (
           <div className="space-y-4">
-            {isStudent && studentOwnRecord && (
+            {isSingleStudentPortal && studentOwnRecord && (
               <div className="grid grid-cols-3 gap-3">
                 {(() => {
                   const classHw = bundle.homework.filter((h) => effectiveClassId === 'all' || h.classId === effectiveClassId);
@@ -4170,7 +4181,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                             compact
                             effectiveRole={effectiveRole}
                             targetStudents={
-                              isStudent && studentOwnRecord
+                              isSingleStudentPortal && studentOwnRecord
                                 ? studentOwnRecord.classId === hw.classId
                                   ? [studentOwnRecord]
                                   : []

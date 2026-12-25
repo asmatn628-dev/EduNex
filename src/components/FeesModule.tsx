@@ -69,6 +69,7 @@ type LedgerSortMode = 'due-asc' | 'balance-desc' | 'student-asc' | 'status-urgen
 interface FeesModuleProps {
   bundle: InstituteBundle;
   effectiveRole: UserRole;
+  focusedStudentId?: string;
   onSaveFee: (fee: Partial<FeeInvoice>) => void;
   onRecordPayment: (payload: RecordFeePaymentPayload) => void;
   onRevokeFee?: (payload: {
@@ -140,6 +141,7 @@ function statusUrgencyRank(status: FeeInvoice['status']): number {
 export const FeesModule: React.FC<FeesModuleProps> = ({
   bundle,
   effectiveRole,
+  focusedStudentId,
   onSaveFee,
   onRecordPayment,
   onRevokeFee,
@@ -153,7 +155,20 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const isAdmin = effectiveRole === 'admin';
   const isTeacher = effectiveRole === 'teacher';
   const isStudent = effectiveRole === 'student';
+  const isParent = effectiveRole === 'parent';
+  const isSingleStudentPortal = isStudent || isParent;
   const canManageFees = isAdmin || isTeacher;
+  const focusedStudent = useMemo(
+    () => bundle.students.find((s) => s.id === focusedStudentId) || bundle.students[0] || null,
+    [bundle.students, focusedStudentId]
+  );
+  const focusedClass = useMemo(
+    () =>
+      focusedStudent
+        ? bundle.classes.find((c) => c.id === focusedStudent.classId) || null
+        : bundle.classes[0] || null,
+    [bundle.classes, focusedStudent]
+  );
   const currentMonthIso = useMemo(() => new Date().toISOString().slice(0, 7), []);
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -171,7 +186,10 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const getDefaultDueDate = () =>
     new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
 
-  const [studentId, setStudentId] = useState(bundle.students[0]?.id || '');
+  const [studentId, setStudentId] = useState(focusedStudentId || bundle.students[0]?.id || '');
+  React.useEffect(() => {
+    if (focusedStudentId) setStudentId(focusedStudentId);
+  }, [focusedStudentId]);
   const [title, setTitle] = useState(`Monthly Fee — ${formatMonthLabel(currentMonthIso)}`);
   const [term, setTerm] = useState(formatMonthLabel(currentMonthIso));
   const [amountDue, setAmountDue] = useState('1450');
@@ -241,7 +259,9 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       if (filterMonth !== 'all' && getInvoiceMonthKey(f) !== filterMonth) {
         return false;
       }
-      if (isStudent) return true;
+      if (isSingleStudentPortal) {
+        return focusedStudent ? f.studentId === focusedStudent.id : true;
+      }
       if (filterGradeLevel === 'all' && filterSectionId === 'all') {
         return true;
       }
@@ -254,7 +274,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       const cls = classById.get(stu.classId);
       return (cls?.gradeLevel || '').trim().toLowerCase() === gradeNeedle;
     });
-  }, [bundle.fees, filterMonth, isStudent, filterGradeLevel, filterSectionId, studentById, classById]);
+  }, [bundle.fees, filterMonth, isSingleStudentPortal, focusedStudent, filterGradeLevel, filterSectionId, studentById, classById]);
 
   const feeReminderItems = useMemo(
     () => (canManageFees ? buildFeeReminderQueue(bundle, { invoiceFilter: scopedInvoices }) : []),
@@ -671,12 +691,20 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           <p className="text-xs text-[#526071]">
             {isTeacher
               ? `Assigned Class Fee Ledger · ${bundle.classes.map((c) => c.name).join(', ') || 'No assigned class yet'}`
+              : isParent
+              ? `Student Fee Ledger · ${focusedStudent?.fullName || 'Student'}${focusedClass ? ` · ${focusedClass.name}` : ''}`
               : isStudent
-              ? `Personal Tuition Ledger · ${bundle.classes[0]?.name || 'My Class'}`
+              ? `Personal Tuition Ledger · ${focusedClass?.name || 'My Class'}`
               : 'Tuition, Family Billing, Receipts & Reminders'}
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1E293B]">
-            {isTeacher ? 'My Class Fee Ledger' : isStudent ? 'My Fee Ledger' : 'Fee Ledgers'}
+            {isTeacher
+              ? 'My Class Fee Ledger'
+              : isParent
+              ? `Fee Ledger · ${focusedStudent?.fullName || 'Student'}`
+              : isStudent
+              ? 'My Fee Ledger'
+              : 'Fee Ledgers'}
           </h1>
         </div>
 
@@ -823,7 +851,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       )}
 
       {/* Primary View Switcher (Staff only) */}
-      {!isStudent && (
+      {!isSingleStudentPortal && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
             {(
@@ -869,7 +897,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       )}
 
       {/* VIEW 1: BY FAMILY (Inline Sibling Ledger View) */}
-      {!isStudent && viewMode === 'families' && (
+      {!isSingleStudentPortal && viewMode === 'families' && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative w-full sm:w-80">
@@ -1040,7 +1068,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       )}
 
       {/* VIEW 2: BY CLASS / SECTION SUMMARY */}
-      {!isStudent && viewMode === 'classes' && (
+      {!isSingleStudentPortal && viewMode === 'classes' && (
         <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -1133,17 +1161,18 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
         </div>
       )}
 
-      {/* VIEW 3: INVOICES LEDGER (Default + Student Portal) */}
-      {(isStudent || viewMode === 'invoices') && (
+      {/* VIEW 3: INVOICES LEDGER (Default + Student/Parent Portal) */}
+      {(isSingleStudentPortal || viewMode === 'invoices') && (
         <div className="space-y-3">
           {/* Filters & Sorting Strip */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {isStudent ? (
+            {isSingleStudentPortal ? (
               <div className="flex flex-wrap items-center gap-2.5 w-full justify-between">
                 <div className="inline-flex items-center gap-2 rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
-                  <span>My Fee Ledger:</span>
+                  <span>{isParent ? 'Student Ledger:' : 'My Fee Ledger:'}</span>
                   <span className="text-[#1E293B]">
-                    {bundle.classes[0]?.name || bundle.students[0]?.section || 'My Class'}
+                    {focusedStudent ? `${focusedStudent.fullName} · ` : ''}
+                    {focusedClass?.name || focusedStudent?.section || 'Class'}
                   </span>
                 </div>
                 <select

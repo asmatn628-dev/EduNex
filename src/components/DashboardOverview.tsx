@@ -17,7 +17,14 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import type { DayOfWeek, InstituteBundle, SessionUser, UserRole } from '../types/school';
+import type {
+  ClassSection,
+  DayOfWeek,
+  InstituteBundle,
+  SessionUser,
+  StudentRecord,
+  UserRole,
+} from '../types/school';
 import {
   buildWhatsAppLink,
   computeLetterAndGpa,
@@ -35,6 +42,10 @@ interface DashboardOverviewProps {
   user: SessionUser;
   effectiveRole: UserRole;
   token: string | null;
+  parentLinkedStudents?: StudentRecord[];
+  parentClasses?: ClassSection[];
+  selectedParentStudentId?: string;
+  onSelectParentStudent?: (studentId: string) => void;
   onNavigate: (tab: string) => void;
   onToggleHomework?: (
     homeworkId: string,
@@ -59,6 +70,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   user,
   effectiveRole,
   token,
+  parentLinkedStudents,
+  parentClasses,
+  selectedParentStudentId: controlledParentStudentId,
+  onSelectParentStudent,
   onNavigate,
   onToggleHomework,
 }) => {
@@ -67,6 +82,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   // Linked students for Parent sibling switcher (or single student)
   const linkedStudents = useMemo(() => {
     if (effectiveRole === 'parent') {
+      if (parentLinkedStudents && parentLinkedStudents.length > 0) {
+        return parentLinkedStudents;
+      }
       const matched = bundle.students.filter(
         (s) =>
           user.linkedStudentIds.includes(s.id) ||
@@ -79,22 +97,39 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       return matched.length > 0 ? matched : bundle.students.slice(0, 1);
     }
     return bundle.students;
-  }, [bundle.students, effectiveRole, user.linkedStudentIds, user.phone, user.studentId]);
+  }, [bundle.students, effectiveRole, parentLinkedStudents, user.linkedStudentIds, user.phone, user.studentId]);
 
-  const [selectedPortalStudentId, setSelectedPortalStudentId] = useState<string>('');
+  const [localSelectedPortalStudentId, setLocalSelectedPortalStudentId] = useState<string>('');
   const [hwFilter, setHwFilter] = useState<'all' | 'pending' | 'submitted'>('all');
 
+  const effectiveSelectedPortalId =
+    controlledParentStudentId !== undefined && effectiveRole === 'parent'
+      ? controlledParentStudentId
+      : localSelectedPortalStudentId;
+
+  const handleSelectChild = (studentId: string) => {
+    if (onSelectParentStudent) {
+      onSelectParentStudent(studentId);
+    } else {
+      setLocalSelectedPortalStudentId(studentId);
+    }
+  };
+
+  const switcherClasses = parentClasses && parentClasses.length > 0 ? parentClasses : bundle.classes;
+
   const focusStudent = useMemo(() => {
-    if (selectedPortalStudentId) {
-      const chosen = linkedStudents.find((s) => s.id === selectedPortalStudentId);
+    if (effectiveSelectedPortalId) {
+      const chosen =
+        bundle.students.find((s) => s.id === effectiveSelectedPortalId) ||
+        linkedStudents.find((s) => s.id === effectiveSelectedPortalId);
       if (chosen) return chosen;
     }
     return (
       linkedStudents.find((s) => s.id === user.studentId) ||
-      linkedStudents[0] ||
-      bundle.students[0]
+      bundle.students[0] ||
+      linkedStudents[0]
     );
-  }, [linkedStudents, selectedPortalStudentId, user.studentId, bundle.students]);
+  }, [linkedStudents, effectiveSelectedPortalId, user.studentId, bundle.students]);
 
   const focusClass = useMemo(
     () =>
@@ -358,20 +393,24 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
       {/* Parent Sibling Switcher */}
       {effectiveRole === 'parent' && linkedStudents.length > 1 && focusStudent && (
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] p-3 flex flex-wrap items-center gap-2">
+        <div
+          data-testid="overview-parent-student-switcher"
+          className="bg-white rounded-2xl border border-[#E5DFD3] p-3.5 flex flex-wrap items-center gap-2"
+        >
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#526071] px-2">
             <Users className="w-3.5 h-3.5 text-[#1B4332]" />
-            <span>Children:</span>
+            <span>Select Student ({linkedStudents.length}):</span>
           </span>
           {linkedStudents.map((child) => {
             const active = child.id === focusStudent.id;
-            const childCls = bundle.classes.find((c) => c.id === child.classId);
+            const childCls = switcherClasses.find((c) => c.id === child.classId);
             return (
               <button
                 key={child.id}
                 type="button"
-                onClick={() => setSelectedPortalStudentId(child.id)}
-                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                aria-pressed={active}
+                onClick={() => handleSelectChild(child.id)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   active
                     ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
                     : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:bg-[#F3EFE6]'
@@ -380,6 +419,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 <span>{child.fullName}</span>
                 <span className={`font-mono text-[11px] ${active ? 'text-[#FAF8F4]/80' : 'text-[#526071]'}`}>
                   {childCls ? `${childCls.gradeLevel} · ${childCls.section}` : `Sec ${child.section}`}
+                  {child.rollNo ? ` · #${child.rollNo}` : ''}
                 </span>
               </button>
             );
@@ -417,7 +457,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 {focusStudent.bloodGroup && focusStudent.bloodGroup !== 'Not Set' && (
                   <span>Blood Group: <strong className="text-[#1E293B]">{focusStudent.bloodGroup}</strong></span>
                 )}
-                {focusClass?.room && <span>Room {focusClass.room}</span>}
+                {focusClass?.room && (
+                  <span>
+                    {/^room\b/i.test(focusClass.room.trim())
+                      ? focusClass.room.trim()
+                      : `Room ${focusClass.room}`}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1185,7 +1231,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                         </div>
                         <div className="text-xs text-[#526071] truncate">
                           {teacher ? teacher.fullName : cls?.name || 'Class'}
-                          {slot.room ? ` · Room ${slot.room}` : ''}
+                          {slot.room
+                            ? ` · ${
+                                /^room\b/i.test(slot.room.trim())
+                                  ? slot.room.trim()
+                                  : `Room ${slot.room}`
+                              }`
+                            : ''}
                         </div>
                       </div>
                       <span className="font-mono text-xs font-semibold text-[#1B4332] tabular-nums shrink-0">

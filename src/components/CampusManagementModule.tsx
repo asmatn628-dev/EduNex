@@ -99,6 +99,7 @@ import {
   normalizeGuardianRelation,
   type GuardianRelation,
 } from '../utils/studentIdentity';
+import { getStudentsSetupSummary } from '../utils/studentsEmptyState';
 
 export type MgmtTab = 'classes' | 'students' | 'teachers' | 'admins';
 
@@ -477,10 +478,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   };
 
   // --- Section Handlers ---
-  const openCreateClass = (defaultGradeLevel?: string) => {
+  const openCreateClass = (defaultGradeLevel?: string, lockGrade = true) => {
     setEditingClassId(null);
     setClsGradeLevel(defaultGradeLevel || '');
-    setClsGradeLocked(Boolean(defaultGradeLevel));
+    setClsGradeLocked(Boolean(defaultGradeLevel) && lockGrade);
     setClsSection('');
     setClsName('');
     setClsNameManual(false);
@@ -1199,6 +1200,25 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     [filteredStudents, bundle.classes]
   );
 
+  const studentsSetupSummary = useMemo(
+    () =>
+      getStudentsSetupSummary({
+        classCount: classGroups.length,
+        sectionCount: manageableClasses.length,
+        teacherCount: bundle.teachers.length,
+        studentCount: bundle.students.length,
+        teacherMode,
+        manageableClassNames: manageableClasses.map((c) => c.name),
+      }),
+    [
+      classGroups.length,
+      manageableClasses,
+      bundle.teachers.length,
+      bundle.students.length,
+      teacherMode,
+    ]
+  );
+
   const filteredTeachers = useMemo(() => {
     const q = tchSearch.trim().toLowerCase();
     if (!q) return bundle.teachers;
@@ -1758,7 +1778,12 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                     {managingSection.name} · Student Roster
                   </h2>
                   <p className="text-xs text-[#526071]">
-                    Room {managingSection.room || '—'} ·{' '}
+                    {managingSection.room
+                      ? /^room\b/i.test(managingSection.room.trim())
+                        ? managingSection.room.trim()
+                        : `Room ${managingSection.room}`
+                      : 'Room —'}{' '}
+                    ·{' '}
                     {bundle.students.filter((s) => s.classId === managingSection.id).length}{' '}
                     enrolled · Edit student details or move between Classes & Sections.
                   </p>
@@ -2181,6 +2206,30 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   <option value="__add_class__">+ Add Class...</option>
                 </select>
               )}
+              {!clsGradeLocked && studentClassGrades.length === 0 && !clsGradeLevel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onQuickAdd) {
+                      onQuickAdd('class', {
+                        onCreated: (res) => {
+                          const nextGrade = res.gradeLevel || res.label;
+                          setClsGradeLevel(nextGrade);
+                          if (!clsNameManual && clsSection.trim()) {
+                            setClsName(`${nextGrade.trim()} - ${clsSection.trim()}`);
+                          }
+                        },
+                      });
+                    } else {
+                      openAddClassOnlyModal();
+                    }
+                  }}
+                  className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-[#1B4332] hover:underline"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>No classes yet — add your first Class</span>
+                </button>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">Section</label>
@@ -2514,7 +2563,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               />
               <button
                 type="button"
-                disabled={manageableClasses.length === 0}
+                disabled={teacherMode && manageableClasses.length === 0}
                 onClick={() =>
                   openCreateStudent(stuFilterClassId !== 'all' ? stuFilterClassId : manageableClasses[0]?.id)
                 }
@@ -2589,15 +2638,246 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                   key={`stu-rows-${stuFilterClassId}`}
                   className="divide-y divide-[#E5DFD3] text-sm animate-fade-in"
                 >
-                  {filteredStudents.length === 0 ? (
+                  {bundle.students.length === 0 ? (
                     <tr>
-                      <td colSpan={canPromote ? 6 : 5} className="py-10 px-4 text-center space-y-2">
+                      <td colSpan={canPromote ? 6 : 5} className="p-6 sm:p-8">
+                        {teacherMode ? (
+                          <div
+                            data-testid="students-empty-onboarding"
+                            className="mx-auto max-w-xl rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 text-center space-y-4"
+                          >
+                            <div className="w-11 h-11 rounded-2xl bg-[#1B4332]/10 text-[#1B4332] flex items-center justify-center mx-auto">
+                              <GraduationCap className="w-5 h-5" />
+                            </div>
+                            <div className="space-y-1.5">
+                              <h2 className="font-display text-lg font-semibold text-[#1E293B]">
+                                {studentsSetupSummary.headline}
+                              </h2>
+                              <p className="text-xs text-[#526071] leading-relaxed">
+                                {studentsSetupSummary.subtext}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                              <button
+                                type="button"
+                                disabled={manageableClasses.length === 0}
+                                onClick={() =>
+                                  openCreateStudent(
+                                    stuFilterClassId !== 'all'
+                                      ? stuFilterClassId
+                                      : manageableClasses[0]?.id
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 px-5 py-2.5 text-xs font-semibold text-[#FAF8F4] min-h-[42px]"
+                              >
+                                <Plus className="w-4 h-4" />
+                                <span>Add First Student</span>
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-[#526071]">
+                              Need another class, section, or faculty role? Ask your campus admin to create or assign it.
+                            </p>
+                          </div>
+                        ) : (
+                          <div
+                            data-testid="students-empty-onboarding"
+                            className="space-y-6"
+                          >
+                            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                              <div className="space-y-1.5 max-w-2xl">
+                                <div className="text-xs font-semibold text-[#1B4332]">
+                                  Campus Setup · Start Here
+                                </div>
+                                <h2 className="font-display text-xl font-semibold text-[#1E293B]">
+                                  {studentsSetupSummary.headline}
+                                </h2>
+                                <p className="text-xs text-[#526071] leading-relaxed">
+                                  {studentsSetupSummary.subtext}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openCreateStudent(manageableClasses[0]?.id)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2.5 text-xs font-semibold text-[#FAF8F4] min-h-[42px] whitespace-nowrap self-start md:self-auto"
+                              >
+                                <Plus className="w-4 h-4" />
+                                <span>Add First Student</span>
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                              {/* Step 1: Class */}
+                              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 flex flex-col justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-[#1E293B]">
+                                      01. First Class
+                                    </span>
+                                    <span className="font-mono tabular-nums text-[11px] font-semibold text-[#1B4332]">
+                                      {classGroups.length} added
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[#526071] truncate">
+                                    {classGroups.length > 0
+                                      ? classGroups
+                                          .slice(0, 2)
+                                          .map((g) => g.gradeLevel)
+                                          .join(', ') +
+                                        (classGroups.length > 2
+                                          ? ` +${classGroups.length - 2}`
+                                          : '')
+                                      : 'e.g. PG, Class 1 – Class 12'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={openAddClassOnlyModal}
+                                  className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold min-h-[38px] transition-colors ${
+                                    studentsSetupSummary.nextRecommendedStep === 'class'
+                                      ? 'bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4]'
+                                      : 'border border-[#E5DFD3] bg-white hover:border-[#1B4332] text-[#1E293B]'
+                                  }`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Add Class</span>
+                                </button>
+                              </div>
+
+                              {/* Step 2: Section */}
+                              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 flex flex-col justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-[#1E293B]">
+                                      02. First Section
+                                    </span>
+                                    <span className="font-mono tabular-nums text-[11px] font-semibold text-[#1B4332]">
+                                      {bundle.classes.length} added
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[#526071] truncate">
+                                    {bundle.classes.length > 0
+                                      ? bundle.classes
+                                          .slice(0, 2)
+                                          .map((c) => c.name)
+                                          .join(', ') +
+                                        (bundle.classes.length > 2
+                                          ? ` +${bundle.classes.length - 2}`
+                                          : '')
+                                      : 'e.g. Section A, Room, Subjects'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCreateClass(
+                                      classGroups.length === 1
+                                        ? classGroups[0].gradeLevel
+                                        : undefined,
+                                      false
+                                    )
+                                  }
+                                  className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold min-h-[38px] transition-colors ${
+                                    studentsSetupSummary.nextRecommendedStep === 'section'
+                                      ? 'bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4]'
+                                      : 'border border-[#E5DFD3] bg-white hover:border-[#1B4332] text-[#1E293B]'
+                                  }`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Add Section</span>
+                                </button>
+                              </div>
+
+                              {/* Step 3: Teacher */}
+                              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 flex flex-col justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-[#1E293B]">
+                                      03. First Teacher
+                                    </span>
+                                    <span className="font-mono tabular-nums text-[11px] font-semibold text-[#1B4332]">
+                                      {bundle.teachers.length} added
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[#526071] truncate">
+                                    {bundle.teachers.length > 0
+                                      ? bundle.teachers
+                                          .slice(0, 2)
+                                          .map((t) => t.fullName)
+                                          .join(', ')
+                                      : 'Optional · Class Incharge & faculty'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={openCreateTeacher}
+                                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:border-[#1B4332] px-3.5 py-2 text-xs font-semibold text-[#1E293B] min-h-[38px] transition-colors"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Add Teacher</span>
+                                </button>
+                              </div>
+
+                              {/* Step 4: Student */}
+                              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 flex flex-col justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-[#1E293B]">
+                                      04. First Student
+                                    </span>
+                                    <span className="font-mono tabular-nums text-[11px] font-semibold text-[#526071]">
+                                      0 enrolled
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[#526071] truncate">
+                                    {manageableClasses.length > 0
+                                      ? `Ready in ${manageableClasses[0].name}`
+                                      : 'Can also add Class & Section inside'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openCreateStudent(manageableClasses[0]?.id)}
+                                  className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold min-h-[38px] transition-colors ${
+                                    studentsSetupSummary.nextRecommendedStep === 'student'
+                                      ? 'bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4]'
+                                      : 'border border-[#1B4332]/40 bg-white hover:bg-[#1B4332] hover:text-[#FAF8F4] text-[#1B4332]'
+                                  }`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Add Student</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ) : filteredStudents.length === 0 ? (
+                    <tr>
+                      <td colSpan={canPromote ? 6 : 5} className="py-10 px-4 text-center space-y-3">
                         <div className="text-xs font-semibold text-[#1E293B]">
-                          {bundle.students.length === 0
-                            ? 'No students enrolled yet'
+                          {stuFilterClassId !== 'all' && !stuSearch.trim()
+                            ? `No students enrolled in ${
+                                manageableClasses.find((c) => c.id === stuFilterClassId)?.name ||
+                                'this section'
+                              } yet`
                             : 'No students match your current search or class filter'}
                         </div>
-                        {(stuSearch || stuFilterClassId !== 'all') ? (
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          {stuFilterClassId !== 'all' && !stuSearch.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => openCreateStudent(stuFilterClassId)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-1.5 text-xs font-semibold text-[#FAF8F4]"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>
+                                Add Student to{' '}
+                                {manageableClasses.find((c) => c.id === stuFilterClassId)?.name ||
+                                  'Section'}
+                              </span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -2609,16 +2889,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                             <RotateCcw className="w-3.5 h-3.5" />
                             <span>Clear Filters</span>
                           </button>
-                        ) : bundle.classes.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => openCreateStudent()}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-1.5 text-xs font-semibold text-[#FAF8F4]"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Enroll First Student</span>
-                          </button>
-                        ) : null}
+                        </div>
                       </td>
                     </tr>
                   ) : (
@@ -2631,7 +2902,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
                                 {group.label}
                                 {group.classSection?.room ? (
                                   <span className="ml-2 font-normal text-[#526071]">
-                                    Room {group.classSection.room}
+                                    {/^room\b/i.test(group.classSection.room.trim())
+                                      ? group.classSection.room.trim()
+                                      : `Room ${group.classSection.room}`}
                                   </span>
                                 ) : null}
                               </div>
@@ -2982,315 +3255,6 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               <span>Add Teacher</span>
             </button>
           </div>
-
-          <FormModal
-            open={showTeacherForm}
-            onClose={() => setShowTeacherForm(false)}
-            title={editingTeacherId ? 'Edit Teacher Profile' : 'Add Teacher & Provision Login'}
-            subtitle={
-              hideEditingTeacherTempPw
-                ? `Net Payroll: ${formatCurrency(previewTeacherNetPay)} · Password already set by teacher.`
-                : previewTeacherTempPw
-                ? `Net Payroll: ${formatCurrency(previewTeacherNetPay)} · Temp Password: ${previewTeacherTempPw}`
-                : 'Teacher account credentials generate automatically from payroll and name.'
-            }
-            size="xl"
-          >
-            <form onSubmit={handleTeacherSubmit} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={tchFullName}
-                    onChange={(e) => setTchFullName(e.target.value)}
-                    placeholder="Dr. Elena Vance"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Teacher Phone Number (Use for login)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={tchPhone}
-                    onChange={(e) => setTchPhone(e.target.value)}
-                    placeholder="03001234567"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Email (Optional)
-                  </label>
-                  <input
-                    type="email"
-                    value={tchEmail}
-                    onChange={(e) => setTchEmail(e.target.value)}
-                    placeholder="teacher@school.edu"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Employee No (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={tchEmployeeNo}
-                    onChange={(e) => setTchEmployeeNo(e.target.value)}
-                    placeholder="Auto-generated"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">Department</label>
-                  <input
-                    type="text"
-                    value={tchDepartment}
-                    onChange={(e) => setTchDepartment(e.target.value)}
-                    placeholder="Academic Faculty"
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Base Salary (Rs)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={tchBaseSalary}
-                    onChange={(e) => setTchBaseSalary(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Allowances (Rs)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={tchAllowances}
-                    onChange={(e) => setTchAllowances(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#526071] mb-1">
-                    Deductions (Rs)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={tchDeductions}
-                    onChange={(e) => setTchDeductions(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-semibold text-[#1E293B]">
-                      Subjects from Classes ({tchSubjects.length} selected)
-                    </span>
-                    <p className="text-[11px] text-[#526071]">
-                      Select subjects offered across campus classes or add an additional subject.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {availableTeacherSubjects.map((sub) => {
-                    const selected = tchSubjects.some(
-                      (s) => s.toLowerCase() === sub.toLowerCase()
-                    );
-                    return (
-                      <button
-                        key={sub}
-                        type="button"
-                        onClick={() =>
-                          setTchSubjects((prev) =>
-                            selected
-                              ? prev.filter((s) => s.toLowerCase() !== sub.toLowerCase())
-                              : normalizeSubjectList([...prev, sub])
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                          selected
-                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                            : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
-                        }`}
-                      >
-                        {selected && <Check className="w-3 h-3" />}
-                        <span>{sub}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={tchSubjectInput}
-                    onChange={(e) => setTchSubjectInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const parts = tchSubjectInput
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean);
-                        if (parts.length > 0) {
-                          setTchSubjects((prev) => normalizeSubjectList([...prev, ...parts]));
-                          setTchSubjectInput('');
-                        }
-                      }
-                    }}
-                    placeholder="Add extra subject..."
-                    className="flex-1 rounded-xl border border-[#E5DFD3] bg-white px-3 py-1.5 text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={!tchSubjectInput.trim()}
-                    onClick={() => {
-                      const parts = tchSubjectInput
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean);
-                      if (parts.length > 0) {
-                        setTchSubjects((prev) => normalizeSubjectList([...prev, ...parts]));
-                        setTchSubjectInput('');
-                      }
-                    }}
-                    className="rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white px-3.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
-                  >
-                    Add
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-semibold text-[#1E293B]">
-                      Assign Class Incharge ({tchClassTeacherSectionIds.length} section
-                      {tchClassTeacherSectionIds.length === 1 ? '' : 's'})
-                    </span>
-                    <p className="text-[11px] text-[#526071]">
-                      Class Incharge can manage students in their assigned section(s) and access their Student Cards. Other teachers can only create homework, tests, and grades.
-                    </p>
-                  </div>
-                  {onQuickAdd && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onQuickAdd('section', {
-                          onCreated: (res) =>
-                            setTchClassTeacherSectionIds((prev) =>
-                              prev.includes(res.id) ? prev : [...prev, res.id]
-                            ),
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white px-2.5 py-1 text-xs font-semibold text-[#1B4332]"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add Section</span>
-                    </button>
-                  )}
-                </div>
-                {bundle.classes.length === 0 ? (
-                  <p className="text-xs text-[#526071]">
-                    No sections created yet. Add a section to assign as Class Teacher.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {bundle.classes.map((cls) => {
-                      const selected = tchClassTeacherSectionIds.includes(cls.id);
-                      const otherTeacher =
-                        !selected && cls.classTeacherId && cls.classTeacherId !== editingTeacherId
-                          ? bundle.teachers.find((t) => t.id === cls.classTeacherId)
-                          : undefined;
-                      return (
-                        <button
-                          key={cls.id}
-                          type="button"
-                          onClick={() =>
-                            setTchClassTeacherSectionIds((prev) =>
-                              selected ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
-                            )
-                          }
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                            selected
-                              ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                              : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
-                          }`}
-                        >
-                          {selected && <Check className="w-3 h-3" />}
-                          <span>{cls.name}</span>
-                          {otherTeacher && (
-                            <span className="text-[10px] opacity-70">
-                              ({otherTeacher.fullName.split(' ')[0]})
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <label className="flex items-start justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-3 cursor-pointer">
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <input
-                    type="checkbox"
-                    checked={tchLoginEnabled}
-                    onChange={(e) => setTchLoginEnabled(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#1E293B]">
-                      Enable Teacher Login
-                    </div>
-                    <div className="text-[11px] text-[#526071] mt-0.5">
-                      Off by default. Allow this teacher to sign in using their phone number.
-                    </div>
-                  </div>
-                </div>
-                <span
-                  className={`text-[11px] font-semibold shrink-0 pt-0.5 ${
-                    tchLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
-                  }`}
-                >
-                  {tchLoginEnabled ? 'Enabled' : 'Off'}
-                </span>
-              </label>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
-                <button
-                  type="button"
-                  onClick={() => setShowTeacherForm(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
-                >
-                  Save Teacher & Provision Account
-                </button>
-              </div>
-            </form>
-          </FormModal>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="overflow-x-auto">
@@ -3930,6 +3894,69 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
             </div>
           </div>
 
+          {!teacherMode &&
+            (studentClassGrades.length === 0 ||
+              manageableClasses.length === 0 ||
+              (stuGradeLevel && studentSectionOptions.length === 0)) && (
+              <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[#526071]">
+                  {studentClassGrades.length === 0
+                    ? 'No classes created yet — add a class & section first.'
+                    : stuGradeLevel && studentSectionOptions.length === 0
+                    ? `No sections in ${stuGradeLevel} yet — add a section to enroll.`
+                    : 'Need a class or section? Create one right here:'}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAdd) {
+                        onQuickAdd('class', {
+                          onCreated: (res) => {
+                            const createdGrade = res.gradeLevel || res.label;
+                            setStuGradeLevel(createdGrade);
+                            setStuPresetSectionId(null);
+                            setStuClassId('');
+                          },
+                        });
+                      } else {
+                        openAddClassOnlyModal();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:border-[#1B4332] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#1B4332]" />
+                    <span>Add Class</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAdd) {
+                        onQuickAdd('section', {
+                          presetGradeLevel: stuGradeLevel || undefined,
+                          onCreated: (res) => {
+                            if (res.gradeLevel) setStuGradeLevel(res.gradeLevel);
+                            setStuClassId(res.id);
+                            setStuPresetSectionId(res.id);
+                            setStuRollNo('01');
+                            setStuRollAutoFilled(true);
+                          },
+                        });
+                      } else {
+                        openCreateClass(stuGradeLevel || undefined, false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-[#FAF8F4] px-2.5 py-1.5 text-xs font-semibold text-[#1B4332] transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>
+                      {stuGradeLevel ? `Add Section to ${stuGradeLevel}` : 'Add Section'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start">
             <div>
               <label className="block text-xs font-medium text-[#526071] mb-1">
@@ -4115,6 +4142,316 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               className="px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 text-xs font-semibold text-[#FAF8F4]"
             >
               {editingStudentId ? 'Update Student' : 'Save Student & Provision Accounts'}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      {/* SHARED TEACHER ADD / EDIT POP-UP MODAL */}
+      <FormModal
+        open={showTeacherForm}
+        onClose={() => setShowTeacherForm(false)}
+        title={editingTeacherId ? 'Edit Teacher Profile' : 'Add Teacher & Provision Login'}
+        subtitle={
+          hideEditingTeacherTempPw
+            ? `Net Payroll: ${formatCurrency(previewTeacherNetPay)} · Password already set by teacher.`
+            : previewTeacherTempPw
+            ? `Net Payroll: ${formatCurrency(previewTeacherNetPay)} · Temp Password: ${previewTeacherTempPw}`
+            : 'Teacher account credentials generate automatically from payroll and name.'
+        }
+        size="xl"
+      >
+        <form onSubmit={handleTeacherSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Full Name</label>
+              <input
+                type="text"
+                required
+                value={tchFullName}
+                onChange={(e) => setTchFullName(e.target.value)}
+                placeholder="Dr. Elena Vance"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Teacher Phone Number (Use for login)
+              </label>
+              <input
+                type="text"
+                required
+                value={tchPhone}
+                onChange={(e) => setTchPhone(e.target.value)}
+                placeholder="03001234567"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Email (Optional)
+              </label>
+              <input
+                type="email"
+                value={tchEmail}
+                onChange={(e) => setTchEmail(e.target.value)}
+                placeholder="teacher@school.edu"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Employee No (Optional)
+              </label>
+              <input
+                type="text"
+                value={tchEmployeeNo}
+                onChange={(e) => setTchEmployeeNo(e.target.value)}
+                placeholder="Auto-generated"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">Department</label>
+              <input
+                type="text"
+                value={tchDepartment}
+                onChange={(e) => setTchDepartment(e.target.value)}
+                placeholder="Academic Faculty"
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Base Salary (Rs)
+              </label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={tchBaseSalary}
+                onChange={(e) => setTchBaseSalary(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Allowances (Rs)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={tchAllowances}
+                onChange={(e) => setTchAllowances(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#526071] mb-1">
+                Deductions (Rs)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={tchDeductions}
+                onChange={(e) => setTchDeductions(e.target.value)}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-semibold text-[#1E293B]">
+                  Subjects from Classes ({tchSubjects.length} selected)
+                </span>
+                <p className="text-[11px] text-[#526071]">
+                  Select subjects offered across campus classes or add an additional subject.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {availableTeacherSubjects.map((sub) => {
+                const selected = tchSubjects.some(
+                  (s) => s.toLowerCase() === sub.toLowerCase()
+                );
+                return (
+                  <button
+                    key={sub}
+                    type="button"
+                    onClick={() =>
+                      setTchSubjects((prev) =>
+                        selected
+                          ? prev.filter((s) => s.toLowerCase() !== sub.toLowerCase())
+                          : normalizeSubjectList([...prev, sub])
+                      )
+                    }
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      selected
+                        ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                        : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
+                    }`}
+                  >
+                    {selected && <Check className="w-3 h-3" />}
+                    <span>{sub}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={tchSubjectInput}
+                onChange={(e) => setTchSubjectInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const parts = tchSubjectInput
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    if (parts.length > 0) {
+                      setTchSubjects((prev) => normalizeSubjectList([...prev, ...parts]));
+                      setTchSubjectInput('');
+                    }
+                  }
+                }}
+                placeholder="Add extra subject..."
+                className="flex-1 rounded-xl border border-[#E5DFD3] bg-white px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                disabled={!tchSubjectInput.trim()}
+                onClick={() => {
+                  const parts = tchSubjectInput
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  if (parts.length > 0) {
+                    setTchSubjects((prev) => normalizeSubjectList([...prev, ...parts]));
+                    setTchSubjectInput('');
+                  }
+                }}
+                className="rounded-xl border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white px-3.5 py-1.5 text-xs font-semibold text-[#1B4332] disabled:opacity-50"
+              >
+                Add
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-semibold text-[#1E293B]">
+                  Assign Class Incharge ({tchClassTeacherSectionIds.length} section
+                  {tchClassTeacherSectionIds.length === 1 ? '' : 's'})
+                </span>
+                <p className="text-[11px] text-[#526071]">
+                  Class Incharge can manage students in their assigned section(s) and access their Student Cards. Other teachers can only create homework, tests, and grades.
+                </p>
+              </div>
+              {onQuickAdd && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onQuickAdd('section', {
+                      onCreated: (res) =>
+                        setTchClassTeacherSectionIds((prev) =>
+                          prev.includes(res.id) ? prev : [...prev, res.id]
+                        ),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white px-2.5 py-1 text-xs font-semibold text-[#1B4332]"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Section</span>
+                </button>
+              )}
+            </div>
+            {bundle.classes.length === 0 ? (
+              <p className="text-xs text-[#526071]">
+                No sections created yet. Add a section to assign as Class Teacher.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {bundle.classes.map((cls) => {
+                  const selected = tchClassTeacherSectionIds.includes(cls.id);
+                  const otherTeacher =
+                    !selected && cls.classTeacherId && cls.classTeacherId !== editingTeacherId
+                      ? bundle.teachers.find((t) => t.id === cls.classTeacherId)
+                      : undefined;
+                  return (
+                    <button
+                      key={cls.id}
+                      type="button"
+                      onClick={() =>
+                        setTchClassTeacherSectionIds((prev) =>
+                          selected ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        selected
+                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]'
+                      }`}
+                    >
+                      {selected && <Check className="w-3 h-3" />}
+                      <span>{cls.name}</span>
+                      {otherTeacher && (
+                        <span className="text-[10px] opacity-70">
+                          ({otherTeacher.fullName.split(' ')[0]})
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <label className="flex items-start justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-3 cursor-pointer">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <input
+                type="checkbox"
+                checked={tchLoginEnabled}
+                onChange={(e) => setTchLoginEnabled(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#1B4332] cursor-pointer shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#1E293B]">
+                  Enable Teacher Login
+                </div>
+                <div className="text-[11px] text-[#526071] mt-0.5">
+                  Off by default. Allow this teacher to sign in using their phone number.
+                </div>
+              </div>
+            </div>
+            <span
+              className={`text-[11px] font-semibold shrink-0 pt-0.5 ${
+                tchLoginEnabled ? 'text-[#16A34A]' : 'text-[#526071]'
+              }`}
+            >
+              {tchLoginEnabled ? 'Enabled' : 'Off'}
+            </span>
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+            <button
+              type="button"
+              onClick={() => setShowTeacherForm(false)}
+              className="px-4 py-2 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526071]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-[#1B4332] text-xs font-semibold text-[#FAF8F4]"
+            >
+              Save Teacher & Provision Account
             </button>
           </div>
         </form>

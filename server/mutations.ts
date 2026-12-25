@@ -423,7 +423,13 @@ export function applyInstituteMutation(
       requesterRole = 'student';
     } else if (user.role === 'parent') {
       const targetStu = studentId || user.linkedStudentIds[0];
-      if (!targetStu || !user.linkedStudentIds.includes(targetStu)) {
+      const targetStudent = targetStu ? bucket.students.find((s) => s.id === targetStu) : undefined;
+      const isLinked = Boolean(
+        targetStu &&
+          (user.linkedStudentIds.includes(targetStu) ||
+            Boolean(user.phone && targetStudent?.guardianPhone && phonesMatch(user.phone, targetStudent.guardianPhone)))
+      );
+      if (!targetStu || !isLinked) {
         throw new Error('Parents can only submit leave requests for linked students');
       }
       studentId = targetStu;
