@@ -46,6 +46,7 @@ import { canAddNewStudents } from '../src/utils/billing.ts';
 import { isKeyOwnedByInstitute } from './r2Client.ts';
 import {
   allocateFamilyPayment,
+  applyFeeRevocation,
   buildMonthlyFeeForStudent,
   computeFeeStatus,
   getFeeDiscount,
@@ -865,6 +866,8 @@ export function applyInstituteMutation(
 
     case 'UPSERT_FEE':
     case 'RECORD_FEE_PAYMENT':
+    case 'REVOKE_FEE':
+    case 'DELETE_FEE':
     case 'GENERATE_MONTHLY_FEES':
     case 'ISSUE_FAMILY_FEES':
     case 'RECORD_FAMILY_FEE_PAYMENT': {
@@ -876,7 +879,25 @@ export function applyInstituteMutation(
           ? new Set(getTeacherInchargeClassIds(user.teacherId, bucket.classes))
           : null;
 
-      if (m.type === 'UPSERT_FEE') {
+      if (m.type === 'DELETE_FEE') {
+        if (user.role !== 'admin') {
+          throw new Error('Administrator privileges required to remove fee invoices.');
+        }
+        const invoiceId = String(payload.id || '');
+        if (!invoiceId) return;
+        bucket.fees = bucket.fees.filter((f) => f.id !== invoiceId);
+      } else if (m.type === 'REVOKE_FEE') {
+        if (user.role !== 'admin') {
+          throw new Error('Administrator privileges required to revoke or waive fees.');
+        }
+        const invoiceId = String(payload.id || '');
+        if (!invoiceId) return;
+        const mode = payload.mode === 'revoke_payment' ? 'revoke_payment' : 'waive';
+        const reason = typeof payload.reason === 'string' ? payload.reason : undefined;
+        bucket.fees = bucket.fees.map((f) =>
+          f.id === invoiceId ? applyFeeRevocation(f, { mode, reason }) : f
+        );
+      } else if (m.type === 'UPSERT_FEE') {
         const rec = payload as unknown as Partial<FeeInvoice>;
         if (!rec.studentId || !rec.title) return;
         const targetStudent = bucket.students.find((s) => s.id === String(rec.studentId));
@@ -917,6 +938,7 @@ export function applyInstituteMutation(
           dueDate,
           status: rec.status || existingInv?.status || 'unpaid',
         });
+        const isWaived = Boolean(rec.waived) || (amountDue <= 0 && amountPaid <= 0);
         const id = resolveMutationEntityId(rec.id, 'fee');
         const familyKey =
           (rec.familyKey ? String(rec.familyKey) : '') ||
@@ -958,6 +980,15 @@ export function applyInstituteMutation(
               : existingInv?.month,
           familyKey,
           paidAt: amountPaid > 0 ? rec.paidAt || existingInv?.paidAt || new Date().toISOString().slice(0, 10) : undefined,
+          ...(isWaived
+            ? {
+                waived: true,
+                waivedReason:
+                  typeof rec.waivedReason === 'string' && rec.waivedReason.trim()
+                    ? rec.waivedReason.trim().slice(0, 180)
+                    : existingInv?.waivedReason,
+              }
+            : {}),
         }) as unknown as FeeInvoice;
         const idx = bucket.fees.findIndex((f) => f.id === id);
         if (idx >= 0) bucket.fees[idx] = next;
@@ -995,6 +1026,10 @@ export function applyInstituteMutation(
           if (paymentAmount > 0 || hasDiscountOverride || hasTotalDueOverride) {
             inv.amountPaid = Math.min(netDue, Math.max(0, Math.round(inv.amountPaid) + paymentAmount));
             inv.status = computeFeeStatus(inv);
+            if (netDue > 0 && inv.waived) {
+              delete inv.waived;
+              delete inv.waivedReason;
+            }
             if (paymentAmount > 0) {
               inv.paymentMethod = paymentMethod;
               inv.paidAt = paidAt;

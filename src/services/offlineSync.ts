@@ -34,6 +34,7 @@ import { applyApprovedLeaveToAttendance } from '../utils/leaveAttendance';
 import { getCanonicalPhoneKey } from '../utils/credentials';
 import {
   allocateFamilyPayment,
+  applyFeeRevocation,
   buildMonthlyFeeForStudent,
   computeFeeStatus,
   getFeeDiscount,
@@ -583,6 +584,7 @@ export function applyOptimisticMutation(
       const netDue = getFeeNetDue({ amountDue: rec.amountDue, discount });
       const amountPaid = Math.max(0, Math.min(netDue, Math.round(Number(rec.amountPaid) || 0)));
       const familyKey = rec.familyKey || getCanonicalPhoneKey(matchedStu?.guardianPhone) || undefined;
+      const isWaived = Boolean(rec.waived) || (rec.amountDue <= 0 && amountPaid <= 0);
       const item: FeeInvoice = {
         ...rec,
         id,
@@ -591,10 +593,27 @@ export function applyOptimisticMutation(
         discount,
         amountPaid,
         status: computeFeeStatus({ ...rec, discount, amountPaid }),
+        waived: isWaived ? true : undefined,
       };
       const idx = next.fees.findIndex((f) => f.id === id);
       if (idx >= 0) next.fees[idx] = item;
       else next.fees.unshift(item);
+      break;
+    }
+    case 'REVOKE_FEE': {
+      const invoiceId = String(p.id || '');
+      if (!invoiceId) break;
+      const mode = p.mode === 'revoke_payment' ? 'revoke_payment' : 'waive';
+      const reason = typeof p.reason === 'string' ? p.reason : undefined;
+      next.fees = next.fees.map((f) =>
+        f.id === invoiceId ? applyFeeRevocation(f, { mode, reason }) : f
+      );
+      break;
+    }
+    case 'DELETE_FEE': {
+      const invoiceId = String(p.id || '');
+      if (!invoiceId) break;
+      next.fees = next.fees.filter((f) => f.id !== invoiceId);
       break;
     }
     case 'RECORD_FEE_PAYMENT': {
@@ -622,6 +641,7 @@ export function applyOptimisticMutation(
           discount,
           amountPaid: paid,
           status: computeFeeStatus({ ...f, amountDue, discount, amountPaid: paid }),
+          ...(netDue > 0 ? { waived: undefined, waivedReason: undefined } : {}),
           ...(paymentAmount > 0
             ? {
                 paymentMethod,

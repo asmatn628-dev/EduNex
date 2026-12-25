@@ -2181,6 +2181,26 @@ export default function App() {
             confirmLabel: 'Save Payment',
           };
         }
+        case 'REVOKE_FEE': {
+          const isRevokePayment = p.mode === 'revoke_payment';
+          return {
+            variant: 'delete',
+            title: isRevokePayment ? 'Revoke Recorded Payment?' : 'Waive Fee for This Month?',
+            description: isRevokePayment
+              ? `Reset paid amount back to Rs 0${label ? ` for "${label}"` : ''} and mark it unpaid again?`
+              : `Waive this fee (Rs 0)${label ? ` for "${label}"` : ''}? The student will not be charged for this month and Monthly Run will skip them.`,
+            confirmLabel: isRevokePayment ? 'Revoke Payment' : 'Waive Fee (Rs 0)',
+          };
+        }
+        case 'DELETE_FEE':
+          return {
+            variant: 'delete',
+            title: 'Remove Fee Invoice?',
+            description: label
+              ? `Permanently remove "${label}" from the fee ledger?`
+              : 'Permanently remove this fee invoice from the fee ledger?',
+            confirmLabel: 'Remove Fee',
+          };
         case 'GENERATE_MONTHLY_FEES':
           return {
             variant: 'save',
@@ -3757,6 +3777,18 @@ export default function App() {
                 onSaveFee={(fee) => enqueueMutation('UPSERT_FEE', fee, 'Invoice issued.')}
                 onRecordPayment={(payload) =>
                   enqueueMutation('RECORD_FEE_PAYMENT', payload, 'Payment recorded.')
+                }
+                onRevokeFee={(payload) =>
+                  enqueueMutation(
+                    'REVOKE_FEE',
+                    payload,
+                    payload.mode === 'revoke_payment'
+                      ? 'Fee payment revoked.'
+                      : 'Fee waived for this month.'
+                  )
+                }
+                onDeleteFee={(payload) =>
+                  enqueueMutation('DELETE_FEE', payload, 'Fee invoice removed.')
                 }
                 onGenerateMonthlyFees={(payload) =>
                   enqueueMutation(

@@ -293,6 +293,8 @@ export interface FeeInvoice {
   month?: string;
   familyKey?: string;
   paidAt?: string;
+  waived?: boolean;
+  waivedReason?: string;
 }
 
 export interface TeacherProfile {
@@ -405,6 +407,8 @@ export interface PendingSyncMutation {
     | 'MARK_HOMEWORK_SEEN'
     | 'UPSERT_FEE'
     | 'RECORD_FEE_PAYMENT'
+    | 'REVOKE_FEE'
+    | 'DELETE_FEE'
     | 'GENERATE_MONTHLY_FEES'
     | 'ISSUE_FAMILY_FEES'
     | 'RECORD_FAMILY_FEE_PAYMENT'

@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -52,6 +53,7 @@ import {
 } from '../utils/studentIdentity';
 import { enumerateWorkingLeaveDates } from '../utils/leaveAttendance';
 import { normalizePortalLoginAccess } from '../utils/portalAccess';
+import { applyFeeRevocation } from '../utils/familyFees';
 
 const VALID_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -1031,6 +1033,45 @@ export async function syncMutationToFirestore(
         );
         break;
       }
+      case 'REVOKE_FEE': {
+        if (user.role !== 'admin') {
+          throw new Error('Administrator privileges required to revoke or waive fees.');
+        }
+        const invoiceId = String(p.id || '');
+        if (!invoiceId) break;
+        const mode = p.mode === 'revoke_payment' ? 'revoke_payment' : 'waive';
+        const reason = typeof p.reason === 'string' ? p.reason : undefined;
+        const feeRef = doc(db, `${base}/fees`, invoiceId);
+        const snap = await getDoc(feeRef);
+        if (snap.exists()) {
+          const cur = snap.data() as FeeInvoice;
+          const next = applyFeeRevocation(cur, { mode, reason });
+          await updateDoc(feeRef, {
+            amountDue: next.amountDue,
+            discount: next.discount ?? 0,
+            amountPaid: next.amountPaid,
+            status: next.status,
+            waived: next.waived ? true : deleteField(),
+            waivedReason: next.waivedReason ? next.waivedReason : deleteField(),
+            paymentNote: next.paymentNote ? next.paymentNote : cur.paymentNote ? cur.paymentNote : deleteField(),
+            receiptNo: deleteField(),
+            paymentMethod: deleteField(),
+            paidBy: deleteField(),
+            recordedBy: deleteField(),
+            paidAt: deleteField(),
+          });
+        }
+        break;
+      }
+      case 'DELETE_FEE': {
+        if (user.role !== 'admin') {
+          throw new Error('Administrator privileges required to remove fee invoices.');
+        }
+        const invoiceId = String(p.id || '');
+        if (!invoiceId) break;
+        await deleteDoc(doc(db, `${base}/fees`, invoiceId));
+        break;
+      }
       case 'RECORD_FEE_PAYMENT': {
         const invoiceId = String(p.invoiceId || '');
         const paymentAmount = Math.max(0, Math.round(Number(p.paymentAmount || 0)));
@@ -1064,6 +1105,9 @@ export async function syncMutationToFirestore(
             discount,
             amountPaid,
             status: amountPaid >= netDue ? 'paid' : amountPaid > 0 ? 'partial' : cur.status,
+            ...(netDue > 0 && cur.waived
+              ? { waived: deleteField(), waivedReason: deleteField() }
+              : {}),
             ...(paymentAmount > 0
               ? {
                   paymentMethod,

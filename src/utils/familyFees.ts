@@ -55,6 +55,68 @@ export function computeFeeStatus(
   return inv.status === 'overdue' ? 'overdue' : 'unpaid';
 }
 
+export function isFeeWaived(
+  inv: Pick<FeeInvoice, 'waived' | 'amountDue' | 'amountPaid' | 'status'>
+): boolean {
+  return Boolean(inv.waived) || (Number(inv.amountDue) <= 0 && Number(inv.amountPaid) <= 0 && inv.status === 'paid');
+}
+
+export function applyFeeRevocation(
+  inv: FeeInvoice,
+  options: {
+    mode: 'waive' | 'revoke_payment';
+    reason?: string;
+    todayIso?: string;
+  }
+): FeeInvoice {
+  const todayIso = options.todayIso || new Date().toISOString().slice(0, 10);
+  const cleanReason = String(options.reason || '').trim().slice(0, 180);
+  const {
+    receiptNo: _receiptNo,
+    paymentMethod: _paymentMethod,
+    paidBy: _paidBy,
+    recordedBy: _recordedBy,
+    paidAt: _paidAt,
+    waived: _prevWaived,
+    waivedReason: _prevWaivedReason,
+    ...base
+  } = inv;
+
+  if (options.mode === 'waive') {
+    return {
+      ...base,
+      amountDue: 0,
+      discount: 0,
+      amountPaid: 0,
+      status: 'paid',
+      waived: true,
+      ...(cleanReason
+        ? { waivedReason: cleanReason, paymentNote: cleanReason }
+        : inv.waivedReason
+        ? { waivedReason: inv.waivedReason }
+        : {}),
+    };
+  }
+
+  const nextStatus = computeFeeStatus(
+    {
+      amountDue: base.amountDue,
+      discount: base.discount,
+      amountPaid: 0,
+      dueDate: base.dueDate,
+      status: 'unpaid',
+    },
+    todayIso
+  );
+
+  return {
+    ...base,
+    amountPaid: 0,
+    status: nextStatus,
+    ...(cleanReason ? { paymentNote: cleanReason } : {}),
+  };
+}
+
 export function buildMonthlyFeeInvoiceId(studentId: string, month: string): string {
   const safeStu = String(studentId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeMonth = String(month || '').replace(/[^0-9-]/g, '');

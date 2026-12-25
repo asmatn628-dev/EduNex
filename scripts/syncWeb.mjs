@@ -61,6 +61,11 @@ export const WEB_SYNC_TARGET = {
 const EXCLUDED_ROOT_DIRS = new Set([
   ".git",
   ".aistudio",
+  ".playwright-cli",
+  ".playwright",
+  ".firebase",
+  ".vercel",
+  ".cache",
   ".gradle",
   ".idea",
   ".vscode",

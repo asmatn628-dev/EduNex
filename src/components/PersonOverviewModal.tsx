@@ -887,14 +887,18 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                           </div>
                           <div
                             className={`text-[10px] font-semibold uppercase ${
-                              inv.status === 'paid'
+                              inv.waived || (inv.amountDue <= 0 && inv.amountPaid <= 0 && inv.status === 'paid')
+                                ? 'text-slate-500'
+                                : inv.status === 'paid'
                                 ? 'text-[#1B4332]'
                                 : inv.status === 'overdue'
                                 ? 'text-red-600'
                                 : 'text-amber-700'
                             }`}
                           >
-                            {inv.status}
+                            {inv.waived || (inv.amountDue <= 0 && inv.amountPaid <= 0 && inv.status === 'paid')
+                              ? 'waived'
+                              : inv.status}
                           </div>
                         </div>
                       </div>

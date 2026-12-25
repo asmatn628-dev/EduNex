@@ -12,6 +12,8 @@ import {
   ReceiptText,
   RotateCcw,
   Search,
+  ShieldOff,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import {
   getFeeNetDue,
   getFeeRemaining,
   groupStudentsByFamily,
+  isFeeWaived,
   planMonthlyFeeInvoices,
 } from '../utils/familyFees';
 import { getCanonicalPhoneKey } from '../utils/credentials';
@@ -68,6 +71,13 @@ interface FeesModuleProps {
   effectiveRole: UserRole;
   onSaveFee: (fee: Partial<FeeInvoice>) => void;
   onRecordPayment: (payload: RecordFeePaymentPayload) => void;
+  onRevokeFee?: (payload: {
+    id: string;
+    mode: 'waive' | 'revoke_payment';
+    reason?: string;
+    label?: string;
+  }) => void;
+  onDeleteFee?: (payload: { id: string; label?: string }) => void;
   onGenerateMonthlyFees?: (payload: { month: string; dueDate: string }) => void;
   onIssueFamilyFees?: (payload: {
     familyKey: string;
@@ -132,6 +142,8 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   effectiveRole,
   onSaveFee,
   onRecordPayment,
+  onRevokeFee,
+  onDeleteFee,
   onGenerateMonthlyFees,
   onIssueFamilyFees,
   onRecordFamilyPayment,
@@ -439,6 +451,10 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
     ? bundle.fees.find((f) => f.id === payingInvoiceId) || null
     : null;
   const payingStudent = payingInvoice ? studentById.get(payingInvoice.studentId) || null : null;
+  const editingInvoice = editingFeeId
+    ? bundle.fees.find((f) => f.id === editingFeeId) || null
+    : null;
+  const editingStudent = editingInvoice ? studentById.get(editingInvoice.studentId) || null : null;
 
   // Live payment math inside Pay modal
   const draftTotalAmount = Math.max(0, Math.round(Number(payTotalAmount) || 0));
@@ -504,7 +520,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const handleCreateInvoice = (e: React.FormEvent) => {
     e.preventDefault();
     if (!studentId || !title.trim()) return;
-    const due = Math.max(1, Math.round(Number(amountDue) || 0));
+    const due = Math.max(0, Math.round(Number(amountDue) || 0));
     const disc = getFeeDiscount({ amountDue: due, discount: Number(invoiceDiscount) || 0 });
     const netDue = Math.max(0, due - disc);
     const paid = editingFeeId ? Math.min(netDue, editingAmountPaid) : 0;
@@ -521,6 +537,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       amountPaid: paid,
       dueDate,
       status: nextStatus,
+      waived: due === 0 && paid === 0 ? true : undefined,
       familyKey: getCanonicalPhoneKey(stu?.guardianPhone) || undefined,
     });
     setEditingFeeId(null);
@@ -1325,6 +1342,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                 const disc = getFeeDiscount(inv);
                 const netDue = getFeeNetDue(inv);
                 const balance = getFeeRemaining(inv);
+                const waived = isFeeWaived(inv);
                 const pct = netDue > 0 ? Math.min(100, Math.round((inv.amountPaid / netDue) * 100)) : 0;
                 const dueHint = getDueDayHint(inv.dueDate, todayIso, balance);
 
@@ -1350,7 +1368,9 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                       </button>
                       <span
                         className={`text-xs font-semibold shrink-0 ${
-                          inv.status === 'paid'
+                          waived
+                            ? 'text-[#526071]'
+                            : inv.status === 'paid'
                             ? 'text-[#16A34A]'
                             : inv.status === 'overdue'
                             ? 'text-red-700'
@@ -1359,7 +1379,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                             : 'text-[#526071]'
                         }`}
                       >
-                        {inv.status.charAt(0).toUpperCase() + inv.status.slice(1)}
+                        {waived ? 'Waived' : inv.status.charAt(0).toUpperCase() + inv.status.slice(1)}
                       </span>
                     </div>
 
@@ -1376,8 +1396,8 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                         </div>
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
-                        <div className={balance > 0 ? 'font-semibold text-amber-700' : 'text-[#16A34A]'}>
-                          {balance > 0 ? formatCurrency(balance) : 'Settled'}
+                        <div className={balance > 0 ? 'font-semibold text-amber-700' : waived ? 'text-[#526071]' : 'text-[#16A34A]'}>
+                          {balance > 0 ? formatCurrency(balance) : waived ? 'Waived' : 'Settled'}
                         </div>
                         <div className="text-[10px] text-[#526071]">
                           {formatCurrency(inv.amountPaid)} / {formatCurrency(netDue)}
@@ -1511,6 +1531,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                       const disc = getFeeDiscount(inv);
                       const netDue = getFeeNetDue(inv);
                       const balance = getFeeRemaining(inv);
+                      const waived = isFeeWaived(inv);
                       const pct = netDue > 0 ? Math.min(100, Math.round((inv.amountPaid / netDue) * 100)) : 0;
                       const dueHint = getDueDayHint(inv.dueDate, todayIso, balance);
 
@@ -1543,7 +1564,14 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                           </td>
                           <td className="py-3 px-4 min-w-[170px]">
                             <div className="font-medium text-[#1E293B]">{inv.title}</div>
-                            <div className="text-xs text-[#526071]">{inv.term}</div>
+                            <div className="text-xs text-[#526071]">
+                              {inv.term}
+                              {waived && (inv.waivedReason || inv.paymentNote) ? (
+                                <span className="ml-1.5 text-[11px] text-[#526071]">
+                                  · {inv.waivedReason || inv.paymentNote}
+                                </span>
+                              ) : null}
+                            </div>
                             {inv.status === 'partial' && (
                               <div className="mt-1.5 flex items-center gap-2 max-w-[160px]">
                                 <div className="flex-1 h-1.5 rounded-full bg-[#F3EFE6] overflow-hidden">
@@ -1592,10 +1620,16 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                             </span>
                           </td>
                           <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                            {inv.status === 'paid' && <span className="text-[#16A34A]">Paid</span>}
-                            {inv.status === 'partial' && <span className="text-amber-700">Partial</span>}
-                            {inv.status === 'unpaid' && <span className="text-[#526071]">Unpaid</span>}
-                            {inv.status === 'overdue' && <span className="text-red-700">Overdue</span>}
+                            {waived ? (
+                              <span className="text-[#526071]">Waived</span>
+                            ) : (
+                              <>
+                                {inv.status === 'paid' && <span className="text-[#16A34A]">Paid</span>}
+                                {inv.status === 'partial' && <span className="text-amber-700">Partial</span>}
+                                {inv.status === 'unpaid' && <span className="text-[#526071]">Unpaid</span>}
+                                {inv.status === 'overdue' && <span className="text-red-700">Overdue</span>}
+                              </>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -1741,7 +1775,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               <label className="block text-xs font-medium text-[#526071] mb-1">Total Amount (Rs)</label>
               <input
                 type="number"
-                min={1}
+                min={0}
                 required
                 value={amountDue}
                 onChange={(e) => setAmountDue(e.target.value)}
@@ -1781,6 +1815,81 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               </span>
             </div>
           </div>
+
+          {editingFeeId && editingInvoice && isAdmin && (onRevokeFee || onDeleteFee) && (
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="text-xs text-[#526071]">
+                <span className="font-semibold text-[#1E293B]">Late student or billing error?</span>{' '}
+                Waive this month (Rs 0, skips auto-run) or remove the invoice.
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onRevokeFee && !isFeeWaived(editingInvoice) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stuLabel = editingStudent?.fullName
+                        ? `${editingStudent.fullName} — ${editingInvoice.title}`
+                        : editingInvoice.title;
+                      setShowAddInvoice(false);
+                      setEditingFeeId(null);
+                      onRevokeFee({
+                        id: editingInvoice.id,
+                        mode: 'waive',
+                        reason: 'Waived for this month',
+                        label: stuLabel,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800"
+                  >
+                    <ShieldOff className="w-3.5 h-3.5" />
+                    <span>Waive Fee (Rs 0)</span>
+                  </button>
+                )}
+                {onRevokeFee && editingAmountPaid > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stuLabel = editingStudent?.fullName
+                        ? `${editingStudent.fullName} — ${editingInvoice.title}`
+                        : editingInvoice.title;
+                      setShowAddInvoice(false);
+                      setEditingFeeId(null);
+                      onRevokeFee({
+                        id: editingInvoice.id,
+                        mode: 'revoke_payment',
+                        label: stuLabel,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-1.5 text-xs font-semibold text-[#1E293B]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Revoke Payment</span>
+                  </button>
+                )}
+                {onDeleteFee && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stuLabel = editingStudent?.fullName
+                        ? `${editingStudent.fullName} — ${editingInvoice.title}`
+                        : editingInvoice.title;
+                      setShowAddInvoice(false);
+                      setEditingFeeId(null);
+                      onDeleteFee({
+                        id: editingInvoice.id,
+                        label: stuLabel,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white hover:bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove Fee</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -1967,6 +2076,61 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               />
             </div>
           </div>
+
+          {payingInvoice && isAdmin && (onRevokeFee || onDeleteFee) && (
+            <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[#526071]">
+                No fee this month?
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {onRevokeFee && !isFeeWaived(payingInvoice) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stuLabel = payingStudent?.fullName
+                        ? `${payingStudent.fullName} — ${payingInvoice.title}`
+                        : payingInvoice.title;
+                      const note = payNote.trim() || 'Waived for this month';
+                      setPayingInvoiceId(null);
+                      setPayAmount('');
+                      setPayNote('');
+                      onRevokeFee({
+                        id: payingInvoice.id,
+                        mode: 'waive',
+                        reason: note,
+                        label: stuLabel,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800"
+                  >
+                    <ShieldOff className="w-3.5 h-3.5" />
+                    <span>Waive Fee (Rs 0)</span>
+                  </button>
+                )}
+                {onDeleteFee && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stuLabel = payingStudent?.fullName
+                        ? `${payingStudent.fullName} — ${payingInvoice.title}`
+                        : payingInvoice.title;
+                      setPayingInvoiceId(null);
+                      setPayAmount('');
+                      setPayNote('');
+                      onDeleteFee({
+                        id: payingInvoice.id,
+                        label: stuLabel,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove Fee</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button

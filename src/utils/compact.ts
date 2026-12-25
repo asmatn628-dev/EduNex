@@ -103,6 +103,10 @@ function getCoalesceKey(m: PendingSyncMutation): string | null {
       return p.id ? `tstdel:${p.id}` : null;
     case 'UPSERT_FEE':
       return p.id ? `fee:${p.id}` : null;
+    case 'REVOKE_FEE':
+      return p.id ? `feerev:${p.id}:${p.mode || 'waive'}` : null;
+    case 'DELETE_FEE':
+      return p.id ? `feedel:${p.id}` : null;
     case 'GENERATE_MONTHLY_FEES':
       return p.month ? `feegen:${p.month}` : null;
     case 'UPSERT_PAYROLL':

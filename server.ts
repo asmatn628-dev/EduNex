@@ -598,6 +598,8 @@ function mapMutationToShard(type: PendingSyncMutation['type']): CoreShardName {
       return 'grades';
     case 'UPSERT_FEE':
     case 'RECORD_FEE_PAYMENT':
+    case 'REVOKE_FEE':
+    case 'DELETE_FEE':
     case 'GENERATE_MONTHLY_FEES':
     case 'ISSUE_FAMILY_FEES':
     case 'RECORD_FAMILY_FEE_PAYMENT':
