@@ -327,6 +327,8 @@ export default function App() {
     onCreated: (res: QuickAddCreatedResult) => void;
   } | null>(null);
   const pendingPopoverRef = useRef<HTMLDivElement | null>(null);
+  const pendingPopoverPanelRef = useRef<HTMLDivElement | null>(null);
+  const pendingSyncRafRef = useRef<number | null>(null);
 
   const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
@@ -1196,14 +1198,21 @@ export default function App() {
   const syncPendingPopoverPosition = useCallback(() => {
     if (typeof window === 'undefined' || !pendingPopoverRef.current) return;
     const rect = pendingPopoverRef.current.getBoundingClientRect();
-    setPendingPopoverPos(
-      computeHeaderPopoverPosition({
-        triggerRect: rect,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        panelWidth: 336,
-        maxPanelHeight: 460,
-      })
+    const next = computeHeaderPopoverPosition({
+      triggerRect: rect,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      panelWidth: 336,
+      maxPanelHeight: 460,
+    });
+    setPendingPopoverPos((prev) =>
+      prev &&
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.maxHeight === next.maxHeight
+        ? prev
+        : next
     );
   }, []);
 
@@ -1215,23 +1224,43 @@ export default function App() {
     const timer = window.setInterval(() => {
       setSyncClockNowMs(Date.now());
     }, 1000);
-    const onResize = () => syncPendingPopoverPosition();
+    const scheduleSync = () => {
+      if (pendingSyncRafRef.current !== null) return;
+      pendingSyncRafRef.current = window.requestAnimationFrame(() => {
+        pendingSyncRafRef.current = null;
+        syncPendingPopoverPosition();
+      });
+    };
+    const onScroll = (e: Event) => {
+      if (
+        pendingPopoverPanelRef.current &&
+        e.target instanceof Node &&
+        pendingPopoverPanelRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      scheduleSync();
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         setPendingPopoverOpen(false);
       }
     };
-    window.addEventListener('resize', onResize);
-    window.addEventListener('orientationchange', onResize);
-    window.addEventListener('scroll', onResize, true);
+    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('orientationchange', scheduleSync);
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
-      window.removeEventListener('scroll', onResize, true);
+      window.removeEventListener('resize', scheduleSync);
+      window.removeEventListener('orientationchange', scheduleSync);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('keydown', onKeyDown);
+      if (pendingSyncRafRef.current !== null) {
+        window.cancelAnimationFrame(pendingSyncRafRef.current);
+        pendingSyncRafRef.current = null;
+      }
     };
   }, [pendingPopoverOpen, syncPendingPopoverPosition]);
 
@@ -2390,7 +2419,7 @@ export default function App() {
         if (window.location.pathname !== targetPath) {
           window.history.pushState({ view: nextPage }, '', targetPath);
         }
-        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        window.scrollTo(0, 0);
       }
     },
     []
@@ -2401,7 +2430,7 @@ export default function App() {
       window.history.pushState({ view: 'esheet' }, '', ESHEET_ROUTE_PATH);
     }
     setShowPublicEsheet(true);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    window.scrollTo(0, 0);
   }, []);
 
   const closePublicEsheet = useCallback(() => {
@@ -2410,7 +2439,7 @@ export default function App() {
     }
     setShowPublicEsheet(false);
     setPublicPage('home');
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    window.scrollTo(0, 0);
   }, []);
 
   if (showPublicEsheet) {
@@ -2420,7 +2449,14 @@ export default function App() {
           isAuthenticated={Boolean(token && user)}
           activeInstitute={bundle?.institute ?? null}
           authToken={token}
-          onGoToPortal={() => closePublicEsheet()}
+          onNavigate={navigatePublicPage}
+          onGoToPortal={(mode) => {
+            if (token && user) {
+              closePublicEsheet();
+            } else {
+              navigatePublicPage(mode === 'create' ? 'create' : 'login');
+            }
+          }}
         />
       </Suspense>
     );
@@ -2430,7 +2466,7 @@ export default function App() {
     if (!pendingGoogleSetup && publicPage === 'home') {
       return (
         <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <div key="public-home" className="animate-fade-in">
+          <div key="public-home">
             <PublicHomePage
               onNavigate={navigatePublicPage}
               onOpenEsheets={openPublicEsheet}
@@ -2444,7 +2480,7 @@ export default function App() {
     if (!pendingGoogleSetup && publicPage === 'plans') {
       return (
         <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <div key="public-plans" className="animate-fade-in">
+          <div key="public-plans">
             <PublicPlansPage
               onNavigate={navigatePublicPage}
               onOpenEsheets={openPublicEsheet}
@@ -2458,7 +2494,7 @@ export default function App() {
     if (!pendingGoogleSetup && isLegalOrInfoPage(publicPage)) {
       return (
         <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <div key={`public-info-${publicPage}`} className="animate-fade-in">
+          <div key={`public-info-${publicPage}`} className="animate-view-enter">
             <PublicInfoPage
               page={publicPage}
               onNavigate={navigatePublicPage}
@@ -2471,7 +2507,7 @@ export default function App() {
     }
 
     return (
-      <div key="auth-gate" className="animate-fade-in">
+      <div key="auth-gate">
         <AuthGate
           initialMode={publicPage === 'create' ? 'create' : 'login'}
           initialRole={preferredLoginRole}
@@ -2871,7 +2907,7 @@ export default function App() {
     >
     <div
       key={`workspace-${user.id}`}
-      className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col lg:flex-row animate-fade-in"
+      className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col lg:flex-row"
     >
       {/* Desktop Left Sidebar (256px) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 border-r border-[#E5DFD3] bg-white z-30 no-print">
@@ -3130,6 +3166,7 @@ export default function App() {
                     onClick={() => setPendingPopoverOpen(false)}
                   >
                     <div
+                      ref={pendingPopoverPanelRef}
                       role="dialog"
                       aria-modal="true"
                       aria-label="Pending Sync Queue"

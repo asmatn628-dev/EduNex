@@ -22,6 +22,7 @@ import {
 
 interface PublicHeaderProps {
   activePage: PublicPageId;
+  esheetActive?: boolean;
   onNavigate: (page: PublicPageId) => void;
   onOpenEsheets?: () => void;
   isOnline?: boolean;
@@ -29,6 +30,7 @@ interface PublicHeaderProps {
 
 export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
   activePage,
+  esheetActive = false,
   onNavigate,
   onOpenEsheets,
   isOnline = true,
@@ -81,7 +83,7 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                 onNavigate('home');
               }}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activePage === 'home'
+                !esheetActive && activePage === 'home'
                   ? 'border-[#1B4332] text-[#1B4332]'
                   : 'border-transparent hover:text-[#1E293B]'
               }`}
@@ -95,7 +97,7 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                 onNavigate('plans');
               }}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activePage === 'plans'
+                !esheetActive && activePage === 'plans'
                   ? 'border-[#1B4332] text-[#1B4332]'
                   : 'border-transparent hover:text-[#1E293B]'
               }`}
@@ -106,7 +108,11 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
               <button
                 type="button"
                 onClick={onOpenEsheets}
-                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B] transition-colors cursor-pointer"
+                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+                  esheetActive
+                    ? 'border-[#1B4332] text-[#1B4332]'
+                    : 'border-transparent hover:text-[#1E293B]'
+                }`}
               >
                 E-Sheets
               </button>
@@ -254,7 +260,7 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                     type="button"
                     onClick={() => navigateAndClose(item.id)}
                     className={`rounded-xl px-3 py-2.5 text-left text-xs font-semibold border transition-colors min-h-[42px] cursor-pointer ${
-                      activePage === item.id
+                      !esheetActive && activePage === item.id
                         ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
                         : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6]'
                     }`}
@@ -269,7 +275,11 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                       setMobileNavOpen(false);
                       onOpenEsheets();
                     }}
-                    className="col-span-2 rounded-xl px-3 py-2.5 text-left text-xs font-semibold border border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6] transition-colors min-h-[42px] cursor-pointer"
+                    className={`col-span-2 rounded-xl px-3 py-2.5 text-left text-xs font-semibold border transition-colors min-h-[42px] cursor-pointer ${
+                      esheetActive
+                        ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                        : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:bg-[#F3EFE6]'
+                    }`}
                   >
                     Printable E-Sheets Customizer
                   </button>

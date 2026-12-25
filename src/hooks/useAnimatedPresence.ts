@@ -35,15 +35,18 @@ export function useAnimatedPresence(
     return () => window.clearTimeout(timer);
   }, [open, mounted, exitDurationMs]);
 
+  const effectiveMounted = open || mounted;
+  const effectiveState = open ? 'enter' : state;
+
   const panelEnter = variant === 'command' ? 'animate-command-in' : 'animate-popup-in';
   const panelExit = variant === 'command' ? 'animate-command-out' : 'animate-popup-out';
 
   return {
-    mounted,
-    state,
+    mounted: effectiveMounted,
+    state: effectiveState,
     backdropClass:
-      state === 'enter' ? 'animate-popup-backdrop-in' : 'animate-popup-backdrop-out',
-    panelClass: state === 'enter' ? panelEnter : panelExit,
+      effectiveState === 'enter' ? 'animate-popup-backdrop-in' : 'animate-popup-backdrop-out',
+    panelClass: effectiveState === 'enter' ? panelEnter : panelExit,
   };
 }
 

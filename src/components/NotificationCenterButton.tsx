@@ -148,6 +148,8 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
   const [showPrefs, setShowPrefs] = useState(false);
   const [popoverPos, setPopoverPos] = useState<HeaderPopoverPosition | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const syncRafRef = useRef<number | null>(null);
 
   const prefs = preferences ?? DEFAULT_NOTIFICATION_PREFERENCES;
   const mutedSet = useMemo(() => new Set(prefs.mutedCategories), [prefs.mutedCategories]);
@@ -158,28 +160,51 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
   const syncPosition = useCallback(() => {
     if (typeof window === 'undefined' || !triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
-    setPopoverPos(
-      computeHeaderPopoverPosition({
-        triggerRect: rect,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        panelWidth: 420,
-        maxPanelHeight: 640,
-      })
+    const next = computeHeaderPopoverPosition({
+      triggerRect: rect,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      panelWidth: 420,
+      maxPanelHeight: 640,
+    });
+    setPopoverPos((prev) =>
+      prev &&
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.maxHeight === next.maxHeight
+        ? prev
+        : next
     );
   }, []);
 
   useEffect(() => {
     if (!open) return;
     syncPosition();
-    const onResize = () => syncPosition();
-    window.addEventListener('resize', onResize);
-    window.addEventListener('orientationchange', onResize);
-    window.addEventListener('scroll', onResize, true);
+    const scheduleSync = () => {
+      if (syncRafRef.current !== null) return;
+      syncRafRef.current = window.requestAnimationFrame(() => {
+        syncRafRef.current = null;
+        syncPosition();
+      });
+    };
+    const onScroll = (e: Event) => {
+      if (panelRef.current && e.target instanceof Node && panelRef.current.contains(e.target)) {
+        return;
+      }
+      scheduleSync();
+    };
+    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('orientationchange', scheduleSync);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
-      window.removeEventListener('scroll', onResize, true);
+      window.removeEventListener('resize', scheduleSync);
+      window.removeEventListener('orientationchange', scheduleSync);
+      window.removeEventListener('scroll', onScroll, true);
+      if (syncRafRef.current !== null) {
+        window.cancelAnimationFrame(syncRafRef.current);
+        syncRafRef.current = null;
+      }
     };
   }, [open, syncPosition]);
 
@@ -378,6 +403,7 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
             onClick={() => setOpen(false)}
           >
             <div
+              ref={panelRef}
               role="dialog"
               aria-modal="true"
               aria-label="Campus Notifications"

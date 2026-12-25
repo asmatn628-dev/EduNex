@@ -3204,6 +3204,8 @@ export function createApiApp() {
           phone2?: unknown;
           showPhone?: unknown;
           showLogo?: unknown;
+          watermarkMode?: unknown;
+          seriesSubtitle?: unknown;
           primaryColor?: unknown;
           secondaryColor?: unknown;
           accentColor?: unknown;
@@ -3224,7 +3226,7 @@ export function createApiApp() {
         const phone2 = typeof body.phone2 === 'string' ? body.phone2 : '';
 
         let logo: { buffer: Buffer; mimeType: string } | null = null;
-        if (showLogo && body.logoDataUrl !== undefined && body.logoDataUrl !== null && body.logoDataUrl !== '') {
+        if (body.logoDataUrl !== undefined && body.logoDataUrl !== null && body.logoDataUrl !== '') {
           const parsedLogo = parseValidatedLogoDataUrl(body.logoDataUrl);
           if (parsedLogo.error) {
             res.status(400).json({ error: parsedLogo.error });
@@ -3240,6 +3242,12 @@ export function createApiApp() {
           phone2,
           showPhone,
           showLogo: showLogo && Boolean(logo),
+          watermarkMode:
+            typeof body.watermarkMode === 'string'
+              ? (body.watermarkMode as 'auto' | 'logo' | 'text' | 'none')
+              : 'auto',
+          seriesSubtitle:
+            typeof body.seriesSubtitle === 'string' ? body.seriesSubtitle : undefined,
           primaryColor: normalizeHexColor(
             typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
             DEFAULT_ESHEET_COLORS.primary
@@ -3318,6 +3326,8 @@ export function createApiApp() {
           phone2?: unknown;
           showPhone?: unknown;
           showLogo?: unknown;
+          watermarkMode?: unknown;
+          seriesSubtitle?: unknown;
           primaryColor?: unknown;
           secondaryColor?: unknown;
           accentColor?: unknown;
@@ -3326,12 +3336,17 @@ export function createApiApp() {
 
         const showPhone = body.showPhone !== false;
         const showLogo = body.showLogo !== false;
+        const watermarkMode =
+          typeof body.watermarkMode === 'string'
+            ? (body.watermarkMode as 'auto' | 'logo' | 'text' | 'none')
+            : 'auto';
+        const needsLogoBinary = showLogo || watermarkMode === 'logo' || watermarkMode === 'auto';
         const inst = snap.bucket.institute;
         const phone1 = typeof body.phone1 === 'string' ? body.phone1 : inst.phone;
         const phone2 = typeof body.phone2 === 'string' ? body.phone2 : '';
 
         let logo: { buffer: Buffer; mimeType: string } | null = null;
-        if (showLogo) {
+        if (needsLogoBinary) {
           if (typeof body.logoDataUrl === 'string' && body.logoDataUrl.startsWith('data:image/')) {
             const match = body.logoDataUrl.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=\s]+)$/);
             if (match) {
@@ -3371,6 +3386,9 @@ export function createApiApp() {
           phone2,
           showPhone,
           showLogo,
+          watermarkMode,
+          seriesSubtitle:
+            typeof body.seriesSubtitle === 'string' ? body.seriesSubtitle : undefined,
           primaryColor: normalizeHexColor(
             typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
             DEFAULT_ESHEET_COLORS.primary

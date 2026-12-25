@@ -645,6 +645,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
 }) => {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const heroSectionRef = useRef<HTMLElement>(null);
+  const heroBgScrollRef = useRef<HTMLDivElement>(null);
   const heroBgRef = useRef<HTMLDivElement>(null);
   const pointerRafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
@@ -657,10 +658,14 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
 
     const syncCapabilities = () => {
       canParallaxRef.current = fine.matches && !reduced.matches;
-      if (reduced.matches && heroBgRef.current) {
-        heroBgRef.current.style.setProperty('--bg-tx', '0px');
-        heroBgRef.current.style.setProperty('--bg-ty', '0px');
-        heroBgRef.current.style.setProperty('--bg-sy', '0px');
+      if (reduced.matches) {
+        if (heroBgRef.current) {
+          heroBgRef.current.style.setProperty('--bg-tx', '0px');
+          heroBgRef.current.style.setProperty('--bg-ty', '0px');
+        }
+        if (heroBgScrollRef.current) {
+          heroBgScrollRef.current.style.setProperty('--bg-sy', '0px');
+        }
       }
     };
     syncCapabilities();
@@ -668,17 +673,17 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
     fine.addEventListener?.('change', syncCapabilities);
 
     const handleScroll = () => {
-      if (reduced.matches || !heroSectionRef.current || !heroBgRef.current) return;
+      if (reduced.matches || !heroSectionRef.current || !heroBgScrollRef.current) return;
       if (scrollRafRef.current !== null) return;
       scrollRafRef.current = requestAnimationFrame(() => {
         scrollRafRef.current = null;
         const heroEl = heroSectionRef.current;
-        const bgEl = heroBgRef.current;
-        if (!heroEl || !bgEl) return;
+        const scrollEl = heroBgScrollRef.current;
+        if (!heroEl || !scrollEl) return;
         const rect = heroEl.getBoundingClientRect();
         if (rect.bottom < -120) return;
         const offset = Math.max(-40, Math.min(72, -rect.top * 0.12));
-        bgEl.style.setProperty('--bg-sy', `${offset.toFixed(1)}px`);
+        scrollEl.style.setProperty('--bg-sy', `${offset.toFixed(1)}px`);
       });
     };
 
@@ -739,17 +744,19 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
         >
           {/* Multi-layer 3D architectural background (zero-rerender parallax) */}
           <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none overflow-hidden">
-            <div
-              ref={heroBgRef}
-              data-pointer="false"
-              className="hero-bg-parallax absolute inset-0"
-            >
-              <img
-                src={home3dHeroBg}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover object-[70%_45%]"
-              />
+            <div ref={heroBgScrollRef} className="hero-bg-scroll absolute inset-0">
+              <div
+                ref={heroBgRef}
+                data-pointer="false"
+                className="hero-bg-parallax absolute inset-0"
+              >
+                <img
+                  src={home3dHeroBg}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover object-[70%_45%]"
+                />
+              </div>
             </div>
 
             {/* Subtle volumetric morning sunlight shaft sweeping across the arches */}
@@ -829,7 +836,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
         </section>
 
         {/* Architectural Capability Strip */}
-        <section className="relative border-b border-[#E5DFD3] bg-[#FFFFFF]/95 backdrop-blur-md">
+        <section className="relative border-b border-[#E5DFD3] bg-[#FFFFFF]">
           <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             {TRUST_SIGNALS.map((item) => {
               const Icon = item.icon;
@@ -890,7 +897,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                   <Tilt3DCard
                     key={feature.id}
                     maxTilt={isWide ? 4 : 5.5}
-                    className={`rounded-2xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-6 flex flex-col justify-between gap-5 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)] hover:border-[#B9B09E] ${
+                    className={`rounded-2xl border border-[#DED7C7] bg-white p-6 flex flex-col justify-between gap-5 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)] hover:border-[#B9B09E] ${
                       isWide ? 'lg:col-span-2' : 'lg:col-span-1'
                     }`}
                   >
@@ -972,7 +979,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 <Tilt3DCard
                   key={role.id}
                   maxTilt={6}
-                  className="rounded-2xl border border-[#F0CFA0]/30 bg-[#FAF8F4]/95 backdrop-blur-md shadow-[0_24px_48px_-16px_rgba(6,18,12,0.58),0_6px_16px_-8px_rgba(6,18,12,0.36)] p-6 flex flex-col justify-between gap-6 text-[#1E293B] hover:border-[#F0CFA0]/70"
+                  className="rounded-2xl border border-[#F0CFA0]/30 bg-[#FAF8F4] shadow-[0_24px_48px_-16px_rgba(6,18,12,0.58),0_6px_16px_-8px_rgba(6,18,12,0.36)] p-6 flex flex-col justify-between gap-6 text-[#1E293B] hover:border-[#F0CFA0]/70"
                 >
                   <div className="space-y-3.5">
                     <DepthBevelIcon
@@ -1043,7 +1050,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                   <Tilt3DCard
                     key={item.step}
                     maxTilt={4.5}
-                    className="rounded-2xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-6 space-y-3 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
+                    className="rounded-2xl border border-[#DED7C7] bg-white p-6 space-y-3 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
                   >
                     <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl depth-bevel-green font-mono text-xs font-semibold text-[#F0CFA0] tabular-nums">
                       {item.step}
@@ -1061,7 +1068,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
               {onOpenEsheets && (
                 <Tilt3DCard
                   maxTilt={3}
-                  className="rounded-2xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
+                  className="rounded-2xl border border-[#DED7C7] bg-white p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
                 >
                   <div className="space-y-1.5 max-w-2xl">
                     <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332]">

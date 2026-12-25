@@ -24,6 +24,20 @@
   </head>
   <body class="bg-[#FAF8F4] text-[#1E293B] antialiased selection:bg-[#1B4332] selection:text-[#FAF8F4]">
     <div id="root"></div>
+    <script>
+      (function () {
+        window.__edunexDeferredPrompt = null;
+        window.__edunexInstalled = false;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__edunexDeferredPrompt = e;
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__edunexDeferredPrompt = null;
+          window.__edunexInstalled = true;
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

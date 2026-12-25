@@ -4,12 +4,16 @@ import zlib from 'zlib';
 import { fetchGlobalEsheet } from './r2Client.ts';
 import {
   DEFAULT_ESHEET_COLORS,
+  DEFAULT_ESHEET_SERIES_SUBTITLE,
   ESHEET_META,
   formatEsheetPhones,
   hexToPdfRgb,
+  normalizeEsheetWatermarkMode,
   normalizeHexColor,
+  sanitizeEsheetSeriesSubtitle,
   sanitizeEsheetText,
   type EsheetSubject,
+  type EsheetWatermarkMode,
 } from '../src/utils/esheet.ts';
 
 export interface CustomizeEsheetOptions {
@@ -18,6 +22,8 @@ export interface CustomizeEsheetOptions {
   phone2?: string;
   showPhone?: boolean;
   showLogo?: boolean;
+  watermarkMode?: EsheetWatermarkMode;
+  seriesSubtitle?: string;
   primaryColor?: string;
   secondaryColor?: string;
   accentColor?: string;
@@ -497,10 +503,24 @@ function applyOverlayColors(
   primaryRgb: string,
   secondaryRgb: string,
   accentRgb: string,
-  isDefaultBw: boolean
+  isDefaultBw: boolean,
+  seriesSubtitle = DEFAULT_ESHEET_SERIES_SUBTITLE,
+  f4Widths?: number[]
 ): string {
-  if (isDefaultBw) return rawStream;
   let out = rawStream;
+
+  if (seriesSubtitle !== DEFAULT_ESHEET_SERIES_SUBTITLE) {
+    const labelText = `(${seriesSubtitle}  \x01  Matric  \x01  All Punjab Boards)`;
+    const labelW = f4Widths ? measureText(f4Widths, labelText, 11) : 310;
+    const xPos = Math.max(48, 297.638 - labelW / 2);
+    const escapedSubtitle = pdfEscape(seriesSubtitle);
+    out = out.replace(
+      /BT\s+1\s+0\s+0\s+1\s+[0-9.]+\s+708\.89\s+Tm\s*\/F4\+0\s+11\s+Tf\s*13\.2\s+TL\s*\(\\050Mock\s+Test\s+Series\s+Pattern[\s\S]*?\\051\)\s*Tj\s*T\*\s*ET/,
+      `BT 1 0 0 1 ${xPos.toFixed(2)} 708.89 Tm /F4+0 11 Tf 13.2 TL (\\050${escapedSubtitle}  \\001  Matric  \\001  All Punjab Boards\\051) Tj T* ET`
+    );
+  }
+
+  if (isDefaultBw) return out;
 
   // 1. Page 1 cover titles (only present on page 1)
   out = out.replace(
@@ -508,7 +528,7 @@ function applyOverlayColors(
     `${primaryRgb} rg$1`
   );
   out = out.replace(
-    /0\.27451\s+0\.27451\s+0\.313725\s+rg(\s*BT[\s\S]*?Mock\s+Test\s+Series\s+Pattern[\s\S]*?ET)/,
+    /(?:0\.27451\s+0\.27451\s+0\.313725|0\.301961\s+0\.301961\s+0\.301961)\s+rg(\s*BT[\s\S]*?(?:Mock\s+Test\s+Series\s+Pattern|All\s+Punjab\s+Boards)[\s\S]*?ET)/,
     `${secondaryRgb} rg$1`
   );
   out = out.replace(
@@ -599,7 +619,14 @@ export function customizeEsheetPdf(masterPdf: Buffer, options: CustomizeEsheetOp
   const accentRgb = hexToPdfRgb(accentHex);
 
   const phoneText = options.showPhone === false ? '' : formatEsheetPhones(options.phone1, options.phone2);
-  const logoImg = options.showLogo === false ? null : decodeLogoImage(options.logo);
+  const watermarkMode = normalizeEsheetWatermarkMode(options.watermarkMode);
+  const seriesSubtitle = sanitizeEsheetSeriesSubtitle(options.seriesSubtitle);
+  const decodedLogo = decodeLogoImage(options.logo);
+  const showHeaderLogo = options.showLogo !== false && Boolean(decodedLogo);
+  const useLogoWatermark =
+    (watermarkMode === 'logo' || (watermarkMode === 'auto' && showHeaderLogo)) &&
+    Boolean(decodedLogo);
+  const logoImg = showHeaderLogo || useLogoWatermark ? decodedLogo : null;
 
   // Allocate new object numbers for optional logo XObject / SMask / ExtGState
   let nextObjNum = size;
@@ -640,10 +667,10 @@ export function customizeEsheetPdf(masterPdf: Buffer, options: CustomizeEsheetOp
   }
 
   // 1. Rebuild FormXob.hdr (top header: optional logo + Institute Name + optional phone line + double rules)
-  const ruleLeft = logoImg ? 114 : 40;
+  const ruleLeft = showHeaderLogo ? 114 : 40;
   const ruleRight = 555.276;
-  const textCenterX = logoImg ? (ruleLeft + ruleRight) / 2 : 297.638;
-  const maxHdrNameWidth = logoImg ? ruleRight - ruleLeft - 24 : 500;
+  const textCenterX = showHeaderLogo ? (ruleLeft + ruleRight) / 2 : 297.638;
+  const maxHdrNameWidth = showHeaderLogo ? ruleRight - ruleLeft - 24 : 500;
   const baseHdrSize = phoneText ? 31 : 34;
   let hdrSize = baseHdrSize;
   let hdrTc = 1.0;
@@ -665,7 +692,7 @@ export function customizeEsheetPdf(masterPdf: Buffer, options: CustomizeEsheetOp
     'n 0 756.39 595.276 85.5 re f*',
   ];
 
-  if (logoImg && logoObjNum !== null) {
+  if (showHeaderLogo && logoImg && logoObjNum !== null) {
     const fitted = fitBox(logoImg.width, logoImg.height, 64, 62);
     const lx = 38 + (64 - fitted.w) / 2;
     const ly = 768 + (62 - fitted.h) / 2;
@@ -700,7 +727,7 @@ export function customizeEsheetPdf(masterPdf: Buffer, options: CustomizeEsheetOp
 
   const hdrComp = zlib.deflateSync(Buffer.from(hdrCmds.join('\n') + '\n', 'latin1'));
   const hdrResources =
-    logoObjNum !== null
+    showHeaderLogo && logoObjNum !== null
       ? `<< /Font ${fontDictNum} 0 R /XObject << /ImLogo ${logoObjNum} 0 R >> /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ] >>`
       : `<< /Font ${fontDictNum} 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ] >>`;
   updates.set(
@@ -715,10 +742,13 @@ export function customizeEsheetPdf(masterPdf: Buffer, options: CustomizeEsheetOp
     ])
   );
 
-  // 2. Rebuild FormXob.wmname (center watermark: logo image at soft opacity, or rotated institute name)
+  // 2. Rebuild FormXob.wmname (center watermark: off, translucent logo, or rotated institute name)
   let wmStreamStr: string;
   let wmResources: string;
-  if (logoImg && logoObjNum !== null && wmGsObjNum !== null) {
+  if (watermarkMode === 'none' || (watermarkMode === 'logo' && !useLogoWatermark)) {
+    wmStreamStr = '1 0 0 1 0 0 cm BT /F1 12 Tf 14.4 TL ET\n';
+    wmResources = `<< /Font ${fontDictNum} 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ] >>`;
+  } else if (useLogoWatermark && logoImg && logoObjNum !== null && wmGsObjNum !== null) {
     const wmFit = fitBox(logoImg.width, logoImg.height, 320, 320);
     const wx = 297.638 - wmFit.w / 2;
     const wy = 420.945 - wmFit.h / 2;
@@ -814,8 +844,9 @@ export function customizeEsheetPdf(masterPdf: Buffer, options: CustomizeEsheetOp
     ])
   );
 
-  // 4. Recolor page overlay streams when a non-B&W palette is chosen
-  if (!isDefaultBw) {
+  // 4. Recolor page overlay streams and update optional cover series subtitle
+  const hasCustomSubtitle = seriesSubtitle !== DEFAULT_ESHEET_SERIES_SUBTITLE;
+  if (!isDefaultBw || hasCustomSubtitle) {
     for (const pNum of kidNums) {
       const pText = readObjectRaw(masterPdf, entries, pNum).toString('latin1');
       const arrM = pText.match(/\/Contents\s+(\d+)\s+0\s+R/);
@@ -828,7 +859,15 @@ export function customizeEsheetPdf(masterPdf: Buffer, options: CustomizeEsheetOp
       if (!overlayObj.includes(Buffer.from('stream'))) continue;
       const { body } = extractStreamContent(overlayObj);
       const rawStr = body.toString('latin1');
-      const recolored = applyOverlayColors(rawStr, primaryRgb, secondaryRgb, accentRgb, false);
+      const recolored = applyOverlayColors(
+        rawStr,
+        primaryRgb,
+        secondaryRgb,
+        accentRgb,
+        isDefaultBw,
+        seriesSubtitle,
+        widths.f4
+      );
       if (recolored !== rawStr) {
         const comp = zlib.deflateSync(Buffer.from(recolored, 'latin1'));
         updates.set(

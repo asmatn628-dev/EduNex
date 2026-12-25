@@ -239,7 +239,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
             {/* Easy Interactive Campus Size Selector */}
             <Tilt3DCard
               maxTilt={2}
-              className="rounded-3xl border border-[#DED7C7] bg-white/95 backdrop-blur-md p-5 sm:p-6 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
+              className="rounded-3xl border border-[#DED7C7] bg-white p-5 sm:p-6 shadow-[0_18px_36px_-18px_rgba(20,46,34,0.18),0_4px_12px_-4px_rgba(20,46,34,0.08)]"
             >
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                 <div className="space-y-3 flex-1">

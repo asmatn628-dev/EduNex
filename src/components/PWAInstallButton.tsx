@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, Download, MonitorSmartphone, Share, Smartphone, X } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, MonitorSmartphone, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
@@ -20,11 +20,24 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'default',
   className = '',
 }) => {
-  const { isInstallable, isInstalled, isIOS, isAndroid, installing, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, installing, install } =
+    usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const { mounted, backdropClass, panelClass } = useAnimatedPresence(showInstallGuide);
   useBodyScrollLock(mounted);
   useSystemBack(showInstallGuide, () => setShowInstallGuide(false), 65);
+
+  useEffect(() => {
+    if (!showInstallGuide) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowInstallGuide(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showInstallGuide]);
 
   if (isInstalled) {
     return null;
@@ -146,6 +159,21 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     </span>
                   </li>
                 </ol>
+              )}
+
+              {isInIframe && !isInstallable && typeof window !== 'undefined' && (
+                <div className="mt-4 rounded-xl border border-[#1B4332]/20 bg-white p-3 text-xs text-[#334155] flex flex-wrap items-center justify-between gap-2.5">
+                  <span>Browsers disable app installation inside embedded frames.</span>
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-[#FAF8F4] shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open in Browser Tab</span>
+                  </a>
+                </div>
               )}
 
               <div className="mt-5 flex items-center gap-2.5">

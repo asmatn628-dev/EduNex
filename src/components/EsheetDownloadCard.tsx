@@ -4,6 +4,7 @@ import {
   Download,
   FileText,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Palette,
   Phone,
@@ -13,12 +14,17 @@ import type { Institute } from '../types/school';
 import {
   buildEsheetDownloadFilename,
   DEFAULT_ESHEET_COLORS,
+  DEFAULT_ESHEET_SERIES_SUBTITLE,
   ESHEET_COLOR_PRESETS,
   ESHEET_META,
+  ESHEET_SERIES_PRESETS,
   isValidHexColor,
+  normalizeEsheetWatermarkMode,
   normalizeHexColor,
   sanitizeEsheetPhone,
+  sanitizeEsheetSeriesSubtitle,
   type EsheetSubject,
+  type EsheetWatermarkMode,
 } from '../utils/esheet';
 
 interface EsheetDownloadCardProps {
@@ -33,6 +39,8 @@ interface SavedEsheetPrefs {
   accentColor: string;
   showLogo: boolean;
   showPhone: boolean;
+  watermarkMode: EsheetWatermarkMode;
+  seriesSubtitle: string;
   phone1: string;
   phone2: string;
 }
@@ -48,6 +56,8 @@ function loadSavedPrefs(institute: Institute): SavedEsheetPrefs {
     accentColor: DEFAULT_ESHEET_COLORS.accent,
     showLogo: Boolean(institute.logoKey || institute.logoUrl),
     showPhone: Boolean(institute.phone?.trim()),
+    watermarkMode: 'auto',
+    seriesSubtitle: DEFAULT_ESHEET_SERIES_SUBTITLE,
     phone1: institute.phone || '',
     phone2: '',
   };
@@ -61,6 +71,8 @@ function loadSavedPrefs(institute: Institute): SavedEsheetPrefs {
       accentColor: normalizeHexColor(parsed.accentColor, defaults.accentColor),
       showLogo: typeof parsed.showLogo === 'boolean' ? parsed.showLogo : defaults.showLogo,
       showPhone: typeof parsed.showPhone === 'boolean' ? parsed.showPhone : defaults.showPhone,
+      watermarkMode: normalizeEsheetWatermarkMode(parsed.watermarkMode),
+      seriesSubtitle: sanitizeEsheetSeriesSubtitle(parsed.seriesSubtitle),
       phone1: typeof parsed.phone1 === 'string' ? parsed.phone1 : defaults.phone1,
       phone2: typeof parsed.phone2 === 'string' ? parsed.phone2 : defaults.phone2,
     };
@@ -158,6 +170,10 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
   const [accentColor, setAccentColor] = useState(initialPrefs.accentColor);
   const [showLogo, setShowLogo] = useState(initialPrefs.showLogo);
   const [showPhone, setShowPhone] = useState(initialPrefs.showPhone);
+  const [watermarkMode, setWatermarkMode] = useState<EsheetWatermarkMode>(
+    initialPrefs.watermarkMode
+  );
+  const [seriesSubtitle, setSeriesSubtitle] = useState(initialPrefs.seriesSubtitle);
   const [phone1, setPhone1] = useState(initialPrefs.phone1);
   const [phone2, setPhone2] = useState(initialPrefs.phone2);
 
@@ -178,6 +194,8 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
     setAccentColor(next.accentColor);
     setShowLogo(next.showLogo);
     setShowPhone(next.showPhone);
+    setWatermarkMode(next.watermarkMode);
+    setSeriesSubtitle(next.seriesSubtitle);
     setPhone1(next.phone1);
     setPhone2(next.phone2);
     setNotice(null);
@@ -192,6 +210,8 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
         accentColor: normalizeHexColor(accentColor, DEFAULT_ESHEET_COLORS.accent),
         showLogo,
         showPhone,
+        watermarkMode,
+        seriesSubtitle: sanitizeEsheetSeriesSubtitle(seriesSubtitle),
         phone1,
         phone2,
       };
@@ -199,7 +219,18 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
     } catch {
       // ignore storage quota errors
     }
-  }, [institute.id, primaryColor, secondaryColor, accentColor, showLogo, showPhone, phone1, phone2]);
+  }, [
+    institute.id,
+    primaryColor,
+    secondaryColor,
+    accentColor,
+    showLogo,
+    showPhone,
+    watermarkMode,
+    seriesSubtitle,
+    phone1,
+    phone2,
+  ]);
 
   // Preload institute logo as PNG data URL (also converts WebP logos cleanly)
   useEffect(() => {
@@ -237,6 +268,8 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
     setAccentColor(DEFAULT_ESHEET_COLORS.accent);
     setShowLogo(hasConfiguredLogo);
     setShowPhone(Boolean(institute.phone?.trim()));
+    setWatermarkMode('auto');
+    setSeriesSubtitle(DEFAULT_ESHEET_SERIES_SUBTITLE);
     setPhone1(institute.phone || '');
     setPhone2('');
     setNotice(null);
@@ -255,8 +288,10 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
     setNotice(null);
     try {
       const useLogo = showLogo && hasConfiguredLogo;
+      const sendLogo =
+        hasConfiguredLogo && (useLogo || watermarkMode === 'logo' || watermarkMode === 'auto');
       let resolvedLogoDataUrl: string | undefined;
-      if (useLogo) {
+      if (sendLogo) {
         if (logoPngDataUrl) {
           resolvedLogoDataUrl = logoPngDataUrl;
         } else {
@@ -274,6 +309,8 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
         body: JSON.stringify({
           showLogo: useLogo,
           showPhone,
+          watermarkMode,
+          seriesSubtitle: sanitizeEsheetSeriesSubtitle(seriesSubtitle),
           phone1: sanitizeEsheetPhone(phone1),
           phone2: sanitizeEsheetPhone(phone2),
           primaryColor: normalizeHexColor(primaryColor, DEFAULT_ESHEET_COLORS.primary),
@@ -510,9 +547,9 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
           </div>
         </div>
 
-        {/* Logo & phone options */}
+        {/* Logo, watermark, series subtitle & phone options */}
         <div className="space-y-3">
-          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5 space-y-2">
+          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5 space-y-3">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div className="flex items-center gap-2 min-w-0">
                 <ImageIcon className="w-4 h-4 text-[#1B4332] shrink-0" />
@@ -522,7 +559,7 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
                     {hasConfiguredLogo
                       ? loadingLogo
                         ? 'Loading institute crest...'
-                        : 'Placed in the top-left header and soft center watermark.'
+                        : 'Placed in the top-left header of every page.'
                       : 'Upload an institute crest above to enable logo branding.'}
                   </div>
                 </div>
@@ -535,6 +572,73 @@ export const EsheetDownloadCard: React.FC<EsheetDownloadCardProps> = ({
                 className="w-4 h-4 accent-[#1B4332] disabled:opacity-40"
               />
             </label>
+
+            <div className="pt-2 border-t border-[#E5DFD3] space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1E293B]">
+                <Layers className="w-3.5 h-3.5 text-[#1B4332]" />
+                <span>Watermark Style</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'text', label: 'Campus Text' },
+                    { id: 'logo', label: 'Logo Crest' },
+                    { id: 'none', label: 'Clean / Off' },
+                  ] as const
+                ).map((opt) => {
+                  const disabled = opt.id === 'logo' && !hasConfiguredLogo;
+                  const active = watermarkMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setWatermarkMode(opt.id)}
+                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 cursor-pointer ${
+                        active
+                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border-[#E5DFD3] bg-white text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-[#E5DFD3] space-y-1.5">
+              <label className="block">
+                <span className="text-[11px] font-semibold text-[#1E293B]">
+                  Cover Series Label
+                </span>
+                <input
+                  type="text"
+                  value={seriesSubtitle}
+                  maxLength={48}
+                  onChange={(e) => setSeriesSubtitle(e.target.value)}
+                  placeholder={DEFAULT_ESHEET_SERIES_SUBTITLE}
+                  className="mt-1 w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-1.5 text-xs text-[#1E293B] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/25"
+                />
+              </label>
+              <div className="flex flex-wrap gap-1">
+                {ESHEET_SERIES_PRESETS.slice(0, 3).map((presetLabel) => (
+                  <button
+                    key={presetLabel}
+                    type="button"
+                    onClick={() => setSeriesSubtitle(presetLabel)}
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium cursor-pointer ${
+                      sanitizeEsheetSeriesSubtitle(seriesSubtitle) === presetLabel
+                        ? 'border-[#1B4332] bg-[#1B4332]/8 text-[#1B4332]'
+                        : 'border-[#E5DFD3] bg-white text-[#526071] hover:text-[#1E293B]'
+                    }`}
+                  >
+                    {presetLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5 space-y-3">

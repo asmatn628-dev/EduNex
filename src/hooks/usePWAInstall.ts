@@ -5,6 +5,13 @@ export interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+declare global {
+  interface Window {
+    __edunexDeferredPrompt?: BeforeInstallPromptEvent | null;
+    __edunexInstalled?: boolean;
+  }
+}
+
 export const PWA_DISMISS_STORAGE_KEY = 'edunex_pwa_install_dismissed_at';
 export const PWA_DISMISS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -14,6 +21,7 @@ export interface PWAInstallSnapshot {
   isInstalled: boolean;
   isIOS: boolean;
   isAndroid: boolean;
+  isInIframe: boolean;
   isPromptDismissed: boolean;
   installing: boolean;
 }
@@ -39,6 +47,27 @@ export function shouldAutoShowInstallPopup(params: {
   return params.isInstallable || params.isIOS;
 }
 
+export function consumeBufferedInstallState(win?: {
+  __edunexDeferredPrompt?: BeforeInstallPromptEvent | null;
+  __edunexInstalled?: boolean;
+}): {
+  deferredPrompt: BeforeInstallPromptEvent | null;
+  isInstallable: boolean;
+  isInstalled: boolean;
+} {
+  if (!win) {
+    return { deferredPrompt: null, isInstallable: false, isInstalled: false };
+  }
+  const bufferedPrompt = win.__edunexDeferredPrompt ?? null;
+  const bufferedInstalled = Boolean(win.__edunexInstalled);
+  win.__edunexDeferredPrompt = null;
+  return {
+    deferredPrompt: bufferedInstalled ? null : bufferedPrompt,
+    isInstallable: !bufferedInstalled && Boolean(bufferedPrompt),
+    isInstalled: bufferedInstalled,
+  };
+}
+
 function detectStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   const matchesDisplayMode =
@@ -47,6 +76,15 @@ function detectStandalone(): boolean {
   const iosStandalone =
     (window.navigator as unknown as { standalone?: boolean }).standalone === true;
   return Boolean(matchesDisplayMode || iosStandalone);
+}
+
+function detectInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
 }
 
 function detectPlatform(): { isIOS: boolean; isAndroid: boolean } {
@@ -84,6 +122,7 @@ const SERVER_SNAPSHOT: PWAInstallSnapshot = {
   isInstalled: false,
   isIOS: false,
   isAndroid: false,
+  isInIframe: false,
   isPromptDismissed: false,
   installing: false,
 };
@@ -102,18 +141,21 @@ export function initPWAInstallListener(): void {
   initialized = true;
 
   const { isIOS, isAndroid } = detectPlatform();
+  const buffered = consumeBufferedInstallState(window);
   state = {
-    deferredPrompt: null,
-    isInstallable: false,
-    isInstalled: detectStandalone(),
+    deferredPrompt: buffered.deferredPrompt,
+    isInstallable: buffered.isInstallable,
+    isInstalled: detectStandalone() || buffered.isInstalled,
     isIOS,
     isAndroid,
+    isInIframe: detectInIframe(),
     isPromptDismissed: readDismissedState(),
     installing: false,
   };
 
   const handleBeforeInstallPrompt = (e: Event) => {
     e.preventDefault();
+    window.__edunexDeferredPrompt = null;
     emit({
       deferredPrompt: e as BeforeInstallPromptEvent,
       isInstallable: true,
@@ -122,6 +164,8 @@ export function initPWAInstallListener(): void {
   };
 
   const handleAppInstalled = () => {
+    window.__edunexDeferredPrompt = null;
+    window.__edunexInstalled = true;
     emit({
       deferredPrompt: null,
       isInstallable: false,
@@ -221,6 +265,7 @@ export function usePWAInstall() {
     isInstalled: snapshot.isInstalled,
     isIOS: snapshot.isIOS,
     isAndroid: snapshot.isAndroid,
+    isInIframe: snapshot.isInIframe,
     isPromptDismissed: snapshot.isPromptDismissed,
     installing: snapshot.installing,
     install,

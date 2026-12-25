@@ -1,5 +1,32 @@
 export type EsheetSubject = 'science' | 'maths';
 
+export type EsheetWatermarkMode = 'auto' | 'logo' | 'text' | 'none';
+
+export const DEFAULT_ESHEET_SERIES_SUBTITLE = 'Mock Test Series Pattern';
+
+export const ESHEET_SERIES_PRESETS: readonly string[] = [
+  'Mock Test Series Pattern',
+  'Monthly Assessment Series',
+  'Pre-Board Examination',
+  'Send-Up Examination',
+  'Mid-Term Examination',
+];
+
+export function normalizeEsheetWatermarkMode(raw: unknown): EsheetWatermarkMode {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'logo' || val === 'text' || val === 'none') return val;
+  return 'auto';
+}
+
+export function sanitizeEsheetSeriesSubtitle(raw: unknown, maxLen = 48): string {
+  const cleaned = sanitizeEsheetText(
+    typeof raw === 'string' ? raw : undefined,
+    DEFAULT_ESHEET_SERIES_SUBTITLE,
+    maxLen
+  );
+  return cleaned || DEFAULT_ESHEET_SERIES_SUBTITLE;
+}
+
 export interface EsheetColorPreset {
   id: string;
   label: string;

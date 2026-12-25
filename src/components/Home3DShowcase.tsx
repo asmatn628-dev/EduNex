@@ -174,16 +174,15 @@ const PRESET_VIEWS: Array<{
   },
 ];
 
-const AttendanceLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = ({
+const AttendanceLayerCard: React.FC<{ focused?: boolean }> = ({
   focused = false,
-  animate = false,
 }) => (
   <div
-    className={`rounded-2xl border p-3.5 backdrop-blur-md transition-colors duration-300 ${
+    className={`rounded-2xl border p-3.5 transition-colors duration-200 ${
       focused
         ? 'bg-white border-[#1B4332] ring-2 ring-[#1B4332]/20 depth-shadow-float'
-        : 'bg-[#FAF8F4]/95 border-[#E5DFD3] depth-shadow-float'
-    } ${animate ? 'animate-float-slow' : ''}`}
+        : 'bg-[#FAF8F4] border-[#E5DFD3] depth-shadow-float'
+    }`}
   >
     <div className="flex items-center justify-between gap-2">
       <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#1B4332] text-[#FAF8F4]">
@@ -205,16 +204,15 @@ const AttendanceLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = 
   </div>
 );
 
-const SyncLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = ({
+const SyncLayerCard: React.FC<{ focused?: boolean }> = ({
   focused = false,
-  animate = false,
 }) => (
   <div
-    className={`rounded-2xl border p-3.5 backdrop-blur-md transition-colors duration-300 ${
+    className={`rounded-2xl border p-3.5 transition-colors duration-200 ${
       focused
         ? 'bg-[#142E22] border-[#F0CFA0] ring-2 ring-[#F0CFA0]/35 depth-shadow-float-dark'
-        : 'bg-[#142E22]/96 border-[#F0CFA0]/30 depth-shadow-float-dark'
-    } ${animate ? 'animate-float-mid' : ''}`}
+        : 'bg-[#142E22] border-[#F0CFA0]/30 depth-shadow-float-dark'
+    }`}
   >
     <div className="flex items-center justify-between gap-2">
       <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#F0CFA0] text-[#142E22]">
@@ -238,16 +236,15 @@ const SyncLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = ({
   </div>
 );
 
-const ExamsLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = ({
+const ExamsLayerCard: React.FC<{ focused?: boolean }> = ({
   focused = false,
-  animate = false,
 }) => (
   <div
-    className={`rounded-2xl border p-3.5 backdrop-blur-md transition-colors duration-300 ${
+    className={`rounded-2xl border p-3.5 transition-colors duration-200 ${
       focused
         ? 'bg-white border-[#1B4332] ring-2 ring-[#1B4332]/20 depth-shadow-float'
-        : 'bg-white/95 border-[#E5DFD3] depth-shadow-float'
-    } ${animate ? 'animate-float-alt' : ''}`}
+        : 'bg-white border-[#E5DFD3] depth-shadow-float'
+    }`}
   >
     <div className="flex items-center gap-2">
       <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#F3EFE6] text-[#1B4332] border border-[#E5DFD3]">
@@ -269,16 +266,15 @@ const ExamsLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = ({
   </div>
 );
 
-const FeesLayerCard: React.FC<{ focused?: boolean; animate?: boolean }> = ({
+const FeesLayerCard: React.FC<{ focused?: boolean }> = ({
   focused = false,
-  animate = false,
 }) => (
   <div
-    className={`rounded-2xl border p-3.5 backdrop-blur-md transition-colors duration-300 ${
+    className={`rounded-2xl border p-3.5 transition-colors duration-200 ${
       focused
         ? 'bg-white border-[#1B4332] ring-2 ring-[#1B4332]/20 depth-shadow-float'
-        : 'bg-[#FAF8F4]/96 border-[#E5DFD3] depth-shadow-float'
-    } ${animate ? 'animate-float-slow' : ''}`}
+        : 'bg-[#FAF8F4] border-[#E5DFD3] depth-shadow-float'
+    }`}
   >
     <div className="flex items-center justify-between">
       <div className="flex items-center gap-2">
@@ -448,31 +444,31 @@ export const HeroCampus3DStage: React.FC = () => {
 
           {/* Desktop Floating 3D Outer Corner Planes — clear of center photograph & plinth */}
           <div
-            className="hidden sm:block absolute -left-8 top-3 w-[184px] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -left-8 top-3 w-[184px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
             style={{ transform: layerTransform(44, preset === 'attendance') }}
           >
-            <AttendanceLayerCard focused={preset === 'attendance'} animate={!reduceMotion} />
+            <AttendanceLayerCard focused={preset === 'attendance'} />
           </div>
 
           <div
-            className="hidden sm:block absolute -right-8 top-4 w-[192px] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -right-8 top-4 w-[192px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
             style={{ transform: layerTransform(56, preset === 'sync') }}
           >
-            <SyncLayerCard focused={preset === 'sync'} animate={!reduceMotion} />
+            <SyncLayerCard focused={preset === 'sync'} />
           </div>
 
           <div
-            className="hidden sm:block absolute -left-7 -bottom-11 w-[178px] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -left-7 -bottom-11 w-[178px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
             style={{ transform: layerTransform(40, preset === 'exams') }}
           >
-            <ExamsLayerCard focused={preset === 'exams'} animate={!reduceMotion} />
+            <ExamsLayerCard focused={preset === 'exams'} />
           </div>
 
           <div
-            className="hidden sm:block absolute -right-8 -bottom-11 w-[198px] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -right-8 -bottom-11 w-[198px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
             style={{ transform: layerTransform(66, preset === 'fees') }}
           >
-            <FeesLayerCard focused={preset === 'fees'} animate={!reduceMotion} />
+            <FeesLayerCard focused={preset === 'fees'} />
           </div>
         </div>
       </div>

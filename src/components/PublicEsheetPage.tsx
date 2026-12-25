@@ -1,30 +1,41 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   Download,
   FileText,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Phone,
+  Printer,
   RotateCcw,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { EduNexLogo } from './EduNexLogo';
+import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { Institute } from '../types/school';
+import type { PublicPageId } from '../utils/publicPages';
 import {
   buildEsheetDownloadFilename,
   DEFAULT_ESHEET_COLORS,
+  DEFAULT_ESHEET_SERIES_SUBTITLE,
   ESHEET_COLOR_PRESETS,
   ESHEET_META,
+  ESHEET_SERIES_PRESETS,
   isValidHexColor,
+  normalizeEsheetWatermarkMode,
   normalizeHexColor,
   sanitizeEsheetPhone,
+  sanitizeEsheetSeriesSubtitle,
   sanitizeEsheetText,
   validatePublicEsheetInstituteName,
   type EsheetSubject,
+  type EsheetWatermarkMode,
 } from '../utils/esheet';
 
 interface PublicEsheetPageProps {
@@ -32,6 +43,7 @@ interface PublicEsheetPageProps {
   activeInstitute?: Institute | null;
   authToken?: string | null;
   onGoToPortal: (mode?: 'login' | 'create') => void;
+  onNavigate?: (page: PublicPageId) => void;
 }
 
 const PREFS_KEY = 'edunex_public_esheet_prefs_v1';
@@ -45,6 +57,8 @@ interface SavedPublicPrefs {
   phone2: string;
   showPhone: boolean;
   showLogo: boolean;
+  watermarkMode: EsheetWatermarkMode;
+  seriesSubtitle: string;
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;
@@ -58,6 +72,8 @@ function loadSavedPublicPrefs(fallbackInstitute?: Institute | null): SavedPublic
     phone2: '',
     showPhone: true,
     showLogo: true,
+    watermarkMode: 'auto',
+    seriesSubtitle: DEFAULT_ESHEET_SERIES_SUBTITLE,
     primaryColor: DEFAULT_ESHEET_COLORS.primary,
     secondaryColor: DEFAULT_ESHEET_COLORS.secondary,
     accentColor: DEFAULT_ESHEET_COLORS.accent,
@@ -76,6 +92,8 @@ function loadSavedPublicPrefs(fallbackInstitute?: Institute | null): SavedPublic
       phone2: typeof parsed.phone2 === 'string' ? parsed.phone2 : defaults.phone2,
       showPhone: typeof parsed.showPhone === 'boolean' ? parsed.showPhone : defaults.showPhone,
       showLogo: typeof parsed.showLogo === 'boolean' ? parsed.showLogo : defaults.showLogo,
+      watermarkMode: normalizeEsheetWatermarkMode(parsed.watermarkMode),
+      seriesSubtitle: sanitizeEsheetSeriesSubtitle(parsed.seriesSubtitle),
       primaryColor: normalizeHexColor(parsed.primaryColor, defaults.primaryColor),
       secondaryColor: normalizeHexColor(parsed.secondaryColor, defaults.secondaryColor),
       accentColor: normalizeHexColor(parsed.accentColor, defaults.accentColor),
@@ -133,6 +151,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   activeInstitute,
   authToken,
   onGoToPortal,
+  onNavigate,
 }) => {
   const isOnline = useOnlineStatus();
   const initialPrefs = useMemo(() => loadSavedPublicPrefs(activeInstitute), []);
@@ -144,6 +163,10 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   const [phone2, setPhone2] = useState(initialPrefs.phone2);
   const [showPhone, setShowPhone] = useState(initialPrefs.showPhone);
   const [showLogo, setShowLogo] = useState(initialPrefs.showLogo);
+  const [watermarkMode, setWatermarkMode] = useState<EsheetWatermarkMode>(
+    initialPrefs.watermarkMode
+  );
+  const [seriesSubtitle, setSeriesSubtitle] = useState(initialPrefs.seriesSubtitle);
   const [primaryColor, setPrimaryColor] = useState(initialPrefs.primaryColor);
   const [secondaryColor, setSecondaryColor] = useState(initialPrefs.secondaryColor);
   const [accentColor, setAccentColor] = useState(initialPrefs.accentColor);
@@ -151,6 +174,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
   const [logoFileName, setLogoFileName] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [loadingSampleCrest, setLoadingSampleCrest] = useState(false);
 
   const [nameError, setNameError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<EsheetSubject | null>(null);
@@ -169,6 +193,8 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
         phone2,
         showPhone,
         showLogo,
+        watermarkMode,
+        seriesSubtitle: sanitizeEsheetSeriesSubtitle(seriesSubtitle),
         primaryColor: normalizeHexColor(primaryColor, DEFAULT_ESHEET_COLORS.primary),
         secondaryColor: normalizeHexColor(secondaryColor, DEFAULT_ESHEET_COLORS.secondary),
         accentColor: normalizeHexColor(accentColor, DEFAULT_ESHEET_COLORS.accent),
@@ -177,7 +203,19 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
     } catch {
       // Ignore storage quota errors
     }
-  }, [subject, instituteName, phone1, phone2, showPhone, showLogo, primaryColor, secondaryColor, accentColor]);
+  }, [
+    subject,
+    instituteName,
+    phone1,
+    phone2,
+    showPhone,
+    showLogo,
+    watermarkMode,
+    seriesSubtitle,
+    primaryColor,
+    secondaryColor,
+    accentColor,
+  ]);
 
   // If signed in and no custom logo uploaded yet, preload campus logo cleanly
   useEffect(() => {
@@ -185,13 +223,27 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
     if (!activeInstitute || logoDataUrl) return;
 
     const loadCampusLogo = async () => {
-      if (activeInstitute.logoUrl && activeInstitute.logoUrl.startsWith('data:image/')) {
+      if (activeInstitute.logoUrl) {
         if (/^data:image\/(png|jpeg);base64,/i.test(activeInstitute.logoUrl)) {
           if (active) {
             setLogoDataUrl(activeInstitute.logoUrl);
             setLogoFileName(`${activeInstitute.name} logo`);
           }
           return;
+        }
+        try {
+          const res = await fetch(activeInstitute.logoUrl);
+          if (res.ok) {
+            const blob = await res.blob();
+            const png = await convertFileOrBlobToPngDataUrl(blob);
+            if (active && png) {
+              setLogoDataUrl(png);
+              setLogoFileName(`${activeInstitute.name} logo`);
+              return;
+            }
+          }
+        } catch {
+          // Try logoKey fallback below
         }
       }
       if (activeInstitute.logoKey && authToken) {
@@ -226,6 +278,13 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   const safeSecondary = normalizeHexColor(secondaryColor, DEFAULT_ESHEET_COLORS.secondary);
   const safeAccent = normalizeHexColor(accentColor, DEFAULT_ESHEET_COLORS.accent);
   const previewName = sanitizeEsheetText(instituteName, 'Your Institute Name', 64);
+  const previewSeriesSubtitle = sanitizeEsheetSeriesSubtitle(seriesSubtitle);
+  const showLogoWatermarkPreview =
+    Boolean(logoDataUrl) &&
+    (watermarkMode === 'logo' || (watermarkMode === 'auto' && showLogo));
+  const showTextWatermarkPreview =
+    watermarkMode === 'text' ||
+    (watermarkMode === 'auto' && (!showLogo || !logoDataUrl));
   const formattedPhones = useMemo(
     () => [sanitizeEsheetPhone(phone1), sanitizeEsheetPhone(phone2)].filter(Boolean).join(', '),
     [phone1, phone2]
@@ -268,11 +327,32 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
     setShowLogo(true);
   }, []);
 
+  const handleUseSampleCrest = async () => {
+    setLoadingSampleCrest(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/edunex-logo.png');
+      if (!res.ok) throw new Error('Sample crest unavailable');
+      const blob = await res.blob();
+      const pngDataUrl = await convertFileOrBlobToPngDataUrl(blob);
+      if (!pngDataUrl) throw new Error('Could not convert sample crest');
+      setLogoDataUrl(pngDataUrl);
+      setLogoFileName('EduNex Sample Crest');
+      setShowLogo(true);
+    } catch {
+      setNotice({ kind: 'error', text: 'Could not load the sample crest right now.' });
+    } finally {
+      setLoadingSampleCrest(false);
+    }
+  };
+
   const handleReset = () => {
     setInstituteName(activeInstitute?.name || 'Bright Future Academy');
     setPhone1(activeInstitute?.phone || '0300-1234567');
     setPhone2('');
     setShowPhone(true);
+    setWatermarkMode('auto');
+    setSeriesSubtitle(DEFAULT_ESHEET_SERIES_SUBTITLE);
     setPrimaryColor(DEFAULT_ESHEET_COLORS.primary);
     setSecondaryColor(DEFAULT_ESHEET_COLORS.secondary);
     setAccentColor(DEFAULT_ESHEET_COLORS.accent);
@@ -303,20 +383,23 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
     setNotice(null);
 
     try {
-      const includeLogo = showLogo && Boolean(logoDataUrl);
+      const includeHeaderLogo = showLogo && Boolean(logoDataUrl);
+      const sendLogoBinary = Boolean(logoDataUrl) && (includeHeaderLogo || watermarkMode === 'logo');
       const res = await fetch(`/api/esheet/public/${targetSubject}/download`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           instituteName: check.value,
           showPhone,
-          showLogo: includeLogo,
+          showLogo: includeHeaderLogo,
+          watermarkMode,
+          seriesSubtitle: previewSeriesSubtitle,
           phone1: sanitizeEsheetPhone(phone1),
           phone2: sanitizeEsheetPhone(phone2),
           primaryColor: safePrimary,
           secondaryColor: safeSecondary,
           accentColor: safeAccent,
-          ...(includeLogo && logoDataUrl ? { logoDataUrl } : {}),
+          ...(sendLogoBinary && logoDataUrl ? { logoDataUrl } : {}),
         }),
       });
 
@@ -353,56 +436,67 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1E293B] flex flex-col">
-      {/* Three-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md">
-        <div className="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-3 sm:gap-6">
-          <button
-            type="button"
-            onClick={() => onGoToPortal('login')}
-            className="whitespace-nowrap shrink-0 cursor-pointer flex items-center min-w-0"
-          >
-            <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
-          </button>
-
-          <nav
-            aria-label="E-Sheet navigation"
-            className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium text-[#526071]"
-          >
-            <a
-              href="#studio"
-              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-[#1B4332] text-[#1B4332]"
-            >
-              Customizer
-            </a>
-            <a
-              href="#booklets"
-              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
-            >
-              Booklets
-            </a>
-            <a
-              href="#how-it-works"
-              className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
-            >
-              How It Works
-            </a>
-          </nav>
-
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      {onNavigate && !isAuthenticated ? (
+        <PublicSiteHeader
+          activePage="home"
+          esheetActive
+          onNavigate={onNavigate}
+          onOpenEsheets={() =>
+            document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' })
+          }
+          isOnline={isOnline}
+        />
+      ) : (
+        <header className="sticky top-0 z-30 border-b border-[#E5DFD3] bg-white/95 backdrop-blur-md no-print">
+          <div className="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-3 sm:gap-6">
             <button
               type="button"
               onClick={() => onGoToPortal('login')}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 sm:px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+              className="whitespace-nowrap shrink-0 cursor-pointer flex items-center min-w-0"
             >
-              {isAuthenticated ? 'Open Workspace' : 'Portal Sign In'}
+              <EduNexLogo size="sm" wordmarkClassName="text-lg text-[#1E293B]" />
             </button>
+
+            <nav
+              aria-label="E-Sheet navigation"
+              className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium text-[#526071]"
+            >
+              <a
+                href="#studio"
+                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-[#1B4332] text-[#1B4332]"
+              >
+                Customizer
+              </a>
+              <a
+                href="#booklets"
+                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
+              >
+                Booklets
+              </a>
+              <a
+                href="#how-it-works"
+                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-[#1E293B]"
+              >
+                How It Works
+              </a>
+            </nav>
+
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => onGoToPortal('login')}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3 sm:px-4 py-2 text-xs font-semibold text-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isAuthenticated ? 'Open Workspace' : 'Portal Sign In'}
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-10 space-y-12">
         {/* Editorial Intro + Metadata */}
-        <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-6">
+        <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-6 no-print animate-subview-enter">
           <div className="max-w-2xl space-y-2.5">
             <p className="text-xs font-medium text-[#526071]">
               Free for all schools &amp; academies · No account required · Print-ready A4 PDFs
@@ -411,8 +505,8 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
               Board pattern E-Sheets, branded for your campus.
             </h1>
             <p className="text-sm sm:text-[15px] text-[#526071] leading-relaxed max-w-[65ch]">
-              Add your institute name, optional logo, phone numbers, and ink palette. Download clean
-              Science and Mathematics answer booklets ready for photocopiers and duplex printing.
+              Add your institute name, optional logo, watermark mode, series tagline, phone numbers,
+              and ink palette. Download clean Science and Mathematics booklets ready for photocopiers.
             </p>
           </div>
           <div className="flex items-center gap-4 text-xs text-[#526071] shrink-0">
@@ -431,10 +525,10 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
         <section
           id="studio"
           aria-label="E-Sheet Customizer Studio"
-          className="scroll-mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch"
+          className="scroll-mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start"
         >
           {/* Left Zone: Controls Deck */}
-          <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E5DFD3] p-5 sm:p-6 space-y-5">
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E5DFD3] p-5 sm:p-6 space-y-5 no-print animate-subview-enter">
             <div className="flex items-center justify-between gap-3">
               <h2 className="font-display text-xl font-semibold text-[#1E293B]">
                 Customize Booklet
@@ -515,6 +609,49 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                   {nameError}
                 </p>
               )}
+            </div>
+
+            {/* Booklet Header / Exam Series Subtitle */}
+            <div className="border-t border-[#E5DFD3] pt-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="esheet-series-subtitle"
+                  className="text-xs font-semibold text-[#1E293B]"
+                >
+                  Cover Series Label
+                </label>
+                <span className="text-[11px] text-[#526071]">Shown under Practice E-Sheet</span>
+              </div>
+              <input
+                id="esheet-series-subtitle"
+                type="text"
+                value={seriesSubtitle}
+                maxLength={48}
+                onChange={(e) => setSeriesSubtitle(e.target.value)}
+                placeholder={DEFAULT_ESHEET_SERIES_SUBTITLE}
+                className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-3.5 py-2 text-xs text-[#1E293B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {ESHEET_SERIES_PRESETS.map((presetLabel) => {
+                  const selected =
+                    sanitizeEsheetText(seriesSubtitle, DEFAULT_ESHEET_SERIES_SUBTITLE, 48) ===
+                    presetLabel;
+                  return (
+                    <button
+                      key={presetLabel}
+                      type="button"
+                      onClick={() => setSeriesSubtitle(presetLabel)}
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-[#1B4332] bg-[#1B4332]/8 text-[#1B4332]'
+                          : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      {presetLabel}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Phone Numbers */}
@@ -648,34 +785,85 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                   </div>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragActive(true);
-                  }}
-                  onDragLeave={() => setDragActive(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragActive(false);
-                    void handleLogoFile(e.dataTransfer.files?.[0]);
-                  }}
-                  className={`w-full rounded-xl border border-dashed px-4 py-4 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer ${
-                    dragActive
-                      ? 'border-[#1B4332] bg-[#1B4332]/5'
-                      : 'border-[#CFC8B9] bg-[#FAF8F4] hover:border-[#1B4332]/60 hover:bg-[#F3EFE6]/60'
-                  }`}
-                >
-                  <Upload className="w-4 h-4 text-[#1B4332]" />
-                  <span className="text-xs font-semibold text-[#1E293B]">
-                    Upload optional crest or logo
-                  </span>
-                  <span className="text-[11px] text-[#526071]">
-                    PNG, JPEG, or WebP up to 3 MB
-                  </span>
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragActive(true);
+                    }}
+                    onDragLeave={() => setDragActive(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragActive(false);
+                      void handleLogoFile(e.dataTransfer.files?.[0]);
+                    }}
+                    className={`w-full rounded-xl border border-dashed px-4 py-4 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer ${
+                      dragActive
+                        ? 'border-[#1B4332] bg-[#1B4332]/5'
+                        : 'border-[#CFC8B9] bg-[#FAF8F4] hover:border-[#1B4332]/60 hover:bg-[#F3EFE6]/60'
+                    }`}
+                  >
+                    <Upload className="w-4 h-4 text-[#1B4332]" />
+                    <span className="text-xs font-semibold text-[#1E293B]">
+                      Upload optional crest or logo
+                    </span>
+                    <span className="text-[11px] text-[#526071]">
+                      PNG, JPEG, or WebP up to 3 MB
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingSampleCrest}
+                    onClick={() => void handleUseSampleCrest()}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1B4332] hover:underline disabled:opacity-60 cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{loadingSampleCrest ? 'Loading sample crest...' : 'Try with EduNex Sample Crest'}</span>
+                  </button>
+                </div>
               )}
+
+              {/* Page Watermark Mode */}
+              <div className="pt-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E293B]">
+                    <Layers className="w-3.5 h-3.5 text-[#1B4332]" />
+                    Center Watermark Style
+                  </span>
+                  <span className="text-[10px] text-[#526071]">Applied to all pages</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'text', label: 'Campus Text' },
+                      { id: 'logo', label: 'Logo Crest' },
+                      { id: 'none', label: 'Clean / Off' },
+                    ] as const
+                  ).map((opt) => {
+                    const disabled = opt.id === 'logo' && !logoDataUrl;
+                    const active = watermarkMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={disabled}
+                        aria-pressed={active}
+                        onClick={() => setWatermarkMode(opt.id)}
+                        className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 cursor-pointer ${
+                          active
+                            ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                            : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#526071] hover:text-[#1E293B]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Color Scheme */}
@@ -713,6 +901,10 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                         <span
                           className="w-2.5 h-2.5 rounded-full border border-white"
                           style={{ backgroundColor: preset.secondary }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-white"
+                          style={{ backgroundColor: preset.accent }}
                         />
                       </span>
                       <span>{preset.label}</span>
@@ -838,10 +1030,10 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
           </div>
 
           {/* Right Zone: Live A4 Booklet Preview Stage */}
-          <div className="lg:col-span-7 bg-[#EDE8DC] rounded-2xl border border-[#DED7C7] p-4 sm:p-6 lg:p-8 flex flex-col justify-center gap-4">
+          <div className="lg:col-span-7 lg:sticky lg:top-24 bg-[#EDE8DC] rounded-2xl border border-[#DED7C7] p-4 sm:p-6 lg:p-8 flex flex-col justify-start gap-4 print:bg-white print:border-none print:p-0">
             {/* Stage Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1 p-1 bg-white/80 rounded-lg border border-[#DED7C7]">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 no-print">
+              <div className="flex items-center gap-1 p-1 bg-white/90 rounded-lg border border-[#DED7C7]">
                 {(
                   [
                     { id: 'cover', label: 'Cover Page' },
@@ -863,16 +1055,37 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                   </button>
                 ))}
               </div>
-              <p className="text-xs text-[#526071] font-mono tabular-nums">
-                {activeMeta.paperSize} · {activeMeta.pages} pages
-              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSubject(otherSubject)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DED7C7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B] hover:bg-[#FAF8F4] whitespace-nowrap cursor-pointer"
+                  title={`Switch to ${otherMeta.title}`}
+                >
+                  <ArrowLeftRight className="w-3 h-3 text-[#1B4332]" />
+                  <span>{otherMeta.shortTitle}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => typeof window !== 'undefined' && window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DED7C7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B] hover:bg-[#FAF8F4] whitespace-nowrap cursor-pointer"
+                  title="Print current preview page"
+                >
+                  <Printer className="w-3 h-3 text-[#1B4332]" />
+                  <span className="hidden sm:inline">Print Sheet</span>
+                </button>
+                <p className="hidden xl:block text-xs text-[#526071] font-mono tabular-nums">
+                  {activeMeta.paperSize}
+                </p>
+              </div>
             </div>
 
             {/* Proportioned A4 Sheet */}
             <div className="w-full max-w-[540px] mx-auto">
               <article
+                key={`${subject}-${previewMode}`}
                 aria-label={`${activeMeta.title} ${previewMode} live preview`}
-                className="relative bg-white aspect-[210/297] w-full rounded-[4px] shadow-[0_18px_40px_-18px_rgba(30,41,59,0.28),0_2px_6px_rgba(30,41,59,0.08)] overflow-hidden flex flex-col justify-between p-[6.2%] select-none"
+                className="animate-card-swap relative bg-white aspect-[210/297] w-full rounded-[4px] shadow-[0_18px_40px_-18px_rgba(30,41,59,0.28),0_2px_6px_rgba(30,41,59,0.08)] print:shadow-none overflow-hidden flex flex-col justify-between p-[6.2%] select-none"
               >
                 {/* Right Vertical Margin Line on Inside Sheet */}
                 {previewMode === 'inside' && (
@@ -883,26 +1096,28 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                   />
                 )}
 
-                {/* Soft Center Watermark (Logo or Institute Name) */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 flex items-center justify-center p-10"
-                >
-                  {showLogo && logoDataUrl ? (
-                    <img
-                      src={logoDataUrl}
-                      alt=""
-                      className="w-[54%] h-[54%] object-contain opacity-[0.11]"
-                    />
-                  ) : (
-                    <span
-                      className="font-display text-3xl sm:text-4xl font-bold tracking-wide text-center leading-tight opacity-[0.06] -rotate-[38deg] max-w-[90%] break-words"
-                      style={{ color: safePrimary }}
-                    >
-                      {previewName}
-                    </span>
-                  )}
-                </div>
+                {/* Soft Center Watermark (Logo, Campus Text, or Clean Off) */}
+                {(showLogoWatermarkPreview || showTextWatermarkPreview) && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center p-10"
+                  >
+                    {showLogoWatermarkPreview && logoDataUrl ? (
+                      <img
+                        src={logoDataUrl}
+                        alt=""
+                        className="w-[54%] h-[54%] object-contain opacity-[0.11]"
+                      />
+                    ) : (
+                      <span
+                        className="font-display text-3xl sm:text-4xl font-bold tracking-wide text-center leading-tight opacity-[0.06] -rotate-[38deg] max-w-[90%] break-words"
+                        style={{ color: safePrimary }}
+                      >
+                        {previewName}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Sheet Top Header */}
                 <div className="relative z-10">
@@ -980,7 +1195,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                         className="text-[9px] sm:text-xs font-medium tracking-wide"
                         style={{ color: safeSecondary }}
                       >
-                        Mock Test Series Pattern
+                        {previewSeriesSubtitle} · Matric · All Punjab Boards
                       </p>
                       <p
                         className="pt-0.5 sm:pt-2 text-[9px] sm:text-sm font-bold tracking-wider"
@@ -1125,7 +1340,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
         {/* Subject Comparison Section */}
         <section
           id="booklets"
-          className="scroll-mt-8 border-t border-[#E5DFD3] pt-10 space-y-6"
+          className="scroll-mt-8 border-t border-[#E5DFD3] pt-10 space-y-6 no-print"
         >
           <div className="max-w-xl">
             <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#1E293B]">
@@ -1202,7 +1417,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
         {/* How It Works */}
         <section
           id="how-it-works"
-          className="scroll-mt-8 border-t border-[#E5DFD3] pt-10 grid grid-cols-1 md:grid-cols-3 gap-8"
+          className="scroll-mt-8 border-t border-[#E5DFD3] pt-10 grid grid-cols-1 md:grid-cols-3 gap-8 no-print"
         >
           {[
             {
@@ -1232,32 +1447,44 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
         </section>
       </main>
 
-      {/* Quiet Footer */}
-      <footer className="border-t border-[#E5DFD3] bg-white px-5 sm:px-6 lg:px-12 py-6 mt-12">
-        <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#526071]">
-          <div className="flex items-center gap-3">
-            <EduNexLogo size="xs" wordmarkClassName="text-sm text-[#1E293B]" />
-            <span aria-hidden="true">·</span>
-            <span>One Platform. Every Institution.</span>
-          </div>
-          <div className="flex items-center gap-6">
-            <button
-              type="button"
-              onClick={() => onGoToPortal('login')}
-              className="hover:text-[#1E293B] cursor-pointer"
-            >
-              Portal Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => onGoToPortal('create')}
-              className="hover:text-[#1E293B] cursor-pointer"
-            >
-              Create Admin Account
-            </button>
-          </div>
+      {onNavigate && !isAuthenticated ? (
+        <div className="mt-12 no-print">
+          <PublicSiteFooter
+            onNavigate={onNavigate}
+            onOpenEsheets={() =>
+              document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' })
+            }
+          />
         </div>
-      </footer>
+      ) : (
+        <footer className="border-t border-[#E5DFD3] bg-white px-5 sm:px-6 lg:px-12 py-6 mt-12 no-print">
+          <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#526071]">
+            <div className="flex items-center gap-3">
+              <EduNexLogo size="xs" wordmarkClassName="text-sm text-[#1E293B]" />
+              <span aria-hidden="true">·</span>
+              <span>One Platform. Every Institution.</span>
+            </div>
+            <div className="flex items-center gap-6">
+              <button
+                type="button"
+                onClick={() => onGoToPortal('login')}
+                className="hover:text-[#1E293B] cursor-pointer"
+              >
+                {isAuthenticated ? 'Open Workspace' : 'Portal Sign In'}
+              </button>
+              {!isAuthenticated && (
+                <button
+                  type="button"
+                  onClick={() => onGoToPortal('create')}
+                  className="hover:text-[#1E293B] cursor-pointer"
+                >
+                  Create Admin Account
+                </button>
+              )}
+            </div>
+          </div>
+        </footer>
+      )}
     </div>
   );
 };

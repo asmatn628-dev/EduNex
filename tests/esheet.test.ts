@@ -6,13 +6,16 @@ import zlib from 'node:zlib';
 import worker from '../R2/worker.ts';
 import { customizeEsheetPdf, ESHEET_CONSTANTS } from '../server/esheetPdf.ts';
 import {
+  DEFAULT_ESHEET_SERIES_SUBTITLE,
   buildEsheetDownloadFilename,
   formatEsheetPhones,
   hexToPdfRgb,
   isEsheetPathname,
   isValidHexColor,
+  normalizeEsheetWatermarkMode,
   normalizeHexColor,
   sanitizeEsheetPhone,
+  sanitizeEsheetSeriesSubtitle,
   sanitizeEsheetText,
   validatePublicEsheetInstituteName,
 } from '../src/utils/esheet.ts';
@@ -432,6 +435,29 @@ test('public E-Sheet HTTP endpoints work without sign-in and enforce validation 
     const pdfBytes = Buffer.from(await okPdf.arrayBuffer());
     assert.equal(pdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
     assert.ok(pdfBytes.length > 100000);
+
+    // Generates Maths PDF with watermarkMode and custom seriesSubtitle
+    const customMathsRes = await fetch(`${base}/api/esheet/public/maths/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Crescent Collegiate',
+        showPhone: true,
+        phone1: '0301-9988776',
+        showLogo: false,
+        watermarkMode: 'none',
+        seriesSubtitle: 'Pre-Board Examination',
+        primaryColor: '#0F766E',
+        secondaryColor: '#334155',
+        accentColor: '#CA8A04',
+      }),
+    });
+    assert.equal(customMathsRes.status, 200);
+    const customMathsBytes = Buffer.from(await customMathsRes.arrayBuffer());
+    assert.equal(customMathsBytes.subarray(0, 5).toString('ascii'), '%PDF-');
+    const mathsStreams = inflateAllStreams(customMathsBytes);
+    assert.ok(mathsStreams.includes('Pre-Board Examination'));
+    assert.equal(mathsStreams.includes('(CRESCENT COLLEGIATE) Tj'), false);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;
@@ -442,4 +468,50 @@ test('public E-Sheet HTTP endpoints work without sign-in and enforce validation 
     else process.env.DISABLE_SERVER_LISTEN = prevListen;
   }
 });
+
+test('customizeEsheetPdf respects watermarkMode and custom seriesSubtitle in B&W and colored modes', () => {
+  assert.equal(normalizeEsheetWatermarkMode('LOGO'), 'logo');
+  assert.equal(normalizeEsheetWatermarkMode('text'), 'text');
+  assert.equal(normalizeEsheetWatermarkMode('none'), 'none');
+  assert.equal(normalizeEsheetWatermarkMode('unknown'), 'auto');
+  assert.equal(sanitizeEsheetSeriesSubtitle('   '), DEFAULT_ESHEET_SERIES_SUBTITLE);
+  assert.equal(sanitizeEsheetSeriesSubtitle('Send-Up Examination'), 'Send-Up Examination');
+
+  const sci = fs.readFileSync(path.resolve(process.cwd(), 'public', 'ESheet', 'EduNex-Science-E-Sheet.pdf'));
+  const logoPng = makeSyntheticRgbaPng(32);
+
+  // 1. watermarkMode: 'none' suppresses both center logo watermark and diagonal text watermark even when showLogo=true
+  const noneWmOut = customizeEsheetPdf(sci, {
+    instituteName: 'Horizon Grammar',
+    showLogo: true,
+    watermarkMode: 'none',
+    seriesSubtitle: 'Monthly Assessment Series',
+    primaryColor: '#000000',
+    secondaryColor: '#262626',
+    accentColor: '#787878',
+    logo: { buffer: logoPng, mimeType: 'image/png' },
+  });
+  const noneTailStreams = inflateAllStreams(noneWmOut.subarray(sci.length));
+  assert.ok(noneTailStreams.includes('Monthly Assessment Series'));
+  assert.equal(noneTailStreams.includes('.615661 .788011 -0.788011 .615661'), false);
+
+  // 2. watermarkMode: 'text' uses rotated campus text watermark even when showLogo=true renders the header logo
+  const textWmOut = customizeEsheetPdf(sci, {
+    instituteName: 'Horizon Grammar',
+    showLogo: true,
+    watermarkMode: 'text',
+    seriesSubtitle: 'Send-Up Examination',
+    primaryColor: '#1B4332',
+    secondaryColor: '#A61C1C',
+    accentColor: '#D4A017',
+    logo: { buffer: logoPng, mimeType: 'image/png' },
+  });
+  const textRaw = textWmOut.toString('latin1');
+  assert.ok(textRaw.includes('/ImLogo'));
+  const textTailStreams = inflateAllStreams(textWmOut.subarray(sci.length));
+  assert.ok(textTailStreams.includes('Send-Up Examination'));
+  assert.ok(textTailStreams.includes('.615661 .788011 -0.788011 .615661'));
+  assert.ok(textTailStreams.includes('(Horizon Grammar)'));
+});
+
 
