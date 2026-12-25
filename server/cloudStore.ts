@@ -188,8 +188,8 @@ const DEFAULT_VERSIONS: ShardVersions = {
   accounts: 1,
 };
 
-const CACHE_TTL_MS = 45_000;
-const SNAPSHOT_FRESH_TTL_MS = 25_000;
+const CACHE_TTL_MS = 15_000;
+const SNAPSHOT_FRESH_TTL_MS = 3_000;
 const HEALTH_CACHE_TTL_MS = 60_000;
 const IAM_RETRY_COOLDOWN_MS = 20_000;
 
@@ -632,11 +632,14 @@ async function loadAttendanceBucketPreferPartitioned(params: {
   return { ...unpacked, found: Boolean(legacyRaw) };
 }
 
+const localStoreRevisions = new Map<string, number>();
+
 function mirrorLocalStoreSnapshot(
   instituteId: string,
   bucket: InstituteDataBucket,
   users: StoredUser[]
 ): void {
+  localStoreRevisions.set(instituteId, (localStoreRevisions.get(instituteId) || 0) + 1);
   try {
     const local = loadLocalStore();
     local.institutes[instituteId] = {
@@ -1215,10 +1218,9 @@ export async function loadInstituteSnapshot(
   const forceRefresh = Boolean(options?.forceRefresh);
   const existingCached = instituteCache.get(instituteId);
   if (
-    !forceRefresh &&
     existingCached &&
     (pendingDeferredReceipts.has(instituteId) ||
-      Date.now() - existingCached.lastCheckedAt < SNAPSHOT_FRESH_TTL_MS)
+      (!forceRefresh && Date.now() - existingCached.lastCheckedAt < SNAPSHOT_FRESH_TTL_MS))
   ) {
     return {
       bucket: existingCached.bucket,
@@ -1227,7 +1229,7 @@ export async function loadInstituteSnapshot(
     };
   }
 
-  const existingFlight = inFlightSnapshots.get(instituteId);
+  const existingFlight = !forceRefresh ? inFlightSnapshots.get(instituteId) : undefined;
   if (existingFlight) return existingFlight;
 
   const versionsMatch = (a: ShardVersions, b: ShardVersions) =>
@@ -1315,16 +1317,36 @@ export async function loadInstituteSnapshot(
     if (!Array.isArray(bucket.timetable)) bucket.timetable = [];
     if (!Array.isArray(bucket.leaveRequests)) bucket.leaveRequests = [];
     if (!Array.isArray(bucket.classTests)) bucket.classTests = [];
+    const lastMutId =
+      bucket.processedMutationIds[bucket.processedMutationIds.length - 1] || '0';
+    const localRev = localStoreRevisions.get(instituteId) || 0;
     return {
       bucket,
       users: local.users.filter((u) => u.instituteId === instituteId),
-      versionKey: `local-${bucket.processedMutationIds.length}-${bucket.attendance.length}-${bucket.grades.length}-${bucket.classTests.length}`,
+      versionKey: [
+        'local',
+        localRev,
+        bucket.students.length,
+        bucket.teachers.length,
+        bucket.classes.length,
+        bucket.subjects.length,
+        bucket.fees.length,
+        bucket.attendance.length,
+        bucket.grades.length,
+        bucket.classTests.length,
+        bucket.processedMutationIds.length,
+        lastMutId,
+      ].join('-'),
     };
   })().finally(() => {
-    inFlightSnapshots.delete(instituteId);
+    if (!forceRefresh) {
+      inFlightSnapshots.delete(instituteId);
+    }
   });
 
-  inFlightSnapshots.set(instituteId, task);
+  if (!forceRefresh) {
+    inFlightSnapshots.set(instituteId, task);
+  }
   return task;
 }
 

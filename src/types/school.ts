@@ -385,6 +385,8 @@ export interface InstituteBundle {
   r2Configured: boolean;
   lastSyncedAt: string;
   syncVersion?: string;
+  processedMutationIds?: string[];
+  localAppliedMutationIds?: string[];
 }
 
 export interface PendingSyncMutation {

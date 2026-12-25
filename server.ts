@@ -755,6 +755,14 @@ export function createApiApp() {
     if (process.env.NODE_ENV === 'production' && isHttps) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
+    if (
+      req.path.startsWith('/api/institute') ||
+      req.path.startsWith('/api/auth') ||
+      req.path === '/api/attendance'
+    ) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
     next();
   });
 
@@ -1870,7 +1878,9 @@ export function createApiApp() {
         return;
       }
       const clientVersion = typeof req.query.version === 'string' ? req.query.version : '';
-      const snap = await loadInstituteSnapshot(user.instituteId);
+      const forceRefresh =
+        !clientVersion || req.query.force === '1' || req.query.force === 'true';
+      const snap = await loadInstituteSnapshot(user.instituteId, { forceRefresh });
       if (!snap) {
         res.status(404).json({ error: 'Institute workspace not found' });
         return;
@@ -2229,7 +2239,7 @@ export function createApiApp() {
     try {
       const billingCfg = await getPlatformBillingConfig();
       const outcome = await withInstituteLock(user.instituteId, async () => {
-        const snap = await loadInstituteSnapshot(user.instituteId);
+        const snap = await loadInstituteSnapshot(user.instituteId, { forceRefresh: true });
         if (!snap) {
           return { status: 404 as const, error: 'Institute workspace not found' };
         }

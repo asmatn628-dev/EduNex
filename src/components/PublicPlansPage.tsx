@@ -164,8 +164,8 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover object-[72%_40%] opacity-85"
             />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#FAF8F4]/95 via-[#FAF8F4]/80 to-[#FAF8F4]/50" />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4]/60 via-transparent to-[#FAF8F4]/85" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#FAF8F4]/96 via-[#FAF8F4]/84 via-50% to-[#FAF8F4]/45" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4]/55 via-transparent to-[#FAF8F4]/88" />
           </div>
           <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-14 lg:py-16 space-y-8">
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8">
@@ -211,7 +211,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                         type="button"
                         aria-pressed={active}
                         onClick={() => setBillingCycle(opt.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold transition-all min-h-[42px] whitespace-nowrap cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold transition-colors min-h-[42px] whitespace-nowrap cursor-pointer ${
                           active
                             ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
                             : 'text-[#526071] hover:text-[#1E293B] hover:bg-[#F3EFE6]'
@@ -266,7 +266,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                           type="button"
                           aria-pressed={active}
                           onClick={() => setSelectedPlanId(plan.id)}
-                          className={`rounded-xl px-3.5 py-2 text-xs font-semibold border transition-all min-h-[40px] tabular-nums cursor-pointer ${
+                          className={`rounded-xl px-3.5 py-2 text-xs font-semibold border transition-colors min-h-[40px] tabular-nums cursor-pointer ${
                             active
                               ? 'bg-[#142E22] text-[#FAF8F4] border-[#142E22] shadow-sm'
                               : 'bg-[#FAF8F4] text-[#334155] border-[#E5DFD3] hover:border-[#1B4332]/40'
@@ -678,7 +678,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                   'Homework, Tests & Report Cards',
                   'Faculty Payroll & Payslips',
                   'Offline-First PWA & Push Sync',
-                  'Admin Email OTP (verify@edunex.pk)',
+                  'Verified Principal Access & Audit Trail',
                 ].map((rowLabel) => (
                   <tr key={rowLabel}>
                     <td className="py-3 px-4 text-[#334155] sticky left-0 bg-white">

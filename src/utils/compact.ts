@@ -139,25 +139,39 @@ export function coalesceMutationQueue(queue: PendingSyncMutation[]): PendingSync
     }
     const existingIdx = keyIndex.get(key);
     if (existingIdx !== undefined) {
-      if (m.type === 'UPDATE_INSTITUTE') {
-        const prevPayload = (out[existingIdx].payload || {}) as Record<string, unknown>;
-        const nextPayload = (m.payload || {}) as Record<string, unknown>;
-        const mergedPortalAccess =
-          prevPayload.portalLoginAccess && nextPayload.portalLoginAccess
-            ? {
-                ...(prevPayload.portalLoginAccess as Record<string, unknown>),
-                ...(nextPayload.portalLoginAccess as Record<string, unknown>),
-              }
-            : nextPayload.portalLoginAccess ?? prevPayload.portalLoginAccess;
+      const prevPayloadRaw = out[existingIdx].payload;
+      const nextPayloadRaw = m.payload;
+      if (
+        prevPayloadRaw &&
+        nextPayloadRaw &&
+        typeof prevPayloadRaw === 'object' &&
+        typeof nextPayloadRaw === 'object' &&
+        !Array.isArray(prevPayloadRaw) &&
+        !Array.isArray(nextPayloadRaw)
+      ) {
+        const prevPayload = prevPayloadRaw as Record<string, unknown>;
+        const nextPayload = nextPayloadRaw as Record<string, unknown>;
+        const mergedPayload: Record<string, unknown> = { ...prevPayload };
+        for (const [k, v] of Object.entries(nextPayload)) {
+          if (v !== undefined) {
+            mergedPayload[k] = v;
+          }
+        }
+        if (m.type === 'UPDATE_INSTITUTE') {
+          const mergedPortalAccess =
+            prevPayload.portalLoginAccess && nextPayload.portalLoginAccess
+              ? {
+                  ...(prevPayload.portalLoginAccess as Record<string, unknown>),
+                  ...(nextPayload.portalLoginAccess as Record<string, unknown>),
+                }
+              : nextPayload.portalLoginAccess ?? prevPayload.portalLoginAccess;
+          if (mergedPortalAccess !== undefined) {
+            mergedPayload.portalLoginAccess = mergedPortalAccess;
+          }
+        }
         out[existingIdx] = {
           ...m,
-          payload: {
-            ...prevPayload,
-            ...nextPayload,
-            ...(mergedPortalAccess !== undefined
-              ? { portalLoginAccess: mergedPortalAccess }
-              : {}),
-          },
+          payload: mergedPayload,
         };
       } else {
         out[existingIdx] = m;

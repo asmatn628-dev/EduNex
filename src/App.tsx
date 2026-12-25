@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Clock,
   CreditCard,
+  FileText,
   GraduationCap,
   KeyRound,
   LayoutDashboard,
@@ -56,6 +57,7 @@ import { dispatchTopSystemBack, useSystemBack } from './hooks/useSystemBack';
 import {
   applyOptimisticMutation,
   clearSavedSession,
+  didLastQueueSavePersist,
   loadCachedBundle,
   loadPendingQueue,
   loadSavedSession,
@@ -63,6 +65,12 @@ import {
   savePendingQueue,
   saveSavedSession,
 } from './services/offlineSync';
+import {
+  appendLocalAppliedMutationIds,
+  reconcileBundleWithPendingQueue,
+  reconcileQueueAfterSync,
+  reconcileServerSyncResponse,
+} from './utils/syncReconcile';
 import {
   getSubscriptionAccessState,
   isProDesignActive,
@@ -267,16 +275,25 @@ export default function App() {
   const [preferredLoginRole, setPreferredLoginRole] = useState<UserRole>('admin');
   const [token, setToken] = useState<string | null>(() => initialSession?.token ?? null);
   const [user, setUser] = useState<SessionUser | null>(() => initialSession?.user ?? null);
-  const [bundle, setBundle] = useState<InstituteBundle | null>(() =>
-    initialSession
-      ? loadCachedBundle(initialSession.user.instituteId, initialSession.user.id)
-      : null
-  );
   const [pendingQueue, setPendingQueue] = useState<PendingSyncMutation[]>(() =>
     initialSession
       ? loadPendingQueue(initialSession.user.instituteId, initialSession.user.id)
       : []
   );
+  const [bundle, setBundle] = useState<InstituteBundle | null>(() => {
+    if (!initialSession) return null;
+    const cached = loadCachedBundle(initialSession.user.instituteId, initialSession.user.id);
+    if (!cached) return null;
+    const queued = loadPendingQueue(initialSession.user.instituteId, initialSession.user.id);
+    if (queued.length === 0) return cached;
+    return reconcileBundleWithPendingQueue({
+      baseBundle: cached,
+      pendingQueue: queued,
+      actorName: initialSession.user.displayName,
+      applyMutation: applyOptimisticMutation,
+      isLocalCache: true,
+    }).bundle;
+  });
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'general' | 'billing'>('general');
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
@@ -346,6 +363,7 @@ export default function App() {
   const lastSyncFailedAtRef = useRef<number | null>(null);
   const prevOnlineRef = useRef<boolean>(isOnline);
   const queuedImmediateSyncRef = useRef<AutoSyncImmediateTrigger | null>(null);
+  const immediateFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const appOpenSyncedKeyRef = useRef<string | null>(null);
   const wasHiddenRef = useRef<boolean>(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
@@ -642,7 +660,8 @@ export default function App() {
             acked.add(m.mutationId);
           }
           if (queue.length > 0) {
-            const remaining = queue.filter((m) => !acked.has(m.mutationId));
+            const latestQueue = loadPendingQueue(currentUser.instituteId, currentUser.id);
+            const remaining = reconcileQueueAfterSync(latestQueue, Array.from(acked));
             const savedRemaining = savePendingQueue(
               currentUser.instituteId,
               currentUser.id,
@@ -652,6 +671,8 @@ export default function App() {
             setPendingQueue(savedRemaining);
             if (savedRemaining.length === 0) {
               pendingToastShownRef.current = false;
+            } else {
+              queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
             }
           }
 
@@ -684,15 +705,27 @@ export default function App() {
             currentUser,
             r2Configured
           );
+          const liveQueue = loadPendingQueue(currentUser.instituteId, currentUser.id);
+          const reconciled = reconcileBundleWithPendingQueue({
+            baseBundle: fresh,
+            pendingQueue: liveQueue,
+            actorName: currentUser.displayName,
+            applyMutation: applyOptimisticMutation,
+            isLocalCache: false,
+          });
+          if (reconciled.remainingQueue.length > 0) {
+            queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
+          }
           loadedAttScopesRef.current.clear();
-          bundleRef.current = fresh;
-          saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
-          setBundle(fresh);
+          bundleRef.current = reconciled.bundle;
+          saveCachedBundle(currentUser.instituteId, currentUser.id, reconciled.bundle);
+          setBundle(reconciled.bundle);
           markSyncSuccess();
           return;
         }
 
         if (queue.length > 0) {
+          const batchToSend = queue.slice(0, 100);
           const res = await fetch('/api/institute/sync', {
             method: 'POST',
             credentials: 'include',
@@ -700,7 +733,7 @@ export default function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${authToken}`,
             },
-            body: JSON.stringify({ mutations: queue }),
+            body: JSON.stringify({ mutations: batchToSend }),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
@@ -711,27 +744,30 @@ export default function App() {
                   : `Sync failed (${res.status})`)
             );
           }
-          const acked = new Set<string>(data.ackedIds || []);
-          const remaining = queue.filter((m) => !acked.has(m.mutationId));
+          const latestQueue = loadPendingQueue(currentUser.instituteId, currentUser.id);
+          const { remainingQueue, bundle: reconciledBundle } = reconcileServerSyncResponse({
+            serverBundle: (data as { bundle?: InstituteBundle }).bundle,
+            latestQueue,
+            ackedIds: (data as { ackedIds?: string[] }).ackedIds || [],
+            actorName: currentUser.displayName,
+            applyMutation: applyOptimisticMutation,
+          });
           const savedRemaining = savePendingQueue(
             currentUser.instituteId,
             currentUser.id,
-            remaining
+            remainingQueue
           );
           pendingQueueRef.current = savedRemaining;
           setPendingQueue(savedRemaining);
           if (savedRemaining.length === 0) {
             pendingToastShownRef.current = false;
+          } else {
+            queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
           }
-          if (data.bundle) {
-            const syncedBundle: InstituteBundle = {
-              ...(data.bundle as InstituteBundle),
-              lastSyncedAt:
-                (data.bundle as InstituteBundle).lastSyncedAt || new Date().toISOString(),
-            };
-            bundleRef.current = syncedBundle;
-            saveCachedBundle(currentUser.instituteId, currentUser.id, syncedBundle);
-            setBundle(syncedBundle);
+          if (reconciledBundle) {
+            bundleRef.current = reconciledBundle;
+            saveCachedBundle(currentUser.instituteId, currentUser.id, reconciledBundle);
+            setBundle(reconciledBundle);
           }
           markSyncSuccess();
         } else {
@@ -785,10 +821,38 @@ export default function App() {
                   const retryData = await retryRes.json().catch(() => null);
                   if (retryData && !(retryData as { unchanged?: boolean }).unchanged) {
                     const fresh = retryData as InstituteBundle;
+                    const liveQueue = loadPendingQueue(
+                      recovered.user.instituteId,
+                      recovered.user.id
+                    );
+                    const reconciled = reconcileBundleWithPendingQueue({
+                      baseBundle: fresh,
+                      pendingQueue: liveQueue,
+                      actorName: recovered.user.displayName,
+                      applyMutation: applyOptimisticMutation,
+                      isLocalCache: false,
+                    });
+                    if (reconciled.remainingQueue.length !== liveQueue.length) {
+                      const saved = savePendingQueue(
+                        recovered.user.instituteId,
+                        recovered.user.id,
+                        reconciled.remainingQueue
+                      );
+                      pendingQueueRef.current = saved;
+                      setPendingQueue(saved);
+                    }
+                    if (reconciled.remainingQueue.length > 0) {
+                      queuedImmediateSyncRef.current =
+                        queuedImmediateSyncRef.current || 'pending_due';
+                    }
                     loadedAttScopesRef.current.clear();
-                    bundleRef.current = fresh;
-                    saveCachedBundle(recovered.user.instituteId, recovered.user.id, fresh);
-                    setBundle(fresh);
+                    bundleRef.current = reconciled.bundle;
+                    saveCachedBundle(
+                      recovered.user.instituteId,
+                      recovered.user.id,
+                      reconciled.bundle
+                    );
+                    setBundle(reconciled.bundle);
                   }
                   markSyncSuccess();
                   return;
@@ -822,10 +886,30 @@ export default function App() {
             return;
           }
           const fresh = data as InstituteBundle;
+          const liveQueue = loadPendingQueue(currentUser.instituteId, currentUser.id);
+          const reconciled = reconcileBundleWithPendingQueue({
+            baseBundle: fresh,
+            pendingQueue: liveQueue,
+            actorName: currentUser.displayName,
+            applyMutation: applyOptimisticMutation,
+            isLocalCache: false,
+          });
+          if (reconciled.remainingQueue.length !== liveQueue.length) {
+            const saved = savePendingQueue(
+              currentUser.instituteId,
+              currentUser.id,
+              reconciled.remainingQueue
+            );
+            pendingQueueRef.current = saved;
+            setPendingQueue(saved);
+          }
+          if (reconciled.remainingQueue.length > 0) {
+            queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
+          }
           loadedAttScopesRef.current.clear();
-          bundleRef.current = fresh;
-          saveCachedBundle(currentUser.instituteId, currentUser.id, fresh);
-          setBundle(fresh);
+          bundleRef.current = reconciled.bundle;
+          saveCachedBundle(currentUser.instituteId, currentUser.id, reconciled.bundle);
+          setBundle(reconciled.bundle);
           markSyncSuccess();
         }
       } catch (err) {
@@ -846,8 +930,16 @@ export default function App() {
           if (liveToken && liveUser) {
             window.setTimeout(() => {
               const latestQueue = loadPendingQueue(liveUser.instituteId, liveUser.id);
-              void flushSyncQueueRef.current(liveToken, liveUser, latestQueue, undefined, true);
-            }, 50);
+              const shouldForceReload =
+                queuedReason === 'push_received' || queuedReason === 'app_open';
+              void flushSyncQueueRef.current(
+                liveToken,
+                liveUser,
+                latestQueue,
+                undefined,
+                shouldForceReload
+              );
+            }, 60);
           }
         }
       }
@@ -889,11 +981,24 @@ export default function App() {
         activeTab: activeTabRef.current,
         savedAt: new Date().toISOString(),
       });
+      const queued = loadPendingQueue(data.user.instituteId, data.user.id);
+      pendingQueueRef.current = queued;
+      setPendingQueue(queued);
       if (!bundleRef.current) {
         const cached = loadCachedBundle(data.user.instituteId, data.user.id);
         if (cached) {
-          bundleRef.current = cached;
-          setBundle(cached);
+          const hydrated =
+            queued.length > 0
+              ? reconcileBundleWithPendingQueue({
+                  baseBundle: cached,
+                  pendingQueue: queued,
+                  actorName: data.user.displayName,
+                  applyMutation: applyOptimisticMutation,
+                  isLocalCache: true,
+                }).bundle
+              : cached;
+          bundleRef.current = hydrated;
+          setBundle(hydrated);
         }
       }
     };
@@ -1106,6 +1211,8 @@ export default function App() {
       if (syncInFlightRef.current) {
         if (immediateTrigger === 'push_received') {
           queuedImmediateSyncRef.current = 'push_received';
+        } else if (loadPendingQueue(liveUser.instituteId, liveUser.id).length > 0) {
+          queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
         }
         return;
       }
@@ -1149,9 +1256,75 @@ export default function App() {
       triggerSyncCheck();
     }, AUTO_SYNC_HEARTBEAT_MS);
 
+    const flushPendingBeforeUnload = () => {
+      if (immediateFlushTimerRef.current !== null) {
+        window.clearTimeout(immediateFlushTimerRef.current);
+        immediateFlushTimerRef.current = null;
+      }
+      const liveToken = tokenRef.current;
+      const liveUser = userRef.current;
+      if (!liveToken || !liveUser || !navigator.onLine || syncInFlightRef.current) return;
+      const pending = loadPendingQueue(liveUser.instituteId, liveUser.id);
+      if (pending.length === 0) return;
+
+      if (authModeRef.current === 'server') {
+        try {
+          const batch = pending.slice(0, 100);
+          const bodyStr = JSON.stringify({ mutations: batch });
+          if (bodyStr.length <= 60_000) {
+            void fetch('/api/institute/sync', {
+              method: 'POST',
+              credentials: 'include',
+              keepalive: true,
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${liveToken}`,
+              },
+              body: bodyStr,
+            }).then(async (res) => {
+              if (!res.ok) return;
+              const data = (await res.json().catch(() => null)) as {
+                ackedIds?: string[];
+                bundle?: InstituteBundle;
+              } | null;
+              if (!data) return;
+              const latest = loadPendingQueue(liveUser.instituteId, liveUser.id);
+              const { remainingQueue, bundle: nextBundle } = reconcileServerSyncResponse({
+                serverBundle: data.bundle,
+                latestQueue: latest,
+                ackedIds: data.ackedIds || [],
+                actorName: liveUser.displayName,
+                applyMutation: applyOptimisticMutation,
+              });
+              const saved = savePendingQueue(liveUser.instituteId, liveUser.id, remainingQueue);
+              pendingQueueRef.current = saved;
+              setPendingQueue(saved);
+              if (nextBundle) {
+                bundleRef.current = nextBundle;
+                saveCachedBundle(liveUser.instituteId, liveUser.id, nextBundle);
+                setBundle(nextBundle);
+              }
+            }).catch(() => {
+              // Offline / interrupted — mutations remain safely queued in localStorage
+            });
+            return;
+          }
+        } catch {
+          // Fall back to regular flush below
+        }
+      }
+      void flushSyncQueueRef.current(liveToken, liveUser, pending, undefined, false);
+    };
+
     const onVisibilityOrResume = (evt: Event) => {
+      if (evt.type === 'pagehide') {
+        wasHiddenRef.current = true;
+        flushPendingBeforeUnload();
+        return;
+      }
       if (document.visibilityState === 'hidden') {
         wasHiddenRef.current = true;
+        flushPendingBeforeUnload();
         return;
       }
       const resumedFromHidden = evt.type === 'visibilitychange' && wasHiddenRef.current;
@@ -1185,13 +1358,19 @@ export default function App() {
 
     window.addEventListener('online', onVisibilityOrResume);
     window.addEventListener('focus', onVisibilityOrResume);
+    window.addEventListener('pagehide', onVisibilityOrResume);
     document.addEventListener('visibilitychange', onVisibilityOrResume);
 
     return () => {
       window.clearInterval(heartbeat);
+      if (immediateFlushTimerRef.current !== null) {
+        window.clearTimeout(immediateFlushTimerRef.current);
+        immediateFlushTimerRef.current = null;
+      }
       unsubscribePushSync();
       window.removeEventListener('online', onVisibilityOrResume);
       window.removeEventListener('focus', onVisibilityOrResume);
+      window.removeEventListener('pagehide', onVisibilityOrResume);
       document.removeEventListener('visibilitychange', onVisibilityOrResume);
     };
   }, [isOnline, hasAuthToken, user?.id, user?.instituteId, navigateToTab]);
@@ -1697,11 +1876,22 @@ export default function App() {
 
     const cached = loadCachedBundle(payload.user.instituteId, payload.user.id);
     const queued = loadPendingQueue(payload.user.instituteId, payload.user.id);
+    pendingQueueRef.current = queued;
     setPendingQueue(queued);
     appOpenSyncedKeyRef.current = `${payload.user.instituteId}:${payload.user.id}`;
     if (cached) {
-      bundleRef.current = cached;
-      setBundle(cached);
+      const hydrated =
+        queued.length > 0
+          ? reconcileBundleWithPendingQueue({
+              baseBundle: cached,
+              pendingQueue: queued,
+              actorName: payload.user.displayName,
+              applyMutation: applyOptimisticMutation,
+              isLocalCache: true,
+            }).bundle
+          : cached;
+      bundleRef.current = hydrated;
+      setBundle(hydrated);
     }
     await flushSyncQueue(payload.token, payload.user, queued, nextMode, true);
   };
@@ -1752,10 +1942,21 @@ export default function App() {
       navigateToTab('overview', { resetHistory: true });
       const cached = loadCachedBundle(data.user.instituteId, data.user.id);
       const queued = loadPendingQueue(data.user.instituteId, data.user.id);
+      pendingQueueRef.current = queued;
       setPendingQueue(queued);
       if (cached) {
-        bundleRef.current = cached;
-        setBundle(cached);
+        const hydrated =
+          queued.length > 0
+            ? reconcileBundleWithPendingQueue({
+                baseBundle: cached,
+                pendingQueue: queued,
+                actorName: data.user.displayName,
+                applyMutation: applyOptimisticMutation,
+                isLocalCache: true,
+              }).bundle
+            : cached;
+        bundleRef.current = hydrated;
+        setBundle(hydrated);
       } else {
         bundleRef.current = null;
         setBundle(null);
@@ -1794,6 +1995,10 @@ export default function App() {
     pendingQueueRef.current = [];
     syncInFlightRef.current = false;
     queuedImmediateSyncRef.current = null;
+    if (immediateFlushTimerRef.current !== null) {
+      window.clearTimeout(immediateFlushTimerRef.current);
+      immediateFlushTimerRef.current = null;
+    }
     appOpenSyncedKeyRef.current = null;
     lastAutoSyncAtRef.current = null;
     setLastAutoSyncAtMs(null);
@@ -1908,6 +2113,23 @@ export default function App() {
         return false;
       }
 
+      optimisticBundle = {
+        ...optimisticBundle,
+        localAppliedMutationIds: appendLocalAppliedMutationIds(
+          optimisticBundle.localAppliedMutationIds,
+          mutations.map((m) => m.mutationId)
+        ),
+      };
+
+      // Persist the durable pending mutation queue FIRST so bundle cache quota never drops it
+      const nextQueue = savePendingQueue(user.instituteId, user.id, [
+        ...loadPendingQueue(user.instituteId, user.id),
+        ...mutations,
+      ]);
+      const queuePersisted = didLastQueueSavePersist();
+      pendingQueueRef.current = nextQueue;
+      setPendingQueue(nextQueue);
+
       bundleRef.current = optimisticBundle;
       setBundle(optimisticBundle);
       saveCachedBundle(user.instituteId, user.id, optimisticBundle);
@@ -1923,22 +2145,47 @@ export default function App() {
         });
       }
 
-      const nextQueue = savePendingQueue(user.instituteId, user.id, [
-        ...pendingQueueRef.current,
-        ...mutations,
-      ]);
-      pendingQueueRef.current = nextQueue;
-      setPendingQueue(nextQueue);
-
-      const shouldShowPendingNotice = !pendingToastShownRef.current;
-      if (shouldShowPendingNotice) {
-        pendingToastShownRef.current = true;
+      const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
+      if (onlineNow && tokenRef.current) {
+        if (syncInFlightRef.current) {
+          queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
+        } else {
+          if (immediateFlushTimerRef.current !== null) {
+            clearTimeout(immediateFlushTimerRef.current);
+          }
+          immediateFlushTimerRef.current = setTimeout(() => {
+            immediateFlushTimerRef.current = null;
+            const liveToken = tokenRef.current;
+            const liveUser = userRef.current;
+            if (!liveToken || !liveUser || !navigator.onLine) return;
+            if (syncInFlightRef.current) {
+              queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
+              return;
+            }
+            const latestQueue = loadPendingQueue(liveUser.instituteId, liveUser.id);
+            if (latestQueue.length > 0) {
+              void flushSyncQueueRef.current(liveToken, liveUser, latestQueue, undefined, false);
+            }
+          }, 300);
+        }
       }
 
-      if (notice) {
-        showToast(shouldShowPendingNotice ? `${notice} Saved to pending sync.` : notice);
-      } else if (shouldShowPendingNotice) {
-        showToast('Saved locally — pending sync.');
+      if (!queuePersisted) {
+        showToast(
+          onlineNow
+            ? `${notice || 'Change applied.'} Syncing now (browser storage full).`
+            : 'Browser storage full — please connect to sync this change.'
+        );
+      } else if (!onlineNow) {
+        const shouldShowPendingNotice = !pendingToastShownRef.current;
+        if (shouldShowPendingNotice) pendingToastShownRef.current = true;
+        if (notice) {
+          showToast(shouldShowPendingNotice ? `${notice} Saved offline — will sync.` : notice);
+        } else if (shouldShowPendingNotice) {
+          showToast('Saved offline — will sync when connected.');
+        }
+      } else if (notice) {
+        showToast(notice);
       }
       return true;
     },
@@ -2441,11 +2688,13 @@ export default function App() {
 
   const navigatePublicPage = useCallback(
     (nextPage: PublicPageId, options?: { role?: UserRole }) => {
-      if (options?.role) {
-        setPreferredLoginRole(options.role);
-      }
-      setShowPublicEsheet(false);
-      setPublicPage(nextPage);
+      React.startTransition(() => {
+        if (options?.role) {
+          setPreferredLoginRole(options.role);
+        }
+        setShowPublicEsheet(false);
+        setPublicPage(nextPage);
+      });
       if (typeof window !== 'undefined') {
         const targetPath = PUBLIC_PAGE_PATHS[nextPage] || '/';
         if (window.location.pathname !== targetPath) {
@@ -2461,7 +2710,9 @@ export default function App() {
     if (typeof window !== 'undefined' && !isEsheetPathname(window.location.pathname)) {
       window.history.pushState({ view: 'esheet' }, '', ESHEET_ROUTE_PATH);
     }
-    setShowPublicEsheet(true);
+    React.startTransition(() => {
+      setShowPublicEsheet(true);
+    });
     window.scrollTo(0, 0);
   }, []);
 
@@ -2469,8 +2720,10 @@ export default function App() {
     if (typeof window !== 'undefined' && isEsheetPathname(window.location.pathname)) {
       window.history.pushState({ view: 'portal' }, '', '/');
     }
-    setShowPublicEsheet(false);
-    setPublicPage('home');
+    React.startTransition(() => {
+      setShowPublicEsheet(false);
+      setPublicPage('home');
+    });
     window.scrollTo(0, 0);
   }, []);
 
@@ -2498,13 +2751,11 @@ export default function App() {
     if (!pendingGoogleSetup && publicPage === 'home') {
       return (
         <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <div key="public-home">
-            <PublicHomePage
-              onNavigate={navigatePublicPage}
-              onOpenEsheets={openPublicEsheet}
-              isOnline={isOnline}
-            />
-          </div>
+          <PublicHomePage
+            onNavigate={navigatePublicPage}
+            onOpenEsheets={openPublicEsheet}
+            isOnline={isOnline}
+          />
         </Suspense>
       );
     }
@@ -2512,13 +2763,11 @@ export default function App() {
     if (!pendingGoogleSetup && publicPage === 'plans') {
       return (
         <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <div key="public-plans">
-            <PublicPlansPage
-              onNavigate={navigatePublicPage}
-              onOpenEsheets={openPublicEsheet}
-              isOnline={isOnline}
-            />
-          </div>
+          <PublicPlansPage
+            onNavigate={navigatePublicPage}
+            onOpenEsheets={openPublicEsheet}
+            isOnline={isOnline}
+          />
         </Suspense>
       );
     }
@@ -2526,14 +2775,12 @@ export default function App() {
     if (!pendingGoogleSetup && isLegalOrInfoPage(publicPage)) {
       return (
         <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <div key={`public-info-${publicPage}`} className="animate-view-enter">
-            <PublicInfoPage
-              page={publicPage}
-              onNavigate={navigatePublicPage}
-              onOpenEsheets={openPublicEsheet}
-              isOnline={isOnline}
-            />
-          </div>
+          <PublicInfoPage
+            page={publicPage}
+            onNavigate={navigatePublicPage}
+            onOpenEsheets={openPublicEsheet}
+            isOnline={isOnline}
+          />
         </Suspense>
       );
     }
@@ -3000,6 +3247,18 @@ export default function App() {
                     </button>
                   );
                 })}
+                {group === 'Records & Academics' && !isOwnerOnlySession && (
+                  <button
+                    type="button"
+                    onClick={openPublicEsheet}
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1E293B] transition-colors whitespace-nowrap min-h-[40px] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <FileText className="w-4 h-4 shrink-0" />
+                      <span className="truncate">E-Sheets</span>
+                    </span>
+                  </button>
+                )}
               </div>
             );
           })}
@@ -4200,6 +4459,21 @@ export default function App() {
                   </button>
                 );
               })}
+              {!isOwnerOnlySession && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    openPublicEsheet();
+                  }}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] p-3.5 text-xs font-semibold text-[#1E293B] min-h-[48px] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 shrink-0 text-[#1B4332]" />
+                    <span className="truncate">E-Sheets</span>
+                  </span>
+                </button>
+              )}
             </div>
 
             {user.role === 'admin' && (

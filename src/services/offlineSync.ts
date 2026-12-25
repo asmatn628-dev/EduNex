@@ -168,21 +168,58 @@ export function loadPendingQueue(instituteId: string, userId: string): PendingSy
   }
 }
 
+let lastQueueSavePersisted = true;
+
+export function didLastQueueSavePersist(): boolean {
+  return lastQueueSavePersisted;
+}
+
+function evictOfflineBundleCaches(priorityExcludeKey?: string): void {
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k === priorityExcludeKey) continue;
+      if (k.startsWith(BUNDLE_KEY_PREFIX) || k.startsWith(LEGACY_BUNDLE_KEY_PREFIX)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage enumeration errors
+  }
+}
+
 export function savePendingQueue(
   instituteId: string,
   userId: string,
   queue: PendingSyncMutation[]
 ): PendingSyncMutation[] {
   const compacted = coalesceMutationQueue(queue);
+  const queueKey = `${QUEUE_KEY_PREFIX}${instituteId}_${userId}`;
   try {
     if (compacted.length === 0) {
-      localStorage.removeItem(`${QUEUE_KEY_PREFIX}${instituteId}_${userId}`);
+      localStorage.removeItem(queueKey);
     } else {
-      localStorage.setItem(`${QUEUE_KEY_PREFIX}${instituteId}_${userId}`, JSON.stringify(compacted));
+      localStorage.setItem(queueKey, JSON.stringify(compacted));
     }
     localStorage.removeItem(`${LEGACY_QUEUE_KEY_PREFIX}${instituteId}_${userId}`);
+    lastQueueSavePersisted = true;
   } catch {
-    // Ignore storage quota issues
+    // Quota fallback: evict bulky cached bundles first so pending mutations never get lost
+    try {
+      evictOfflineBundleCaches(queueKey);
+      if (compacted.length === 0) {
+        localStorage.removeItem(queueKey);
+      } else {
+        localStorage.setItem(queueKey, JSON.stringify(compacted));
+      }
+      lastQueueSavePersisted = true;
+    } catch {
+      lastQueueSavePersisted = false;
+    }
   }
   return compacted;
 }

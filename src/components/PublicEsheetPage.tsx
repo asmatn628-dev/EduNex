@@ -70,11 +70,34 @@ interface SavedPublicPrefs {
   accentColor: string;
 }
 
-function loadSavedPublicPrefs(fallbackInstitute?: Institute | null): SavedPublicPrefs {
-  const defaults: SavedPublicPrefs = {
+function getPrefsStorageKey(activeInstitute?: Institute | null): string {
+  return activeInstitute?.id
+    ? `edunex_institute_esheet_prefs_v1_${activeInstitute.id}`
+    : PREFS_KEY;
+}
+
+function buildInstituteDefaults(fallbackInstitute?: Institute | null): SavedPublicPrefs {
+  if (fallbackInstitute) {
+    const cleanPhone = String(fallbackInstitute.phone || '').trim();
+    const hasLogo = Boolean(fallbackInstitute.logoUrl || fallbackInstitute.logoKey);
+    return {
+      subject: 'science',
+      instituteName: fallbackInstitute.name || 'Bright Future Academy',
+      phone1: cleanPhone,
+      phone2: '',
+      showPhone: Boolean(cleanPhone),
+      showLogo: hasLogo,
+      watermarkMode: 'auto',
+      seriesSubtitle: DEFAULT_ESHEET_SERIES_SUBTITLE,
+      primaryColor: DEFAULT_ESHEET_COLORS.primary,
+      secondaryColor: DEFAULT_ESHEET_COLORS.secondary,
+      accentColor: DEFAULT_ESHEET_COLORS.accent,
+    };
+  }
+  return {
     subject: 'science',
-    instituteName: fallbackInstitute?.name || 'Bright Future Academy',
-    phone1: fallbackInstitute?.phone || '0300-1234567',
+    instituteName: 'Bright Future Academy',
+    phone1: '0300-1234567',
     phone2: '',
     showPhone: true,
     showLogo: true,
@@ -84,16 +107,24 @@ function loadSavedPublicPrefs(fallbackInstitute?: Institute | null): SavedPublic
     secondaryColor: DEFAULT_ESHEET_COLORS.secondary,
     accentColor: DEFAULT_ESHEET_COLORS.accent,
   };
+}
+
+function loadSavedPublicPrefs(fallbackInstitute?: Institute | null): SavedPublicPrefs {
+  const defaults = buildInstituteDefaults(fallbackInstitute);
   try {
-    const raw = window.localStorage.getItem(PREFS_KEY);
+    const raw = window.localStorage.getItem(getPrefsStorageKey(fallbackInstitute));
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<SavedPublicPrefs>;
+    const parsedName =
+      typeof parsed.instituteName === 'string' && parsed.instituteName.trim()
+        ? parsed.instituteName.trim()
+        : '';
     return {
       subject: parsed.subject === 'maths' ? 'maths' : 'science',
       instituteName:
-        typeof parsed.instituteName === 'string' && parsed.instituteName.trim()
-          ? parsed.instituteName
-          : defaults.instituteName,
+        fallbackInstitute?.name && (!parsedName || parsedName === 'Bright Future Academy')
+          ? fallbackInstitute.name
+          : parsedName || defaults.instituteName,
       phone1: typeof parsed.phone1 === 'string' ? parsed.phone1 : defaults.phone1,
       phone2: typeof parsed.phone2 === 'string' ? parsed.phone2 : defaults.phone2,
       showPhone: typeof parsed.showPhone === 'boolean' ? parsed.showPhone : defaults.showPhone,
@@ -160,7 +191,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   onNavigate,
 }) => {
   const isOnline = useOnlineStatus();
-  const initialPrefs = useMemo(() => loadSavedPublicPrefs(activeInstitute), []);
+  const initialPrefs = useMemo(() => loadSavedPublicPrefs(activeInstitute), [activeInstitute?.id]);
 
   const [subject, setSubject] = useState<EsheetSubject>(initialPrefs.subject);
   const [previewSource, setPreviewSource] = useState<EsheetPreviewSourceMode>('branded');
@@ -191,6 +222,30 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const lastHydratedInstituteIdRef = useRef<string | null>(activeInstitute?.id ?? null);
+
+  // Sync prefilled institute details whenever signed-in institute loads or switches
+  useEffect(() => {
+    const nextId = activeInstitute?.id ?? null;
+    if (lastHydratedInstituteIdRef.current === nextId) return;
+    lastHydratedInstituteIdRef.current = nextId;
+    const synced = loadSavedPublicPrefs(activeInstitute);
+    setSubject(synced.subject);
+    setInstituteName(synced.instituteName);
+    setPhone1(synced.phone1);
+    setPhone2(synced.phone2);
+    setShowPhone(synced.showPhone);
+    setShowLogo(synced.showLogo);
+    setWatermarkMode(synced.watermarkMode);
+    setSeriesSubtitle(synced.seriesSubtitle);
+    setPrimaryColor(synced.primaryColor);
+    setSecondaryColor(synced.secondaryColor);
+    setAccentColor(synced.accentColor);
+    setLogoDataUrl(null);
+    setLogoFileName(null);
+    setNameError(null);
+    setNotice(null);
+  }, [activeInstitute]);
 
   // Save lightweight preferences locally (exclude logo data URL to respect quota)
   useEffect(() => {
@@ -208,11 +263,12 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
         secondaryColor: normalizeHexColor(secondaryColor, DEFAULT_ESHEET_COLORS.secondary),
         accentColor: normalizeHexColor(accentColor, DEFAULT_ESHEET_COLORS.accent),
       };
-      window.localStorage.setItem(PREFS_KEY, JSON.stringify(payload));
+      window.localStorage.setItem(getPrefsStorageKey(activeInstitute), JSON.stringify(payload));
     } catch {
       // Ignore storage quota errors
     }
   }, [
+    activeInstitute,
     subject,
     instituteName,
     phone1,
@@ -237,6 +293,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
           if (active) {
             setLogoDataUrl(activeInstitute.logoUrl);
             setLogoFileName(`${activeInstitute.name} logo`);
+            setShowLogo(true);
           }
           return;
         }
@@ -248,6 +305,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
             if (active && png) {
               setLogoDataUrl(png);
               setLogoFileName(`${activeInstitute.name} logo`);
+              setShowLogo(true);
               return;
             }
           }
@@ -267,6 +325,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
           if (active && png) {
             setLogoDataUrl(png);
             setLogoFileName(`${activeInstitute.name} logo`);
+            setShowLogo(true);
           }
         } catch {
           // Non-fatal fallback
@@ -351,18 +410,19 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   };
 
   const handleReset = () => {
-    setInstituteName(activeInstitute?.name || 'Bright Future Academy');
-    setPhone1(activeInstitute?.phone || '0300-1234567');
-    setPhone2('');
-    setShowPhone(true);
-    setWatermarkMode('auto');
-    setSeriesSubtitle(DEFAULT_ESHEET_SERIES_SUBTITLE);
-    setPrimaryColor(DEFAULT_ESHEET_COLORS.primary);
-    setSecondaryColor(DEFAULT_ESHEET_COLORS.secondary);
-    setAccentColor(DEFAULT_ESHEET_COLORS.accent);
+    const defaults = buildInstituteDefaults(activeInstitute);
+    setInstituteName(defaults.instituteName);
+    setPhone1(defaults.phone1);
+    setPhone2(defaults.phone2);
+    setShowPhone(defaults.showPhone);
+    setWatermarkMode(defaults.watermarkMode);
+    setSeriesSubtitle(defaults.seriesSubtitle);
+    setPrimaryColor(defaults.primaryColor);
+    setSecondaryColor(defaults.secondaryColor);
+    setAccentColor(defaults.accentColor);
     setLogoDataUrl(null);
     setLogoFileName(null);
-    setShowLogo(true);
+    setShowLogo(defaults.showLogo);
     setNameError(null);
     setNotice(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -543,9 +603,26 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#526071] hover:text-[#1E293B] whitespace-nowrap cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Reset
+                {activeInstitute ? 'Use Campus Details' : 'Reset'}
               </button>
             </div>
+
+            {activeInstitute && (
+              <div className="rounded-xl border border-[#1B4332]/20 bg-[#E8F1EC]/70 px-3.5 py-2.5 text-xs text-[#142E22] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold truncate">
+                    Prefilled for {activeInstitute.name}
+                  </div>
+                  <div className="text-[11px] text-[#526071] truncate">
+                    {activeInstitute.phone
+                      ? `Phone: ${activeInstitute.phone}${activeInstitute.logoUrl || activeInstitute.logoKey ? ' · Campus logo loaded' : ''}`
+                      : activeInstitute.logoUrl || activeInstitute.logoKey
+                        ? 'Campus logo loaded automatically'
+                        : 'Edit details below before downloading PDF'}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Subject Segmented Selector */}
             <div className="space-y-1.5">

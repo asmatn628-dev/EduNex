@@ -351,14 +351,14 @@ export async function loadBundleFromFirestore(
       isTeacher && teacherInchargeClassList.length === 0 && teacherAssignedClassList.length === 0;
 
     const studentsQuery = isAdmin || viewAllForGrading
-      ? getDocs(query(collection(db, `${base}/students`), limit(100)))
+      ? getDocs(query(collection(db, `${base}/students`), limit(500)))
       : isTeacher
       ? teacherAssignedClassList.length > 0
         ? getDocs(
             query(
               collection(db, `${base}/students`),
               where('classId', 'in', teacherAssignedClassList),
-              limit(100)
+              limit(500)
             )
           )
         : emptySnap()

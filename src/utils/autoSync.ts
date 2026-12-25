@@ -3,7 +3,7 @@ export const AUTO_SYNC_HEARTBEAT_MS = 15 * 1000;
 export const AUTO_SYNC_ERROR_COOLDOWN_MS = 60 * 1000;
 export const AUTO_SYNC_RESUME_DEBOUNCE_MS = 2 * 1000;
 
-export type AutoSyncImmediateTrigger = 'app_open' | 'push_received';
+export type AutoSyncImmediateTrigger = 'app_open' | 'push_received' | 'pending_due';
 
 export type AutoSyncTriggerReason =
   | AutoSyncImmediateTrigger
@@ -84,8 +84,12 @@ export function evaluateAutoSyncDue(input: AutoSyncEvaluationInput): AutoSyncEva
     return { shouldSync: false, reason: null };
   }
 
-  // Always sync immediately when opening the app or receiving an incoming FCM/Web Push notification
-  if (immediateTrigger === 'push_received' || immediateTrigger === 'app_open') {
+  // Always sync immediately when opening the app, receiving push, or flushing queued pending edits
+  if (
+    immediateTrigger === 'push_received' ||
+    immediateTrigger === 'app_open' ||
+    immediateTrigger === 'pending_due'
+  ) {
     return { shouldSync: true, reason: immediateTrigger };
   }
 

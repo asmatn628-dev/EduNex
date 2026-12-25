@@ -224,6 +224,9 @@ export function buildRoleScopedBundle(
       r2Configured,
       lastSyncedAt: now,
       ...(syncVersion ? { syncVersion } : {}),
+      ...(Array.isArray(bucket.processedMutationIds) && bucket.processedMutationIds.length > 0
+        ? { processedMutationIds: bucket.processedMutationIds.slice(-64) }
+        : {}),
     };
   }
 
@@ -288,6 +291,9 @@ export function buildRoleScopedBundle(
     r2Configured,
     lastSyncedAt: now,
     ...(syncVersion ? { syncVersion } : {}),
+    ...(Array.isArray(bucket.processedMutationIds) && bucket.processedMutationIds.length > 0
+      ? { processedMutationIds: bucket.processedMutationIds.slice(-64) }
+      : {}),
   };
 }
 

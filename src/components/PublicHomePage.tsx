@@ -439,11 +439,8 @@ const InteractiveWorkspacePreview: React.FC<{
             </button>
           </div>
 
-          {/* Right interactive app shell preview */}
-          <div
-            key={activeRole}
-            className="lg:col-span-8 rounded-2xl border border-[#DED7C7] bg-[#FAF8F4] overflow-hidden shadow-[0_20px_44px_-22px_rgba(20,46,34,0.22)] flex flex-col animate-card-swap"
-          >
+          {/* Right interactive app shell preview (stable container prevents role-tab height jump) */}
+          <div className="lg:col-span-8 rounded-2xl border border-[#DED7C7] bg-[#FAF8F4] overflow-hidden shadow-[0_20px_44px_-22px_rgba(20,46,34,0.22)] flex flex-col min-h-[304px]">
             {/* Simulated minimal header bar */}
             <div className="flex items-center justify-between gap-4 border-b border-[#E5DFD3] bg-white px-5 py-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -766,21 +763,21 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
             <div className="hero-floor-grid-3d hidden sm:block absolute left-0 right-0 bottom-0 h-[44%]" />
 
             {/* Mobile full-bleed calm readability wash */}
-            <div className="absolute inset-0 bg-[#FAF8F4]/75 sm:hidden" />
+            <div className="absolute inset-0 bg-[#FAF8F4]/76 sm:hidden" />
 
             {/* Measured warm-ivory readability scrims: crisp typography left, vibrant 3D arches right */}
-            <div className="hidden sm:block absolute inset-0 bg-gradient-to-r from-[#FAF8F4]/95 via-[#FAF8F4]/70 to-[#FAF8F4]/15" />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4]/50 via-transparent to-[#FAF8F4]/60" />
+            <div className="hidden sm:block absolute inset-0 bg-gradient-to-r from-[#FAF8F4]/96 via-[#FAF8F4]/78 via-45% to-[#FAF8F4]/12" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F4]/45 via-transparent to-[#FAF8F4]/55" />
             <div className="absolute inset-0 hero-radial-wash opacity-70" />
           </div>
 
-          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-            <div className="lg:col-span-5 space-y-6">
+          <div className="relative max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-9 sm:py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+            <div className="lg:col-span-5 space-y-5 sm:space-y-6">
               <p className="text-xs font-semibold tracking-wide text-[#1B4332]">
                 Schools · Academies · Colleges · Coaching
               </p>
 
-              <h1 className="font-display text-[clamp(2.15rem,3.6vw,3.35rem)] font-semibold tracking-tight text-[#142E22] leading-[1.08] text-balance">
+              <h1 className="font-display text-[clamp(2.1rem,3.6vw,3.35rem)] font-semibold tracking-tight text-[#142E22] leading-[1.08] text-balance">
                 Every register, fee voucher, and report card — in one calm workspace.
               </h1>
 
@@ -800,7 +797,7 @@ export const PublicHomePage: React.FC<PublicHomePageProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('plans')}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white/95 backdrop-blur-md hover:bg-[#F3EFE6] text-[#1B4332] px-5 py-3.5 text-sm font-semibold min-h-[48px] whitespace-nowrap transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1B4332]/25 bg-white/95 hover:bg-[#F3EFE6] text-[#1B4332] px-5 py-3.5 text-sm font-semibold min-h-[48px] whitespace-nowrap transition-colors cursor-pointer"
                 >
                   <span>View Plans</span>
                 </button>

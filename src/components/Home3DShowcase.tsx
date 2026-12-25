@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BarChart3,
   Bell,
   CalendarDays,
   Check,
@@ -385,7 +384,7 @@ export const HeroCampus3DStage: React.FC = () => {
         ref={containerRef}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
-        className="stage-3d relative mx-auto w-full max-w-[630px] pt-3 pb-4 sm:pt-7 sm:pb-16 px-1 sm:px-10"
+        className="stage-3d relative mx-auto w-full max-w-[630px] pt-2 pb-3 sm:pt-7 sm:pb-16 px-0.5 sm:px-10"
       >
         <div
           ref={pivotRef}
@@ -405,20 +404,20 @@ export const HeroCampus3DStage: React.FC = () => {
           />
 
           {/* Main Elevated Courtyard Diorama */}
-          <div className="relative rounded-[22px] overflow-hidden border border-[#E5DFD3] bg-[#142E22] depth-shadow-stage">
-            <div className="aspect-[16/10.5] w-full relative">
+          <div className="relative rounded-[22px] overflow-hidden border border-[#DED7C7] ring-1 ring-[#F0CFA0]/20 bg-[#142E22] depth-shadow-stage">
+            <div className="aspect-[16/10] w-full relative">
               <img
                 src={campusHeroBanner}
                 alt="Sunlit school campus courtyard representing an organized EduNex workspace"
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover scale-[1.03]"
+                className="w-full h-full object-cover scale-[1.02]"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#142E22] via-[#142E22]/22 to-[#142E22]/8" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#142E22] via-[#142E22]/18 to-[#142E22]/6" />
             </div>
 
-            {/* Clean centered architectural caption strip — never obscured by corner floating planes */}
-            <div className="px-4 py-3.5 sm:px-6 sm:py-4 bg-[#142E22] text-[#FAF8F4] border-t border-white/12 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-[11px] font-medium">
-              <span className="inline-flex items-center gap-1.5 text-white font-semibold">
+            {/* Center-cleared architectural caption strip — sits cleanly between bottom corner planes */}
+            <div className="px-4 sm:px-[136px] py-3.5 bg-[#142E22] text-[#FAF8F4] border-t border-white/12 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] font-medium">
+              <span className="inline-flex items-center gap-1.5 text-white font-semibold whitespace-nowrap">
                 <img
                   src="/edunex-logo.png"
                   alt="EduNex"
@@ -427,45 +426,41 @@ export const HeroCampus3DStage: React.FC = () => {
                 />
                 <span>EduNex</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 text-[#F0CFA0]">
+              <span className="inline-flex items-center gap-1.5 text-[#F0CFA0] whitespace-nowrap">
                 <CalendarDays className="w-3.5 h-3.5 shrink-0" />
                 <span>Today first</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 text-slate-200">
-                <BarChart3 className="w-3.5 h-3.5 shrink-0 text-[#F0CFA0]" />
-                <span>Ledgers &amp; PDF</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-slate-200">
+              <span className="inline-flex items-center gap-1.5 text-slate-200 whitespace-nowrap">
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#F0CFA0]" />
-                <span>Isolated workspaces</span>
+                <span>Isolated portals</span>
               </span>
             </div>
           </div>
 
-          {/* Desktop Floating 3D Outer Corner Planes — clear of center photograph & plinth */}
+          {/* Desktop Floating 3D Outer Corner Planes — clear of center photograph & centered plinth badges */}
           <div
-            className="hidden sm:block absolute -left-8 top-3 w-[184px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -left-9 top-2 w-[176px] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
             style={{ transform: layerTransform(44, preset === 'attendance') }}
           >
             <AttendanceLayerCard focused={preset === 'attendance'} />
           </div>
 
           <div
-            className="hidden sm:block absolute -right-8 top-4 w-[192px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -right-9 top-3 w-[184px] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
             style={{ transform: layerTransform(56, preset === 'sync') }}
           >
             <SyncLayerCard focused={preset === 'sync'} />
           </div>
 
           <div
-            className="hidden sm:block absolute -left-7 -bottom-11 w-[178px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -left-9 -bottom-12 w-[166px] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
             style={{ transform: layerTransform(40, preset === 'exams') }}
           >
             <ExamsLayerCard focused={preset === 'exams'} />
           </div>
 
           <div
-            className="hidden sm:block absolute -right-8 -bottom-11 w-[198px] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="hidden sm:block absolute -right-9 -bottom-12 w-[176px] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
             style={{ transform: layerTransform(66, preset === 'fees') }}
           >
             <FeesLayerCard focused={preset === 'fees'} />
@@ -473,20 +468,18 @@ export const HeroCampus3DStage: React.FC = () => {
         </div>
       </div>
 
-      {/* Mobile Interactive Layer Preview (keeps presets tangible on 390px viewports) */}
-      <div className="sm:hidden max-w-[360px] mx-auto" key={preset}>
-        <div className="animate-card-swap">
-          {preset === 'attendance' && <AttendanceLayerCard focused />}
-          {preset === 'fees' && <FeesLayerCard focused />}
-          {preset === 'exams' && <ExamsLayerCard focused />}
-          {preset === 'sync' && <SyncLayerCard focused />}
-          {preset === 'overview' && (
-            <div className="grid grid-cols-2 gap-2.5">
-              <AttendanceLayerCard />
-              <FeesLayerCard />
-            </div>
-          )}
-        </div>
+      {/* Mobile Interactive Layer Preview (in-place swap without remount flicker) */}
+      <div className="sm:hidden max-w-[360px] mx-auto min-h-[116px]">
+        {preset === 'attendance' && <AttendanceLayerCard focused />}
+        {preset === 'fees' && <FeesLayerCard focused />}
+        {preset === 'exams' && <ExamsLayerCard focused />}
+        {preset === 'sync' && <SyncLayerCard focused />}
+        {preset === 'overview' && (
+          <div className="grid grid-cols-2 gap-2.5">
+            <AttendanceLayerCard />
+            <FeesLayerCard />
+          </div>
+        )}
       </div>
 
       {/* Interactive 3D Camera / Layer Switcher */}
@@ -494,7 +487,7 @@ export const HeroCampus3DStage: React.FC = () => {
         <div
           role="group"
           aria-label="Inspect 3D workspace layers"
-          className="flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-[#E5DFD3] bg-[#FFFFFF]/90 backdrop-blur-md p-1.5 depth-shadow-card"
+          className="flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-[#E5DFD3] bg-[#FFFFFF]/96 p-1.5 depth-shadow-card"
         >
           {PRESET_VIEWS.map((view) => {
             const active = view.id === preset;
@@ -504,7 +497,7 @@ export const HeroCampus3DStage: React.FC = () => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => setPreset(view.id)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all min-h-[40px] cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors min-h-[40px] cursor-pointer ${
                   active
                     ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
                     : 'text-[#526071] hover:text-[#1E293B] hover:bg-[#F3EFE6]'
