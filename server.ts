@@ -73,6 +73,7 @@ import {
   ADMIN_OTP_RESEND_COOLDOWN_MS,
   ADMIN_OTP_TTL_MS,
   buildAdminOtpEmail,
+  buildRegistrationOtpEmail,
   getResendConfig,
   isValidEmail,
   isValidOtpCode,
@@ -80,8 +81,11 @@ import {
   normalizeEmail,
   type OtpChallengeStore,
   prepareAdminOtpChallenge,
+  REGISTER_EMAIL_VERIFICATION_TTL_MS,
   sendEmailViaResend,
+  signEmailVerificationToken,
   verifyAdminOtpChallenge,
+  verifyEmailVerificationToken,
 } from './server/emailOtp.ts';
 import {
   clampResendLimit,
@@ -874,6 +878,18 @@ export function createApiApp() {
     message: 'Too many OTP verification attempts. Please wait a few minutes and try again.',
     keyFn: (req) => `otp-verify:${getClientIp(req)}`,
   });
+  const registerOtpSendLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    message: 'Too many signup OTP requests. Please wait a few minutes before requesting another code.',
+    keyFn: (req) => `reg-otp-send:${getClientIp(req)}`,
+  });
+  const registerOtpVerifyLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    message: 'Too many signup OTP verification attempts. Please wait a few minutes and try again.',
+    keyFn: (req) => `reg-otp-verify:${getClientIp(req)}`,
+  });
   const otpChallengeStore: OtpChallengeStore = {
     get: getOtpChallengeRecord,
     set: saveOtpChallengeRecord,
@@ -983,6 +999,125 @@ export function createApiApp() {
     }
   }
 
+  // Campus Registration Email OTP: Step 1 — send 6-digit verification code via Resend
+  app.post('/api/auth/register-otp/send', registerOtpSendLimiter, async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const recipientName =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim().slice(0, 80) : undefined;
+    const instituteName =
+      typeof req.body?.instituteName === 'string'
+        ? req.body.instituteName.trim().slice(0, 80)
+        : undefined;
+
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    if (isSuperAdminEmail(email)) {
+      res.status(403).json({
+        error: 'Reserved owner email addresses require verified Google Sign-In.',
+      });
+      return;
+    }
+
+    if (!getResendConfig().configured) {
+      res.status(503).json({
+        error:
+          'Email OTP verification is not configured yet. Please verify with Google or add RESEND_API_KEY in your server environment variables.',
+        code: 'RESEND_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const prepared = await prepareAdminOtpChallenge({
+      email,
+      secret: SESSION_SECRET,
+      store: otpChallengeStore,
+      scope: 'register',
+    });
+    if (!prepared.ok) {
+      res.status(prepared.status).json({
+        error: prepared.error,
+        ...(prepared.retryAfterSeconds ? { retryAfterSeconds: prepared.retryAfterSeconds } : {}),
+      });
+      return;
+    }
+
+    const mail = buildRegistrationOtpEmail({
+      otp: prepared.code,
+      recipientName,
+      instituteName,
+      expiresMinutes: Math.round(ADMIN_OTP_TTL_MS / 60_000),
+    });
+
+    const delivery = await sendEmailViaResend({
+      to: email,
+      subject: mail.subject,
+      html: mail.html,
+      text: mail.text,
+    });
+    if (!delivery.ok) {
+      await otpChallengeStore.delete(prepared.challengeId);
+      res.status(delivery.status).json({ error: delivery.error });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      maskedEmail: maskEmail(email),
+      expiresInSeconds: prepared.expiresInSeconds,
+      cooldownSeconds: prepared.cooldownSeconds,
+      message: `A 6-digit verification code has been sent to ${maskEmail(email)}.`,
+    });
+  });
+
+  // Campus Registration Email OTP: Step 2 — verify code and issue short-lived verification token
+  app.post('/api/auth/register-otp/verify', registerOtpVerifyLimiter, async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const code = String(req.body?.code || '').trim();
+    if (!isValidEmail(email) || !isValidOtpCode(code)) {
+      res.status(400).json({ error: 'Enter your email address and the 6-digit verification code.' });
+      return;
+    }
+
+    if (isSuperAdminEmail(email)) {
+      res.status(403).json({
+        error: 'Reserved owner email addresses require verified Google Sign-In.',
+      });
+      return;
+    }
+
+    const verification = await verifyAdminOtpChallenge({
+      email,
+      code,
+      secret: SESSION_SECRET,
+      store: otpChallengeStore,
+      scope: 'register',
+    });
+    if (!verification.ok) {
+      res.status(verification.status).json({
+        error: verification.error,
+        ...(typeof verification.remainingAttempts === 'number'
+          ? { remainingAttempts: verification.remainingAttempts }
+          : {}),
+      });
+      return;
+    }
+
+    const emailVerificationToken = signEmailVerificationToken({
+      email,
+      secret: SESSION_SECRET,
+      ttlMs: REGISTER_EMAIL_VERIFICATION_TTL_MS,
+    });
+    res.json({
+      ok: true,
+      verifiedEmail: email,
+      emailVerificationToken,
+      expiresInSeconds: Math.round(REGISTER_EMAIL_VERIFICATION_TTL_MS / 1000),
+    });
+  });
+
   // Register a brand-new school / academy / institute + founding Principal / Admin
   app.post('/api/auth/register-institute', registerLimiter, async (req, res) => {
     const {
@@ -996,6 +1131,8 @@ export function createApiApp() {
       phone,
       password,
       firebaseIdToken,
+      emailVerificationToken,
+      emailOtpCode,
     } = req.body || {};
 
     let verifiedGoogle: Awaited<ReturnType<typeof verifyFirebaseIdToken>> = null;
@@ -1010,10 +1147,8 @@ export function createApiApp() {
     }
 
     const resolvedEmail = verifiedGoogle
-      ? verifiedGoogle.email
-      : typeof email === 'string'
-      ? email.trim().toLowerCase()
-      : '';
+      ? normalizeEmail(verifiedGoogle.email)
+      : normalizeEmail(email);
     const resolvedPhone = typeof phone === 'string' ? phone.trim().slice(0, 40) : '';
 
     if (
@@ -1021,26 +1156,63 @@ export function createApiApp() {
       instituteName.trim().length < 2 ||
       typeof adminName !== 'string' ||
       adminName.trim().length < 2 ||
-      !resolvedEmail.includes('@') ||
+      !isValidEmail(resolvedEmail) ||
       !resolvedPhone ||
       typeof password !== 'string' ||
       password.length < 6
     ) {
       res.status(400).json({
         error:
-          'Provide institute name, admin name, phone number (for login), valid email (for sending updates), and password (min 6 chars).',
+          'Provide institute name, admin name, phone number, a valid required email address, and password (min 6 chars).',
       });
       return;
     }
 
-    if (
-      isSuperAdminEmail(resolvedEmail) &&
-      !(verifiedGoogle?.emailVerified && verifiedGoogle.email === resolvedEmail)
-    ) {
+    const isGoogleEmailVerified = Boolean(
+      verifiedGoogle?.emailVerified && normalizeEmail(verifiedGoogle.email) === resolvedEmail,
+    );
+
+    if (isSuperAdminEmail(resolvedEmail) && !isGoogleEmailVerified) {
       res.status(403).json({
         error: 'Reserved owner email addresses require verified Google Sign-In.',
       });
       return;
+    }
+
+    if (!isGoogleEmailVerified) {
+      const tokenCheck = verifyEmailVerificationToken({
+        token: emailVerificationToken,
+        expectedEmail: resolvedEmail,
+        secrets: VERIFY_SESSION_SECRETS,
+      });
+      if (!tokenCheck.ok) {
+        const directOtp = typeof emailOtpCode === 'string' ? emailOtpCode.trim() : '';
+        if (directOtp && isValidOtpCode(directOtp)) {
+          const otpCheck = await verifyAdminOtpChallenge({
+            email: resolvedEmail,
+            code: directOtp,
+            secret: SESSION_SECRET,
+            store: otpChallengeStore,
+            scope: 'register',
+          });
+          if (!otpCheck.ok) {
+            res.status(otpCheck.status).json({
+              error: otpCheck.error,
+              code: 'EMAIL_VERIFICATION_REQUIRED',
+            });
+            return;
+          }
+        } else {
+          res.status(403).json({
+            error:
+              tokenCheck.error === 'Email verification expired. Please request and verify a new OTP.'
+                ? tokenCheck.error
+                : 'Email verification is required to create a campus account. Please verify your email with the 6-digit OTP or Google Sign-In.',
+            code: 'EMAIL_VERIFICATION_REQUIRED',
+          });
+          return;
+        }
+      }
     }
 
     const code = (

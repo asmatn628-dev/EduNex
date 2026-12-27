@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import worker from '../R2/worker.ts';
+import { signEmailVerificationToken } from '../server/emailOtp.ts';
 import { applyInstituteMutation } from '../server/mutations.ts';
 import type { InstituteDataBucket, StoredUser } from '../server/seedData.ts';
 import { sanitizeSafeMediaUrl } from '../src/utils/compact.ts';
@@ -180,7 +181,23 @@ test('Express API blocks cross-origin CSRF mutations, rejects synthetic bridge t
     const addr = server.address() as import('node:net').AddressInfo;
     const base = `http://127.0.0.1:${addr.port}`;
 
-    // Register a test institute + admin
+    // 0. Unverified non-Google registration is rejected (403 EMAIL_VERIFICATION_REQUIRED)
+    const unverifiedRegRes = await fetch(`${base}/api/auth/register-institute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instituteName: 'Unverified School',
+        adminName: 'Unverified Admin',
+        email: 'unverified@audit.edu',
+        phone: '+923007771110',
+        password: 'StrongPassword123',
+      }),
+    });
+    assert.equal(unverifiedRegRes.status, 403);
+    const unverifiedData = (await unverifiedRegRes.json()) as { code?: string };
+    assert.equal(unverifiedData.code, 'EMAIL_VERIFICATION_REQUIRED');
+
+    // Register a test institute + admin with verified email token
     const regRes = await fetch(`${base}/api/auth/register-institute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -188,6 +205,10 @@ test('Express API blocks cross-origin CSRF mutations, rejects synthetic bridge t
         instituteName: 'Security Audit School',
         adminName: 'Amina Admin',
         email: 'amina@audit.edu',
+        emailVerificationToken: signEmailVerificationToken({
+          email: 'amina@audit.edu',
+          secret: testSecret,
+        }),
         phone: '+923007771111',
         password: 'StrongPassword123',
       }),
@@ -548,6 +569,10 @@ test('Revision 2: magic-byte upload checks, storage download RBAC & sandbox head
         instituteName: 'Rev2 Security Campus',
         adminName: 'Admin One',
         email: 'admin@rev2.edu',
+        emailVerificationToken: signEmailVerificationToken({
+          email: 'admin@rev2.edu',
+          secret: 'unit-test-session-secret-32-chars-ok',
+        }),
         phone: '+923009991111',
         password: 'AdminPassword123',
       }),
@@ -1008,6 +1033,10 @@ test('Revision 2: magic-byte upload checks, storage download RBAC & sandbox head
         instituteName: 'Rev2 Security Campus',
         adminName: 'Admin One',
         email: 'admin@rev2.edu',
+        emailVerificationToken: signEmailVerificationToken({
+          email: 'admin@rev2.edu',
+          secret: 'unit-test-session-secret-32-chars-ok',
+        }),
         phone: '+923009991111',
         password: 'AdminPassword123',
       }),

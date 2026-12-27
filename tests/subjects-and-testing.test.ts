@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { describe, it } from 'node:test';
+import { signEmailVerificationToken } from '../server/emailOtp.ts';
 import { applyInstituteMutation, buildRoleScopedBundle } from '../server/mutations.ts';
 import type { InstituteDataBucket, PersistedStore, StoredUser } from '../server/seedData.ts';
 import { applyOptimisticMutation } from '../src/services/offlineSync.ts';
@@ -1121,6 +1122,8 @@ describe('Express API surface', () => {
     process.env.STORE_DIR = tmpDir;
     process.env.DISABLE_SERVER_LISTEN = 'true';
     process.env.DISABLE_R2 = 'true';
+    process.env.SESSION_SECRET = process.env.SESSION_SECRET || 'subjects-unit-test-secret-32-chars!';
+    const activeSecret = process.env.SESSION_SECRET;
     const { createApiApp } = await import('../server.ts');
     const app = createApiApp();
     const srv = http.createServer(app);
@@ -1151,6 +1154,10 @@ describe('Express API surface', () => {
           adminName: 'Test Principal',
           adminTitle: 'Principal',
           email: adminEmail,
+          emailVerificationToken: signEmailVerificationToken({
+            email: adminEmail,
+            secret: activeSecret,
+          }),
           phone: adminPhone,
           password: 'TestPassword123!',
         }),

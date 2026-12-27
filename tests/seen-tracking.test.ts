@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { signEmailVerificationToken } from '../server/emailOtp.ts';
 import { applyInstituteMutation, buildRoleScopedBundle } from '../server/mutations.ts';
 import type { InstituteDataBucket, StoredUser } from '../server/seedData.ts';
 import { applyOptimisticMutation } from '../src/services/offlineSync.ts';
@@ -460,6 +461,8 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
     process.env.STORE_DIR = tmpDir;
     process.env.DISABLE_SERVER_LISTEN = 'true';
     process.env.DISABLE_R2 = 'true';
+    process.env.SESSION_SECRET = process.env.SESSION_SECRET || 'seen-tracking-test-secret-32-chars!';
+    const activeSecret = process.env.SESSION_SECRET;
     const { createApiApp } = await import('../server.ts');
     const app = createApiApp();
     const srv = http.createServer(app);
@@ -468,6 +471,7 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
     const port = typeof address === 'object' && address ? address.port : 0;
 
     try {
+      const adminEmail = `admin.${Date.now()}@example.com`;
       const regRes = await fetch(`http://127.0.0.1:${port}/api/auth/register-institute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -475,7 +479,11 @@ describe('Portal login access controls (default OFF for teachers, parents, stude
           instituteName: 'Access Toggle School',
           instituteType: 'School',
           adminName: 'Admin One',
-          email: `admin.${Date.now()}@example.com`,
+          email: adminEmail,
+          emailVerificationToken: signEmailVerificationToken({
+            email: adminEmail,
+            secret: activeSecret,
+          }),
           phone: '03007778888',
           password: 'AdminPassword123!',
         }),

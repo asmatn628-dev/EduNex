@@ -206,8 +206,8 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
 
 const ADMIN_SETUP_STEPS = [
   'Create an isolated workspace for your School, Academy, College, or Coaching Center.',
-  'Set your phone number and password for login (email is used only for sending updates).',
-  'Optionally verify your administrator email with Google for campus setup convenience.',
+  'Provide a valid email address and verify it with Google or a 6-digit Email OTP.',
+  'Set your phone number and password for everyday campus administrator login.',
 ];
 
 const ROLE_ORDER: UserRole[] = ['admin', 'teacher', 'parent', 'student'];
@@ -288,6 +288,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
 
+  // Registration Email OTP verification state (required when not Google-verified)
+  const [regOtpStage, setRegOtpStage] = useState<'idle' | 'sent' | 'verified'>('idle');
+  const [regOtpCode, setRegOtpCode] = useState('');
+  const [regOtpCooldown, setRegOtpCooldown] = useState(0);
+  const [regOtpSending, setRegOtpSending] = useState(false);
+  const [regOtpVerifying, setRegOtpVerifying] = useState(false);
+  const [regOtpMaskedEmail, setRegOtpMaskedEmail] = useState('');
+  const [regOtpInfo, setRegOtpInfo] = useState<string | null>(null);
+  const [regOtpError, setRegOtpError] = useState<string | null>(null);
+  const [regEmailVerificationToken, setRegEmailVerificationToken] = useState<string | null>(null);
+  const [regVerifiedEmail, setRegVerifiedEmail] = useState<string | null>(null);
+  const regOtpInputRef = useRef<HTMLInputElement | null>(null);
+
   const activeGuide = ROLE_GUIDES[loginRole];
   const ActiveRoleIcon = activeGuide.icon;
 
@@ -332,6 +345,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       return () => window.clearTimeout(timer);
     }
   }, [otpStage, adminLoginMethod, loginRole]);
+
+  useEffect(() => {
+    if (regOtpCooldown <= 0) return;
+    const timer = window.setTimeout(() => setRegOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [regOtpCooldown]);
+
+  useEffect(() => {
+    if (regOtpStage === 'sent' && mode === 'create' && !googleProfile) {
+      const timer = window.setTimeout(() => regOtpInputRef.current?.focus(), 80);
+      return () => window.clearTimeout(timer);
+    }
+  }, [regOtpStage, mode, googleProfile]);
 
   const switchMode = (nextMode: 'login' | 'create') => {
     setMode(nextMode);
@@ -655,9 +681,123 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
+  const handleResetRegistrationEmailVerification = () => {
+    setRegOtpStage('idle');
+    setRegOtpCode('');
+    setRegOtpMaskedEmail('');
+    setRegOtpInfo(null);
+    setRegOtpError(null);
+    setRegEmailVerificationToken(null);
+    setRegVerifiedEmail(null);
+  };
+
+  const handleSendRegistrationOtp = async () => {
+    const cleaned = newAdminEmail.trim().toLowerCase();
+    if (!cleaned || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned)) {
+      setRegOtpError('Enter a valid email address before requesting a verification code.');
+      return;
+    }
+    setRegOtpError(null);
+    setRegOtpInfo(null);
+    setError(null);
+    setRegOtpSending(true);
+    try {
+      const res = await fetch('/api/auth/register-otp/send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleaned,
+          adminName: newAdminName.trim() || undefined,
+          instituteName: newInstName.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
+          setRegOtpCooldown(data.retryAfterSeconds);
+        }
+        throw new Error(data.error || 'Could not send verification code to your email.');
+      }
+      setRegOtpMaskedEmail(data.maskedEmail || cleaned);
+      setRegOtpInfo(
+        data.message || `A 6-digit verification code has been sent to ${data.maskedEmail || cleaned}.`
+      );
+      setRegOtpCooldown(typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 45);
+      setRegOtpCode('');
+      setRegOtpStage('sent');
+    } catch (err) {
+      setRegOtpError(err instanceof Error ? err.message : 'Failed to send verification code.');
+    } finally {
+      setRegOtpSending(false);
+    }
+  };
+
+  const handleVerifyRegistrationOtp = async () => {
+    const cleanedEmail = newAdminEmail.trim().toLowerCase();
+    const cleanedCode = regOtpCode.replace(/\D/g, '').slice(0, 6);
+    if (!cleanedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanedEmail)) {
+      setRegOtpError('Enter a valid email address.');
+      return;
+    }
+    if (cleanedCode.length !== 6) {
+      setRegOtpError('Enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    setRegOtpError(null);
+    setError(null);
+    setRegOtpVerifying(true);
+    try {
+      const res = await fetch('/api/auth/register-otp/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleanedEmail,
+          code: cleanedCode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.emailVerificationToken) {
+        throw new Error(data.error || 'Invalid or expired verification code.');
+      }
+      setRegEmailVerificationToken(data.emailVerificationToken);
+      setRegVerifiedEmail(data.verifiedEmail || cleanedEmail);
+      setRegOtpStage('verified');
+      setRegOtpCode('');
+      setRegOtpInfo(null);
+    } catch (err) {
+      setRegOtpError(err instanceof Error ? err.message : 'Could not verify code.');
+    } finally {
+      setRegOtpVerifying(false);
+    }
+  };
+
+  const isRegEmailOtpVerified = Boolean(
+    !googleProfile &&
+      regOtpStage === 'verified' &&
+      regEmailVerificationToken &&
+      regVerifiedEmail &&
+      regVerifiedEmail === newAdminEmail.trim().toLowerCase()
+  );
+  const isRegEmailVerified = Boolean(googleProfile || isRegEmailOtpVerified);
+
   const handleCreateInstitute = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const cleanedEmail = googleProfile ? googleProfile.email : newAdminEmail.trim().toLowerCase();
+    if (!cleanedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanedEmail)) {
+      setError('A valid email address is required to create a campus account.');
+      return;
+    }
+
+    if (!isRegEmailVerified) {
+      setError(
+        'Please verify your email address first — click "Send OTP" to verify with a 6-digit code, or click "Verify Email with Google".'
+      );
+      return;
+    }
 
     if (newAdminPassword !== confirmAdminPassword) {
       setError('Passwords do not match. Confirm the exact password for your admin account.');
@@ -679,9 +819,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             adminName: newAdminName.trim(),
             adminTitle: newAdminTitle.trim(),
             phone: newAdminPhone.trim(),
-            email: googleProfile ? googleProfile.email : newAdminEmail.trim(),
+            email: cleanedEmail,
             password: newAdminPassword,
             firebaseIdToken,
+            ...(!googleProfile && regEmailVerificationToken
+              ? { emailVerificationToken: regEmailVerificationToken }
+              : {}),
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -712,7 +855,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         }
       }
 
-      if (!res.ok) throw new Error(data.error || 'Could not create institute');
+      if (!res.ok) {
+        if (data.code === 'EMAIL_VERIFICATION_REQUIRED') {
+          handleResetRegistrationEmailVerification();
+        }
+        throw new Error(data.error || 'Could not create institute');
+      }
+      handleResetRegistrationEmailVerification();
       onClearPendingGoogleSetup?.();
       onAuthenticated({ ...data, authMode: 'server' });
     } catch (err) {
@@ -1613,7 +1762,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         htmlFor="admin-email"
                         className="block text-xs font-medium text-[#526071] mb-1.5"
                       >
-                        Admin Email (For updates only)
+                        {googleProfile
+                          ? 'Admin Email (Verified by Google)'
+                          : isRegEmailOtpVerified
+                          ? 'Admin Email (Verified by OTP)'
+                          : 'Admin Email * (Verification required)'}
                       </label>
                       <div className="relative">
                         <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1621,12 +1774,25 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           id="admin-email"
                           type="email"
                           required
-                          readOnly={Boolean(googleProfile)}
+                          readOnly={Boolean(googleProfile || isRegEmailOtpVerified)}
                           value={googleProfile ? googleProfile.email : newAdminEmail}
-                          onChange={(e) => setNewAdminEmail(e.target.value)}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setNewAdminEmail(nextVal);
+                            if (
+                              regVerifiedEmail &&
+                              nextVal.trim().toLowerCase() !== regVerifiedEmail
+                            ) {
+                              handleResetRegistrationEmailVerification();
+                            } else if (regOtpStage === 'sent') {
+                              setRegOtpStage('idle');
+                              setRegOtpInfo(null);
+                              setRegOtpError(null);
+                            }
+                          }}
                           placeholder="principal@school.edu"
                           className={`w-full rounded-xl border border-[#E5DFD3] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px] ${
-                            googleProfile
+                            googleProfile || isRegEmailOtpVerified
                               ? 'bg-emerald-50/70 text-emerald-950 font-medium'
                               : 'bg-[#FAF8F4]'
                           }`}
@@ -1634,6 +1800,103 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {!googleProfile && (
+                    <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-3.5 space-y-2.5">
+                      {isRegEmailOtpVerified ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 font-semibold text-emerald-900">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                            <span>Email verified: {regVerifiedEmail}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleResetRegistrationEmailVerification}
+                            className="font-semibold text-[#1B4332] underline"
+                          >
+                            Change email
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-xs text-[#526071] leading-relaxed">
+                              Verify your email with a 6-digit OTP code (or click{' '}
+                              <span className="font-semibold text-[#1E293B]">
+                                Verify Email with Google
+                              </span>{' '}
+                              above).
+                            </div>
+                            <button
+                              type="button"
+                              disabled={regOtpSending || regOtpCooldown > 0 || !isOnline}
+                              onClick={() => void handleSendRegistrationOtp()}
+                              className="whitespace-nowrap shrink-0 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] px-3.5 py-2 text-xs font-semibold transition-colors min-h-[36px] disabled:opacity-50"
+                            >
+                              {regOtpSending
+                                ? 'Sending OTP...'
+                                : regOtpCooldown > 0
+                                ? `Resend OTP (${regOtpCooldown}s)`
+                                : regOtpStage === 'sent'
+                                ? 'Resend OTP'
+                                : 'Send OTP'}
+                            </button>
+                          </div>
+
+                          {regOtpInfo && (
+                            <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                              {regOtpInfo}
+                            </p>
+                          )}
+
+                          {regOtpStage === 'sent' && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <input
+                                ref={regOtpInputRef}
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={6}
+                                value={regOtpCode}
+                                onChange={(e) =>
+                                  setRegOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                                }
+                                placeholder="6-digit OTP"
+                                aria-label="Email verification OTP code"
+                                className="flex-1 min-w-[140px] rounded-lg border border-[#E5DFD3] bg-white px-3.5 py-2 text-sm font-mono tracking-[0.25em] text-center focus:outline-none focus:border-[#1B4332] min-h-[40px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={
+                                  regOtpVerifying ||
+                                  regOtpCode.replace(/\D/g, '').length !== 6 ||
+                                  !isOnline
+                                }
+                                onClick={() => void handleVerifyRegistrationOtp()}
+                                className="whitespace-nowrap rounded-lg border border-[#1B4332] bg-white hover:bg-[#1B4332] hover:text-white text-[#1B4332] px-4 py-2 text-xs font-semibold transition-colors min-h-[40px] disabled:opacity-50"
+                              >
+                                {regOtpVerifying ? 'Verifying...' : 'Verify OTP'}
+                              </button>
+                              {regOtpMaskedEmail && (
+                                <span className="w-full text-[11px] text-[#526071]">
+                                  Enter the code sent to <strong className="font-mono">{regOtpMaskedEmail}</strong>.
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {regOtpError && (
+                            <p
+                              role="alert"
+                              className="text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+                            >
+                              {regOtpError}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
@@ -1721,13 +1984,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </div>
                 )}
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
-                >
-                  {loading ? 'Provisioning Campus...' : 'Create Admin Account & Launch Workspace'}
-                </button>
+                <div className="space-y-2">
+                  {!isRegEmailVerified && (
+                    <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2">
+                      Email verification required: verify your email with the 6-digit OTP above or Google Sign-In before launching your campus.
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
+                  >
+                    {loading
+                      ? 'Provisioning Campus...'
+                      : 'Create Admin Account & Launch Workspace'}
+                  </button>
+                </div>
               </form>
             )}
           </div>

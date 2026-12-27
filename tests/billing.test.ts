@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { signEmailVerificationToken } from '../server/emailOtp.ts';
 import {
   DEFAULT_PLATFORM_BILLING_CONFIG,
   addDaysIso,
@@ -400,6 +401,10 @@ test('billing API enforces duplicate TID guard, server-side pricing, owner Googl
         instituteName: 'Lahore Bright School',
         adminName: 'Sara Principal',
         email: 'sara@lahorebright.edu.pk',
+        emailVerificationToken: signEmailVerificationToken({
+          email: 'sara@lahorebright.edu.pk',
+          secret: testSecret,
+        }),
         phone: '+923001234567',
         password: 'StrongPassword123',
       }),
@@ -784,6 +789,10 @@ test('rejected payment requests persist in compact R2 shard and stay visible to 
         instituteName: 'Quetta Scholars Academy',
         adminName: 'Imran Admin',
         email: 'imran@quettascholars.edu.pk',
+        emailVerificationToken: signEmailVerificationToken({
+          email: 'imran@quettascholars.edu.pk',
+          secret: testSecret,
+        }),
         phone: '+923011234567',
         password: 'StrongPassword123',
       }),
@@ -997,6 +1006,10 @@ test('owner can edit trial days, trial student limit, and tier prices; expired t
         instituteName: 'Trial Lock School',
         adminName: 'Amina Admin',
         email: 'amina@triallock.edu.pk',
+        emailVerificationToken: signEmailVerificationToken({
+          email: 'amina@triallock.edu.pk',
+          secret: testSecret,
+        }),
         phone: '+923021234567',
         password: 'StrongPassword123',
       }),

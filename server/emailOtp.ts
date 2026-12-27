@@ -4,7 +4,10 @@ export const ADMIN_OTP_LENGTH = 6;
 export const ADMIN_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const ADMIN_OTP_RESEND_COOLDOWN_MS = 45 * 1000; // 45 seconds
 export const ADMIN_OTP_MAX_ATTEMPTS = 5;
+export const REGISTER_EMAIL_VERIFICATION_TTL_MS = 20 * 60 * 1000; // 20 minutes
 export const DEFAULT_RESEND_FROM_EMAIL = 'EduNex <verify@edunex.pk>';
+
+export type OtpChallengeScope = 'login' | 'register';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const OTP_RE = /^\d{6}$/;
@@ -62,9 +65,88 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function computeEmailChallengeId(email: string): string {
+export function computeEmailChallengeId(
+  email: string,
+  scope: OtpChallengeScope = 'login'
+): string {
   const norm = normalizeEmail(email);
-  return crypto.createHash('sha256').update(`edunex-email-otp:${norm}`).digest('hex').slice(0, 40);
+  const prefix = scope === 'register' ? 'edunex-register-otp:' : 'edunex-email-otp:';
+  return crypto.createHash('sha256').update(`${prefix}${norm}`).digest('hex').slice(0, 40);
+}
+
+export interface EmailVerificationTokenPayload {
+  kind: 'register-email-verified';
+  email: string;
+  iat: number;
+  exp: number;
+}
+
+export function signEmailVerificationToken(params: {
+  email: string;
+  secret: string;
+  now?: number;
+  ttlMs?: number;
+}): string {
+  const now = params.now ?? Date.now();
+  const ttlMs = params.ttlMs ?? REGISTER_EMAIL_VERIFICATION_TTL_MS;
+  const payload: EmailVerificationTokenPayload = {
+    kind: 'register-email-verified',
+    email: normalizeEmail(params.email),
+    iat: now,
+    exp: now + ttlMs,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', params.secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyEmailVerificationToken(params: {
+  token: unknown;
+  expectedEmail: string;
+  secrets: string[];
+  now?: number;
+}): { ok: true; email: string } | { ok: false; error: string } {
+  if (typeof params.token !== 'string' || !params.token.trim()) {
+    return { ok: false, error: 'Missing email verification token.' };
+  }
+  const parts = params.token.trim().split('.');
+  if (parts.length !== 2) {
+    return { ok: false, error: 'Invalid email verification token.' };
+  }
+  const [encoded, sig] = parts;
+  const providedBuf = Buffer.from(sig);
+  let signatureValid = false;
+  for (const secret of params.secrets) {
+    if (!secret) continue;
+    const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+    const expectedBuf = Buffer.from(expectedSig);
+    if (providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+      signatureValid = true;
+      break;
+    }
+  }
+  if (!signatureValid) {
+    return { ok: false, error: 'Invalid email verification signature.' };
+  }
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as EmailVerificationTokenPayload;
+    const now = params.now ?? Date.now();
+    const expectedNorm = normalizeEmail(params.expectedEmail);
+    if (!decoded || decoded.kind !== 'register-email-verified' || typeof decoded.exp !== 'number') {
+      return { ok: false, error: 'Invalid email verification token payload.' };
+    }
+    if (now > decoded.exp) {
+      return { ok: false, error: 'Email verification expired. Please request and verify a new OTP.' };
+    }
+    if (!expectedNorm || normalizeEmail(decoded.email) !== expectedNorm) {
+      return { ok: false, error: 'Verified email does not match the campus admin email.' };
+    }
+    return { ok: true, email: expectedNorm };
+  } catch {
+    return { ok: false, error: 'Malformed email verification token.' };
+  }
 }
 
 export function generateOtpCode(): string {
@@ -189,6 +271,85 @@ export function buildAdminOtpEmail(params: {
   return { subject, html, text };
 }
 
+export function buildRegistrationOtpEmail(params: {
+  otp: string;
+  recipientName?: string;
+  instituteName?: string;
+  expiresMinutes?: number;
+}): { subject: string; html: string; text: string } {
+  const safeOtp = params.otp.replace(/\D/g, '').slice(0, 6);
+  const expiresMinutes = params.expiresMinutes ?? Math.round(ADMIN_OTP_TTL_MS / 60_000);
+  const greetingName = params.recipientName?.trim() || 'Administrator';
+  const campusLabel = params.instituteName?.trim() || 'your new campus';
+
+  const subject = `Verify Your Email for EduNex Campus Setup: ${safeOtp}`;
+  const text = [
+    `Hello ${greetingName},`,
+    '',
+    `Use the verification code below to verify your email and create ${campusLabel} on EduNex:`,
+    '',
+    safeOtp,
+    '',
+    `This code expires in ${expiresMinutes} minutes and can only be used once.`,
+    'If you did not request this campus setup code, you can safely ignore this email.',
+    '',
+    'Sent by EduNex (verify@edunex.pk)',
+  ].join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#FAF8F4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1E293B;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;background-color:#FFFFFF;border:1px solid #E5DFD3;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td style="background-color:#1B4332;padding:24px 28px;color:#FAF8F4;">
+              <div style="font-size:18px;font-weight:700;letter-spacing:-0.01em;">EduNex</div>
+              <div style="font-size:12px;color:#D8E8DF;margin-top:4px;">New Campus Email Verification</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              <p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#1E293B;">
+                Hello ${escapeHtml(greetingName)},
+              </p>
+              <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#526071;">
+                Enter the one-time verification code below to verify your email address and create <strong style="color:#1E293B;">${escapeHtml(campusLabel)}</strong> on EduNex.
+              </p>
+              <div style="background-color:#FAF8F4;border:1px solid #E5DFD3;border-radius:12px;padding:18px 20px;text-align:center;margin:0 0 22px;">
+                <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.28em;color:#1B4332;">
+                  ${escapeHtml(safeOtp)}
+                </div>
+              </div>
+              <p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#526071;">
+                This code expires in <strong style="color:#1E293B;">${expiresMinutes} minutes</strong> and can only be used once.
+              </p>
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#64748B;">
+                If you did not request this code, no action is needed.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px;border-top:1px solid #E5DFD3;font-size:11px;color:#64748B;">
+              EduNex Campus Management Platform · Sent from verify@edunex.pk · Do not share this verification code with anyone.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, html, text };
+}
+
 export async function sendEmailViaResend(params: {
   to: string;
   subject: string;
@@ -250,6 +411,7 @@ export async function prepareAdminOtpChallenge(params: {
   email: string;
   secret: string;
   store: OtpChallengeStore;
+  scope?: OtpChallengeScope;
   now?: number;
   codeOverride?: string;
 }): Promise<
@@ -269,7 +431,7 @@ export async function prepareAdminOtpChallenge(params: {
     }
 > {
   const now = params.now ?? Date.now();
-  const challengeId = computeEmailChallengeId(params.email);
+  const challengeId = computeEmailChallengeId(params.email, params.scope ?? 'login');
   const existing = await params.store.get(challengeId);
 
   if (existing && now - existing.lastSentAt < ADMIN_OTP_RESEND_COOLDOWN_MS) {
@@ -314,6 +476,7 @@ export async function verifyAdminOtpChallenge(params: {
   code: string;
   secret: string;
   store: OtpChallengeStore;
+  scope?: OtpChallengeScope;
   now?: number;
 }): Promise<
   | { ok: true }
@@ -329,7 +492,7 @@ export async function verifyAdminOtpChallenge(params: {
     };
   }
 
-  const challengeId = computeEmailChallengeId(params.email);
+  const challengeId = computeEmailChallengeId(params.email, params.scope ?? 'login');
   const record = await params.store.get(challengeId);
   if (!record) {
     return {

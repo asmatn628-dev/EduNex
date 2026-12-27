@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { signEmailVerificationToken } from '../server/emailOtp.ts';
 import {
   buildNotificationFeed,
   countUnreadNotifications,
@@ -418,6 +419,9 @@ test('Express /api/notifications endpoints require auth, validate URLs, and pers
   process.env.DISABLE_SERVER_LISTEN = 'true';
   process.env.DISABLE_R2 = 'true';
 
+  const testSecret = 'notifications-unit-test-secret-32-ok';
+  process.env.SESSION_SECRET = process.env.SESSION_SECRET || testSecret;
+  const activeSecret = process.env.SESSION_SECRET;
   const { createApiApp } = await import('../server');
   const app = createApiApp();
   const srv = http.createServer(app);
@@ -430,6 +434,7 @@ test('Express /api/notifications endpoints require auth, validate URLs, and pers
     assert.equal(unauth.status, 401);
 
     const suffix = Date.now().toString(36);
+    const adminEmail = `push.${suffix}@example.com`;
     const regRes = await fetch(`http://127.0.0.1:${port}/api/auth/register-institute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -437,7 +442,11 @@ test('Express /api/notifications endpoints require auth, validate URLs, and pers
         instituteName: `Push Test Academy ${suffix}`,
         instituteType: 'School',
         adminName: 'Push Admin',
-        email: `push.${suffix}@example.com`,
+        email: adminEmail,
+        emailVerificationToken: signEmailVerificationToken({
+          email: adminEmail,
+          secret: activeSecret,
+        }),
         phone: `+1555${Math.floor(1000000 + Math.random() * 8999999)}`,
         password: 'PushPassword123!',
       }),

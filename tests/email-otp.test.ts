@@ -5,6 +5,7 @@ import {
   ADMIN_OTP_RESEND_COOLDOWN_MS,
   ADMIN_OTP_TTL_MS,
   buildAdminOtpEmail,
+  buildRegistrationOtpEmail,
   computeEmailChallengeId,
   DEFAULT_RESEND_FROM_EMAIL,
   escapeHtml,
@@ -19,8 +20,10 @@ import {
   type OtpChallengeStore,
   prepareAdminOtpChallenge,
   sendEmailViaResend,
+  signEmailVerificationToken,
   type StoredOtpChallenge,
   verifyAdminOtpChallenge,
+  verifyEmailVerificationToken,
   verifyOtpHash,
 } from '../server/emailOtp.ts';
 import {
@@ -289,4 +292,78 @@ test('public page route resolver maps home, login, register, and legal/info rout
   assert.equal(isLegalOrInfoPage('home'), false);
   assert.equal(isLegalOrInfoPage('plans'), false);
   assert.equal(isLegalOrInfoPage('login'), false);
+});
+
+test('registration email OTP isolates challenge scope and signs email verification tokens securely', async () => {
+  const store = createMemoryOtpStore();
+  const secret = 'registration-otp-secret-key';
+  const email = 'founder@newcampus.edu';
+  const now = 1_750_000_000_000;
+
+  assert.notEqual(
+    computeEmailChallengeId(email, 'login'),
+    computeEmailChallengeId(email, 'register')
+  );
+
+  const issued = await prepareAdminOtpChallenge({
+    email,
+    secret,
+    store,
+    scope: 'register',
+    now,
+    codeOverride: '246810',
+  });
+  assert.equal(issued.ok, true);
+
+  // Login scope cannot verify a registration OTP
+  const wrongScope = await verifyAdminOtpChallenge({
+    email,
+    code: '246810',
+    secret,
+    store,
+    scope: 'login',
+    now: now + 1000,
+  });
+  assert.equal(wrongScope.ok, false);
+
+  // Registration scope verifies and consumes the OTP
+  const okScope = await verifyAdminOtpChallenge({
+    email,
+    code: '246810',
+    secret,
+    store,
+    scope: 'register',
+    now: now + 1000,
+  });
+  assert.equal(okScope.ok, true);
+
+  const mail = buildRegistrationOtpEmail({
+    otp: '246810',
+    recipientName: '<b>Owner</b>',
+    instituteName: 'Crescent & "Star" College',
+    expiresMinutes: 10,
+  });
+  assert.ok(mail.subject.includes('246810'));
+  assert.ok(!mail.html.includes('<b>Owner</b>'));
+  assert.ok(mail.html.includes('&lt;b&gt;Owner&lt;/b&gt;'));
+  assert.ok(mail.html.includes('Crescent &amp; &quot;Star&quot; College'));
+
+  // Signed verification token binds to email and expiry
+  const token = signEmailVerificationToken({ email, secret, now, ttlMs: 60_000 });
+  assert.equal(
+    verifyEmailVerificationToken({ token, expectedEmail: email, secrets: [secret], now: now + 10_000 }).ok,
+    true
+  );
+  assert.equal(
+    verifyEmailVerificationToken({ token, expectedEmail: 'other@newcampus.edu', secrets: [secret], now: now + 10_000 }).ok,
+    false
+  );
+  assert.equal(
+    verifyEmailVerificationToken({ token, expectedEmail: email, secrets: ['wrong-secret'], now: now + 10_000 }).ok,
+    false
+  );
+  assert.equal(
+    verifyEmailVerificationToken({ token, expectedEmail: email, secrets: [secret], now: now + 61_000 }).ok,
+    false
+  );
 });
