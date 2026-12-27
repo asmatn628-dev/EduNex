@@ -2853,7 +2853,7 @@ export default function App() {
 
     if (!pendingGoogleSetup && isLegalOrInfoPage(publicPage)) {
       return (
-        <div key={`page-info-${publicPage}`} className="edunex-page-enter">
+        <div key="page-info-shell">
           <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
             <PublicInfoPage
               page={publicPage}

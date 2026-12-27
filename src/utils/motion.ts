@@ -7,7 +7,7 @@
  */
 
 export const MOTION_TIMINGS = {
-  pageEnterMs: 140,
+  pageEnterMs: 150,
   tabEnterMs: 120,
   popupEnterMs: 135,
   popupBackdropEnterMs: 110,
@@ -17,7 +17,7 @@ export const MOTION_TIMINGS = {
 } as const;
 
 export const MOTION_EASING = {
-  out: 'cubic-bezier(0.16, 1, 0.3, 1)',
+  out: 'cubic-bezier(0.22, 1, 0.36, 1)',
   in: 'cubic-bezier(0.4, 0, 1, 1)',
 } as const;
 

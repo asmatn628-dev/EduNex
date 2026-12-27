@@ -83,13 +83,19 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                 e.preventDefault();
                 onNavigate('home');
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+              className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors ${
                 !esheetActive && activePage === 'home'
-                  ? 'border-[#1B4332] text-[#1B4332]'
-                  : 'border-transparent hover:text-[#1E293B]'
+                  ? 'text-[#1B4332] font-semibold'
+                  : 'hover:text-[#1E293B]'
               }`}
             >
               Home
+              {!esheetActive && activePage === 'home' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator"
+                />
+              )}
             </a>
             <a
               href={PUBLIC_PAGE_PATHS.plans}
@@ -97,25 +103,37 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                 e.preventDefault();
                 onNavigate('plans');
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+              className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors ${
                 !esheetActive && activePage === 'plans'
-                  ? 'border-[#1B4332] text-[#1B4332]'
-                  : 'border-transparent hover:text-[#1E293B]'
+                  ? 'text-[#1B4332] font-semibold'
+                  : 'hover:text-[#1E293B]'
               }`}
             >
               Plans
+              {!esheetActive && activePage === 'plans' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator"
+                />
+              )}
             </a>
             {onOpenEsheets && (
               <button
                 type="button"
                 onClick={onOpenEsheets}
-                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+                className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors cursor-pointer ${
                   esheetActive
-                    ? 'border-[#1B4332] text-[#1B4332]'
-                    : 'border-transparent hover:text-[#1E293B]'
+                    ? 'text-[#1B4332] font-semibold'
+                    : 'hover:text-[#1E293B]'
                 }`}
               >
                 E-Sheets
+                {esheetActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator"
+                  />
+                )}
               </button>
             )}
             <a
@@ -124,13 +142,19 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                 e.preventDefault();
                 onNavigate('about');
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activePage === 'about'
-                  ? 'border-[#1B4332] text-[#1B4332]'
-                  : 'border-transparent hover:text-[#1E293B]'
+              className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors ${
+                !esheetActive && activePage === 'about'
+                  ? 'text-[#1B4332] font-semibold'
+                  : 'hover:text-[#1E293B]'
               }`}
             >
               About
+              {!esheetActive && activePage === 'about' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator"
+                />
+              )}
             </a>
             <a
               href={PUBLIC_PAGE_PATHS.privacy}
@@ -138,13 +162,19 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                 e.preventDefault();
                 onNavigate('privacy');
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activePage === 'privacy'
-                  ? 'border-[#1B4332] text-[#1B4332]'
-                  : 'border-transparent hover:text-[#1E293B]'
+              className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors ${
+                !esheetActive && activePage === 'privacy'
+                  ? 'text-[#1B4332] font-semibold'
+                  : 'hover:text-[#1E293B]'
               }`}
             >
               Privacy
+              {!esheetActive && activePage === 'privacy' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator"
+                />
+              )}
             </a>
             <a
               href={PUBLIC_PAGE_PATHS.terms}
@@ -152,13 +182,19 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
                 e.preventDefault();
                 onNavigate('terms');
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activePage === 'terms'
-                  ? 'border-[#1B4332] text-[#1B4332]'
-                  : 'border-transparent hover:text-[#1E293B]'
+              className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors ${
+                !esheetActive && activePage === 'terms'
+                  ? 'text-[#1B4332] font-semibold'
+                  : 'hover:text-[#1E293B]'
               }`}
             >
               Terms
+              {!esheetActive && activePage === 'terms' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator"
+                />
+              )}
             </a>
           </nav>
 
@@ -651,18 +687,20 @@ export const PublicInfoPage: React.FC<PublicInfoPageProps> = ({
               <span>Back to EduNex Home</span>
             </button>
 
-            <p className="text-xs font-semibold tracking-wide uppercase text-[#1B4332]">
-              {copy.eyebrow}
-            </p>
-            <h1 className="mt-3 font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#1E293B] leading-tight text-balance">
-              {copy.title}
-            </h1>
-            <p className="mt-4 text-base sm:text-lg text-[#526071] leading-relaxed max-w-2xl">
-              {copy.lead}
-            </p>
-            <p className="mt-5 text-xs text-[#64748B]">
-              Last updated: {LAST_UPDATED}
-            </p>
+            <div key={`info-hero-${page}`} className="edunex-page-enter">
+              <p className="text-xs font-semibold tracking-wide uppercase text-[#1B4332]">
+                {copy.eyebrow}
+              </p>
+              <h1 className="mt-3 font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#1E293B] leading-tight text-balance">
+                {copy.title}
+              </h1>
+              <p className="mt-4 text-base sm:text-lg text-[#526071] leading-relaxed max-w-2xl">
+                {copy.lead}
+              </p>
+              <p className="mt-5 text-xs text-[#64748B]">
+                Last updated: {LAST_UPDATED}
+              </p>
+            </div>
           </div>
         </section>
 
@@ -682,12 +720,18 @@ export const PublicInfoPage: React.FC<PublicInfoPageProps> = ({
                       e.preventDefault();
                       onNavigate(item.id);
                     }}
-                    className={`block py-1.5 text-sm transition-colors ${
+                    className={`relative block py-1.5 text-sm transition-colors ${
                       isActive
-                        ? 'text-[#1B4332] font-semibold'
-                        : 'text-[#526071] hover:text-[#1E293B]'
+                        ? 'text-[#1B4332] font-semibold pl-3'
+                        : 'text-[#526071] hover:text-[#1E293B] pl-0 hover:pl-1.5'
                     }`}
                   >
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-[#1B4332] animate-nav-indicator"
+                      />
+                    )}
                     {item.label}
                   </a>
                 );
@@ -695,9 +739,13 @@ export const PublicInfoPage: React.FC<PublicInfoPageProps> = ({
             </div>
           </aside>
 
-          <article className="lg:col-span-9 space-y-10">
-            {copy.sections.map((section) => (
-              <div key={section.heading} className="space-y-3 border-b border-[#E5DFD3] pb-8 last:border-b-0">
+          <article key={`info-article-${page}`} className="lg:col-span-9 space-y-10 edunex-page-enter">
+            {copy.sections.map((section, idx) => (
+              <div
+                key={section.heading}
+                className="space-y-3 border-b border-[#E5DFD3] pb-8 last:border-b-0 animate-stagger"
+                style={{ '--stagger-index': Math.min(idx, 4) } as React.CSSProperties}
+              >
                 <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#1E293B]">
                   {section.heading}
                 </h2>
