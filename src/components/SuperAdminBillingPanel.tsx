@@ -1269,13 +1269,13 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
       {/* Proof Preview Modal */}
       {proofRequest && (
         <div
-          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-popup-backdrop-in"
           onClick={closeProofViewer}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="w-full max-w-2xl rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden"
+            className="w-full max-w-2xl rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden animate-popup-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-[#E5DFD3] flex items-center justify-between gap-2">
@@ -1350,14 +1350,14 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
       {/* Reject Reason Modal */}
       {rejectTarget && (
         <div
-          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-popup-backdrop-in"
           onClick={() => setRejectTarget(null)}
           role="dialog"
           aria-modal="true"
         >
           <form
             onSubmit={(e) => void handleRejectSubmit(e)}
-            className="w-full max-w-md rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl p-5 space-y-4"
+            className="w-full max-w-md rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl p-5 space-y-4 animate-popup-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1412,14 +1412,14 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
       {/* Institute Manual Override Modal */}
       {overrideTarget && (
         <div
-          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-popup-backdrop-in"
           onClick={() => setOverrideTarget(null)}
           role="dialog"
           aria-modal="true"
         >
           <form
             onSubmit={(e) => void handleSaveOverride(e)}
-            className="w-full max-w-lg rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl p-5 space-y-4"
+            className="w-full max-w-lg rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl p-5 space-y-4 animate-popup-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1556,13 +1556,13 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
       {/* Institute Major Data Inspector Modal */}
       {detailsTarget && (
         <div
-          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-popup-backdrop-in"
           onClick={() => setDetailsTarget(null)}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden"
+            className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden animate-popup-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-[#E5DFD3] flex items-center justify-between gap-3">

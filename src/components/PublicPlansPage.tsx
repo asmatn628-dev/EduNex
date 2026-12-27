@@ -280,7 +280,10 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                 </div>
 
                 <div className="lg:border-l lg:border-[#E5DFD3] lg:pl-6 flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center justify-between gap-4 shrink-0">
-                  <div>
+                  <div
+                    key={`estimate-${selectedPlanId}-${billingCycle}`}
+                    className="edunex-tab-enter"
+                  >
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
                       Selected estimate
                     </div>

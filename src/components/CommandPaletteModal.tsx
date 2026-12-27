@@ -53,7 +53,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const { mounted, backdropClass, panelClass } = useAnimatedPresence(open, 150, 'command');
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(open, undefined, 'command');
   useBodyScrollLock(mounted);
   useSystemBack(open, onClose, 55);
 

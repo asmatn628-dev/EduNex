@@ -1090,7 +1090,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
 
       {/* VIEW 1: BY FAMILY (Inline Sibling Ledger View) */}
       {!isSingleStudentPortal && viewMode === 'families' && (
-        <div className="space-y-4">
+        <div key="fees-view-families" className="space-y-4 edunex-tab-enter">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative w-full sm:w-80">
               <Search className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1261,7 +1261,10 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
 
       {/* VIEW 2: BY CLASS / SECTION SUMMARY */}
       {!isSingleStudentPortal && viewMode === 'classes' && (
-        <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
+        <div
+          key="fees-view-classes"
+          className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden edunex-tab-enter"
+        >
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -1355,7 +1358,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
 
       {/* VIEW 3: INVOICES LEDGER (Default + Student/Parent Portal) */}
       {(isSingleStudentPortal || viewMode === 'invoices') && (
-        <div className="space-y-3">
+        <div key="fees-view-invoices" className="space-y-3 edunex-tab-enter">
           {/* Filters & Sorting Strip */}
           <div className="flex flex-wrap items-center gap-2.5">
             {isSingleStudentPortal ? (

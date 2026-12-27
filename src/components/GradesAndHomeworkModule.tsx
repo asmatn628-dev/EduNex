@@ -1663,17 +1663,19 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       )}
 
       {subTab === 'marksheets' && canEdit && (
-        <MarkSheetsTab
-          bundle={bundle}
-          token={token}
-          resolvedTests={resolvedTests}
-          initialClassId={selectedClassId}
-          onSaveBatchGrades={onSaveBatchGrades}
-          onSaveClassTestAndGrades={onSaveClassTestAndGrades}
-          onNotify={(msg) => setTestNotice(msg)}
-          onAiScanCreditsChange={onAiScanCreditsChange}
-          onOpenBilling={onOpenBilling}
-        />
+        <div key="subtab-marksheets" className="edunex-tab-enter">
+          <MarkSheetsTab
+            bundle={bundle}
+            token={token}
+            resolvedTests={resolvedTests}
+            initialClassId={selectedClassId}
+            onSaveBatchGrades={onSaveBatchGrades}
+            onSaveClassTestAndGrades={onSaveClassTestAndGrades}
+            onNotify={(msg) => setTestNotice(msg)}
+            onAiScanCreditsChange={onAiScanCreditsChange}
+            onOpenBilling={onOpenBilling}
+          />
+        </div>
       )}
 
       {testNotice && (
@@ -2323,7 +2325,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* SUBTAB 1: Class Tests, Report Cards & Section Standings */}
       {subTab === 'tests' && (
-        <div key="subtab-tests" className="space-y-6 animate-view-enter">
+        <div key="subtab-tests" className="space-y-6 edunex-tab-enter">
           {/* View Switcher inside Class Tests */}
           <div className="inline-flex items-center gap-1 p-1 bg-[#F3EFE6] rounded-xl">
             {(
@@ -2466,7 +2468,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* SUBTAB 2: Standalone Grade Entries */}
       {subTab === 'grades' && (
-        <div key="subtab-grades" className="space-y-6 animate-view-enter">
+        <div key="subtab-grades" className="space-y-6 edunex-tab-enter">
           <div className="bg-white rounded-2xl border border-[#E5DFD3] overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -3202,7 +3204,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* Class Tests List & Section Standings */}
       {subTab === 'tests' && testViewSection !== 'cards' && (
-        <div key={`tests-panel-${testViewSection}`} className="space-y-6 animate-subview-enter">
+        <div key={`tests-panel-${testViewSection}`} className="space-y-6 edunex-tab-enter">
           {testViewSection === 'list' && (
             <>
           {/* Summary KPI Strip */}
@@ -3820,7 +3822,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
 
       {/* SUBTAB 3: Homework Assignments */}
       {subTab === 'homework' && (
-        <div key="subtab-homework" className="space-y-4 animate-view-enter">
+        <div key="subtab-homework" className="space-y-4 edunex-tab-enter">
           <FormModal
             isOpen={showAddHw && canEdit}
             onClose={() => {

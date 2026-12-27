@@ -417,8 +417,9 @@ export default function App() {
   const dispatchedTagTimestampsRef = useRef<Map<string, number>>(new Map());
 
   const mobileMenuAnim = useAnimatedPresence(mobileMenuOpen);
+  const pendingPopoverAnim = useAnimatedPresence(pendingPopoverOpen);
   const toastAnim = useAnimatedPresence(Boolean(toastMessage));
-  useBodyScrollLock(mobileMenuOpen || pendingPopoverOpen);
+  useBodyScrollLock(mobileMenuOpen || pendingPopoverAnim.mounted);
 
   const navigateToTab = useCallback((nextTab: NavTab, options?: { resetHistory?: boolean }) => {
     if (options?.resetHistory) {
@@ -2801,64 +2802,75 @@ export default function App() {
 
   if (showPublicEsheet) {
     return (
-      <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-        <PublicEsheetPage
-          isAuthenticated={Boolean(token && user)}
-          activeInstitute={bundle?.institute ?? null}
-          authToken={token}
-          onNavigate={navigatePublicPage}
-          onGoToPortal={(mode) => {
-            if (token && user) {
-              closePublicEsheet();
-            } else {
-              navigatePublicPage(mode === 'create' ? 'create' : 'login');
-            }
-          }}
-        />
-      </Suspense>
+      <div key="page-esheet" className="edunex-page-enter">
+        <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+          <PublicEsheetPage
+            isAuthenticated={Boolean(token && user)}
+            activeInstitute={bundle?.institute ?? null}
+            authToken={token}
+            onNavigate={navigatePublicPage}
+            onGoToPortal={(mode) => {
+              if (token && user) {
+                closePublicEsheet();
+              } else {
+                navigatePublicPage(mode === 'create' ? 'create' : 'login');
+              }
+            }}
+          />
+        </Suspense>
+      </div>
     );
   }
 
   if (!token || !user) {
     if (!pendingGoogleSetup && publicPage === 'home') {
       return (
-        <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <PublicHomePage
-            onNavigate={navigatePublicPage}
-            onOpenEsheets={openPublicEsheet}
-            isOnline={isOnline}
-          />
-        </Suspense>
+        <div key="page-home" className="edunex-page-enter">
+          <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+            <PublicHomePage
+              onNavigate={navigatePublicPage}
+              onOpenEsheets={openPublicEsheet}
+              isOnline={isOnline}
+            />
+          </Suspense>
+        </div>
       );
     }
 
     if (!pendingGoogleSetup && publicPage === 'plans') {
       return (
-        <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <PublicPlansPage
-            onNavigate={navigatePublicPage}
-            onOpenEsheets={openPublicEsheet}
-            isOnline={isOnline}
-          />
-        </Suspense>
+        <div key="page-plans" className="edunex-page-enter">
+          <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+            <PublicPlansPage
+              onNavigate={navigatePublicPage}
+              onOpenEsheets={openPublicEsheet}
+              isOnline={isOnline}
+            />
+          </Suspense>
+        </div>
       );
     }
 
     if (!pendingGoogleSetup && isLegalOrInfoPage(publicPage)) {
       return (
-        <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
-          <PublicInfoPage
-            page={publicPage}
-            onNavigate={navigatePublicPage}
-            onOpenEsheets={openPublicEsheet}
-            isOnline={isOnline}
-          />
-        </Suspense>
+        <div key={`page-info-${publicPage}`} className="edunex-page-enter">
+          <Suspense fallback={<div className="min-h-screen bg-[#FAF8F4]" />}>
+            <PublicInfoPage
+              page={publicPage}
+              onNavigate={navigatePublicPage}
+              onOpenEsheets={openPublicEsheet}
+              isOnline={isOnline}
+            />
+          </Suspense>
+        </div>
       );
     }
 
     return (
-      <div key="auth-gate">
+      <div
+        key={`page-auth-${publicPage === 'create' ? 'create' : 'login'}`}
+        className="edunex-page-enter"
+      >
         <AuthGate
           initialMode={publicPage === 'create' ? 'create' : 'login'}
           initialRole={preferredLoginRole}
@@ -3570,11 +3582,11 @@ export default function App() {
                 </button>
               </div>
 
-              {pendingPopoverOpen &&
+              {pendingPopoverAnim.mounted &&
                 typeof document !== 'undefined' &&
                 createPortal(
                   <div
-                    className="fixed inset-0 z-[65] bg-slate-900/20 sm:bg-transparent no-print"
+                    className={`fixed inset-0 z-[65] bg-slate-900/20 sm:bg-transparent no-print ${pendingPopoverAnim.backdropClass}`}
                     onClick={() => setPendingPopoverOpen(false)}
                   >
                     <div
@@ -3593,7 +3605,7 @@ export default function App() {
                             }
                           : undefined
                       }
-                      className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 lg:right-8 sm:w-[336px] max-h-[min(460px,calc(100dvh-5.5rem))] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden animate-popup-in"
+                      className={`fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 lg:right-8 sm:w-[336px] max-h-[min(460px,calc(100dvh-5.5rem))] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden ${pendingPopoverAnim.panelClass}`}
                     >
                       <div className="px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2 shrink-0">
                         <div className="min-w-0 flex-1">
@@ -3824,7 +3836,7 @@ export default function App() {
 
         {/* Main Scroll Viewport */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          <div key={`${activeTab}:${effectiveRole}`} className="animate-view-enter">
+          <div key={`${activeTab}:${effectiveRole}`} className="edunex-tab-enter">
             {activeTab === 'overview' && (
               <DashboardOverview
                 bundle={activeWorkspaceBundle || bundle}

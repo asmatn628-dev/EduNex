@@ -54,7 +54,9 @@
   input,
   select,
   textarea {
-    transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+    transition: border-color 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   input:focus,
@@ -65,11 +67,11 @@
 
   button,
   a[href] {
-    transition: background-color 150ms ease,
-      border-color 150ms ease,
-      color 150ms ease,
-      opacity 150ms ease,
-      box-shadow 150ms ease;
+    transition: background-color 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   button:not(:disabled):active {
@@ -173,7 +175,7 @@
 @keyframes commandIn {
   from {
     opacity: 0;
-    transform: translate3d(0, -10px, 0) scale(0.975);
+    transform: translate3d(0, -8px, 0) scale(0.98);
   }
   to {
     opacity: 1;
@@ -188,7 +190,7 @@
   }
   to {
     opacity: 0;
-    transform: translate3d(0, -8px, 0) scale(0.975);
+    transform: translate3d(0, -6px, 0) scale(0.98);
   }
 }
 
@@ -213,7 +215,7 @@
 @keyframes popupIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 8px, 0) scale(0.97);
+    transform: translate3d(0, 6px, 0) scale(0.98);
   }
   to {
     opacity: 1;
@@ -228,81 +230,82 @@
   }
   to {
     opacity: 0;
-    transform: translate3d(0, 6px, 0) scale(0.97);
+    transform: translate3d(0, 4px, 0) scale(0.982);
   }
 }
 
+/* 1. Unified Page Transition (routes & top-level views) */
+.edunex-page-enter,
 .animate-view-enter {
-  animation: fadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: fadeSlideUp 140ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
+/* 2. Unified Tab Transition (portal modules, segmented controls & sub-tabs) */
+.edunex-tab-enter,
 .animate-subview-enter {
-  animation: subviewEnter 160ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: subviewEnter 120ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-slide-down {
-  animation: slideDownEnter 160ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: slideDownEnter 120ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-card-swap {
-  animation: cardSwap 190ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: cardSwap 135ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-stagger {
-  animation: subviewEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-  animation-delay: calc(var(--stagger-index, 0) * 35ms);
+  animation: subviewEnter 135ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation-delay: calc(var(--stagger-index, 0) * 25ms);
 }
 
 .animate-nav-indicator {
-  animation: navIndicatorIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: navIndicatorIn 110ms cubic-bezier(0.16, 1, 0.3, 1) both;
   transform-origin: center;
 }
 
+/* 3. Unified Pop-up Transitions (modals, drawers, popovers, command palette, toasts) */
 .animate-command-in {
-  animation: commandIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: transform, opacity;
+  animation: commandIn 135ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-command-out {
-  animation: commandOut 140ms cubic-bezier(0.4, 0, 1, 1) both;
-  will-change: transform, opacity;
+  animation: commandOut 100ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 .animate-popup-backdrop-in {
-  animation: popupBackdropIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: popupBackdropIn 110ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-popup-backdrop-out {
-  animation: popupBackdropOut 140ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: popupBackdropOut 100ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 .animate-popup-in {
-  animation: popupIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: transform, opacity;
+  animation: popupIn 135ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-popup-out {
-  animation: popupOut 140ms cubic-bezier(0.4, 0, 1, 1) both;
-  will-change: transform, opacity;
+  animation: popupOut 100ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 /* Unified legacy aliases so every popup shares identical motion */
 .animate-fade-in {
-  animation: popupBackdropIn 160ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: subviewEnter 120ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-scale-in {
-  animation: popupIn 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: popupIn 135ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-drawer-up {
-  animation: popupIn 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: popupIn 135ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .card-interactive {
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 180ms ease,
-    background-color 180ms ease;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .card-interactive:hover {
@@ -542,6 +545,8 @@
     transform: none !important;
   }
 
+  .edunex-page-enter,
+  .edunex-tab-enter,
   .animate-view-enter,
   .animate-subview-enter,
   .animate-slide-down,

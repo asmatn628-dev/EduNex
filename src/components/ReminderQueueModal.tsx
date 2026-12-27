@@ -15,6 +15,7 @@ import {
   type ReminderCategory,
   type ReminderQueueItem,
 } from '../utils/reminders';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 
 interface ReminderQueueModalProps {
   open: boolean;
@@ -60,6 +61,8 @@ export const ReminderQueueModal: React.FC<ReminderQueueModalProps> = ({
   const [sentIds, setSentIds] = useState<Set<string>>(() => loadSentIds(storageKey));
   const [view, setView] = useState<'pending' | 'sent'>('pending');
   const [copiedDigest, setCopiedDigest] = useState(false);
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
+  useBodyScrollLock(mounted);
 
   useEffect(() => {
     if (open) {
@@ -126,11 +129,11 @@ export const ReminderQueueModal: React.FC<ReminderQueueModalProps> = ({
     window.setTimeout(() => setCopiedDigest(false), 1800);
   };
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!mounted || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] ${backdropClass}`}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -138,7 +141,9 @@ export const ReminderQueueModal: React.FC<ReminderQueueModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl max-h-[88dvh] bg-[#FAF8F4] rounded-2xl border border-[#E5DFD3] shadow-2xl flex flex-col overflow-hidden">
+      <div
+        className={`w-full max-w-2xl max-h-[88dvh] bg-[#FAF8F4] rounded-2xl border border-[#E5DFD3] shadow-2xl flex flex-col overflow-hidden ${panelClass}`}
+      >
         <div className="px-6 py-4 bg-white border-b border-[#E5DFD3] flex items-start justify-between gap-4">
           <div className="min-w-0">
             <h2 className="font-display text-lg font-semibold text-[#1E293B] truncate">
@@ -209,7 +214,10 @@ export const ReminderQueueModal: React.FC<ReminderQueueModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-3">
+        <div
+          key={`reminder-view-${view}`}
+          className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-3 edunex-tab-enter"
+        >
           {visibleItems.length === 0 ? (
             <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-2">
               <CheckCircle2 className="w-8 h-8 text-[#1B4332] mx-auto opacity-75" />

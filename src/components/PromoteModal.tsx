@@ -340,7 +340,7 @@ export const PromoteModal: React.FC<PromoteModalProps> = ({
 
         {/* ==================== STUDENTS BULK PROMOTE ==================== */}
         {activeTab === 'students' && (
-          <div className="space-y-4">
+          <div key="promote-tab-students" className="space-y-4 edunex-tab-enter">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-medium text-[#526071] mb-1">
@@ -522,7 +522,7 @@ export const PromoteModal: React.FC<PromoteModalProps> = ({
 
         {/* ==================== SECTIONS BULK PROMOTE ==================== */}
         {activeTab === 'sections' && (
-          <div className="space-y-4">
+          <div key="promote-tab-sections" className="space-y-4 edunex-tab-enter">
             <div className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl">
               <button
                 type="button"
@@ -717,7 +717,7 @@ export const PromoteModal: React.FC<PromoteModalProps> = ({
 
         {/* ==================== CLASSES BULK PROMOTE ==================== */}
         {activeTab === 'classes' && (
-          <div className="space-y-4">
+          <div key="promote-tab-classes" className="space-y-4 edunex-tab-enter">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
               <div>
                 <label className="block text-xs font-medium text-[#526071] mb-1">

@@ -316,7 +316,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const recentGrades = (isPortalRole ? focusStudentGrades : bundle.grades).slice(0, 6);
 
   return (
-    <div className="space-y-6 animate-view-enter">
+    <div className="space-y-6">
       {/* Header Banner */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>

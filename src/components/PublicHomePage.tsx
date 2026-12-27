@@ -405,7 +405,7 @@ const InteractiveWorkspacePreview: React.FC<{
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Left summary column */}
           <div className="lg:col-span-4 flex flex-col justify-between gap-6 py-2">
-            <div className="space-y-4">
+            <div key={`role-summary-${activeRole}`} className="space-y-4 edunex-tab-enter">
               <div className="space-y-1.5">
                 <h3 className="font-display text-2xl font-semibold text-[#142E22]">
                   {activeMeta.title}
@@ -455,7 +455,10 @@ const InteractiveWorkspacePreview: React.FC<{
             </div>
 
             {/* Role-specific workspace interior */}
-            <div className="p-5 sm:p-6 flex-1 space-y-5">
+            <div
+              key={`role-interior-${activeRole}`}
+              className="p-5 sm:p-6 flex-1 space-y-5 edunex-tab-enter"
+            >
               {activeRole === 'admin' && (
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

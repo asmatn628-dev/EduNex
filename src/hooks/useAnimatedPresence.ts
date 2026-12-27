@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
+import {
+  getPopupPresenceClasses,
+  MOTION_TIMINGS,
+  type PopupPresenceVariant,
+} from '../utils/motion';
 
 export function useAnimatedPresence(
   open: boolean,
-  exitDurationMs = 150,
-  variant: 'popup' | 'command' = 'popup'
+  exitDurationMs: number = MOTION_TIMINGS.popupExitMs,
+  variant: PopupPresenceVariant = 'popup'
 ) {
   const [mounted, setMounted] = useState(open);
   const [state, setState] = useState<'enter' | 'exit'>(open ? 'enter' : 'exit');
@@ -37,16 +42,16 @@ export function useAnimatedPresence(
 
   const effectiveMounted = open || mounted;
   const effectiveState = open ? 'enter' : state;
-
-  const panelEnter = variant === 'command' ? 'animate-command-in' : 'animate-popup-in';
-  const panelExit = variant === 'command' ? 'animate-command-out' : 'animate-popup-out';
+  const { backdropClass, panelClass } = getPopupPresenceClasses(
+    effectiveState,
+    variant
+  );
 
   return {
     mounted: effectiveMounted,
     state: effectiveState,
-    backdropClass:
-      effectiveState === 'enter' ? 'animate-popup-backdrop-in' : 'animate-popup-backdrop-out',
-    panelClass: effectiveState === 'enter' ? panelEnter : panelExit,
+    backdropClass,
+    panelClass,
   };
 }
 

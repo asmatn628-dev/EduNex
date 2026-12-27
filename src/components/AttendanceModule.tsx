@@ -522,7 +522,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       </div>
 
       {subTab === 'rollcall' && (
-        <div key="subtab-rollcall" className="space-y-6 animate-view-enter">
+        <div key="subtab-rollcall" className="space-y-6 edunex-tab-enter">
           {/* Interactive Section Attendance Filter Cards (Admin/Teacher) */}
           {canEdit && classSummaries.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -1014,7 +1014,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
       {/* SUBTAB 2: Student Leave Requests */}
       {subTab === 'leaves' && (
-        <div key="subtab-leaves" className="space-y-5 animate-view-enter">
+        <div key="subtab-leaves" className="space-y-5 edunex-tab-enter">
           <FormModal
             isOpen={showLeaveForm && Boolean(onSubmitLeave)}
             onClose={() => setShowLeaveForm(false)}
@@ -1239,7 +1239,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         };
 
         return (
-          <div key="subtab-myattendance" className="space-y-5 animate-view-enter">
+          <div key="subtab-myattendance" className="space-y-5 edunex-tab-enter">
             <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>

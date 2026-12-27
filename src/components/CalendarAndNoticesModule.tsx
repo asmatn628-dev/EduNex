@@ -533,7 +533,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 
       {/* ==================== CALENDAR & NOTICES ==================== */}
       {subTab === 'calendar' && (
-        <div key="subtab-calendar" className="space-y-6 animate-view-enter">
+        <div key="subtab-calendar" className="space-y-6 edunex-tab-enter">
           <FormModal
             isOpen={showAddEvent && canEdit}
             onClose={() => {
@@ -1003,7 +1003,7 @@ export const CalendarAndNoticesModule: React.FC<CalendarAndNoticesModuleProps> =
 
       {/* ==================== WEEKLY CLASS TIMETABLE ==================== */}
       {subTab === 'timetable' && (
-        <div key="subtab-timetable" className="space-y-5 animate-view-enter">
+        <div key="subtab-timetable" className="space-y-5 edunex-tab-enter">
           <FormModal
             isOpen={showTtForm && canManageTimetable && canSaveTimetable}
             onClose={() => {

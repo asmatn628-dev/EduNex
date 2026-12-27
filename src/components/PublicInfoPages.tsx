@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { EduNexLogo } from './EduNexLogo';
 import { PWAInstallButton } from './PWAInstallButton';
-import { useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
 import {
   PUBLIC_INFO_NAV,
@@ -36,8 +36,9 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
   isOnline = true,
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const mobileNavAnim = useAnimatedPresence(mobileNavOpen);
 
-  useBodyScrollLock(mobileNavOpen);
+  useBodyScrollLock(mobileNavAnim.mounted);
   useSystemBack(mobileNavOpen, () => setMobileNavOpen(false), 54);
 
   useEffect(() => {
@@ -212,11 +213,11 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
         </div>
       </header>
 
-      {mobileNavOpen &&
+      {mobileNavAnim.mounted &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[65] bg-slate-900/35 backdrop-blur-xs lg:hidden"
+            className={`fixed inset-0 z-[65] bg-slate-900/35 backdrop-blur-xs lg:hidden ${mobileNavAnim.backdropClass}`}
             onClick={() => setMobileNavOpen(false)}
           >
             <nav
@@ -224,7 +225,7 @@ export const PublicSiteHeader: React.FC<PublicHeaderProps> = ({
               aria-modal="true"
               aria-label="Mobile site navigation"
               onClick={(e) => e.stopPropagation()}
-              className="fixed inset-x-3 top-[4.5rem] rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 shadow-2xl max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain space-y-3 animate-popup-in"
+              className={`fixed inset-x-3 top-[4.5rem] rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 shadow-2xl max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain space-y-3 ${mobileNavAnim.panelClass}`}
             >
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E5DFD3]">
                 <EduNexLogo size="xs" wordmarkClassName="text-base" />
@@ -511,7 +512,7 @@ const PAGE_COPY: Record<
       {
         heading: '3. Email OTP & authentication security',
         paragraphs: [
-          'When an administrator requests an email verification code (OTP), the code is sent from verify@edunex.pk solely to complete sign-in. Verification codes are never stored in plain text — only short-lived cryptographic HMAC hashes with strict attempt limits and automatic expiration after 10 minutes.',
+          'When a user requests an email verification code (OTP), the code is sent from verify@edunex.pk solely to verify new campus setup or password resets. Verification codes are never stored in plain text — only short-lived cryptographic HMAC hashes with strict attempt limits and automatic expiration after 10 minutes.',
           'Passwords are stored using salted cryptographic hashing. Sessions use signed tokens and HttpOnly cookies with SameSite protection.',
         ],
       },

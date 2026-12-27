@@ -29,7 +29,7 @@ import type {
 } from '../utils/notificationFeed';
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationFeed';
 import { computeHeaderPopoverPosition, type HeaderPopoverPosition } from '../utils/popoverPosition';
-import { useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
 
 interface NotificationCenterButtonProps {
@@ -154,7 +154,8 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
   const prefs = preferences ?? DEFAULT_NOTIFICATION_PREFERENCES;
   const mutedSet = useMemo(() => new Set(prefs.mutedCategories), [prefs.mutedCategories]);
 
-  useBodyScrollLock(open);
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(open);
+  useBodyScrollLock(mounted);
   useSystemBack(open, () => setOpen(false), 52);
 
   const syncPosition = useCallback(() => {
@@ -395,11 +396,11 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
         )}
       </button>
 
-      {open &&
+      {mounted &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[65] bg-slate-900/20 sm:bg-transparent no-print"
+            className={`fixed inset-0 z-[65] bg-slate-900/20 sm:bg-transparent no-print ${backdropClass}`}
             onClick={() => setOpen(false)}
           >
             <div
@@ -418,7 +419,7 @@ export const NotificationCenterButton: React.FC<NotificationCenterButtonProps> =
                     }
                   : undefined
               }
-              className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 lg:right-8 sm:w-[420px] max-h-[min(640px,calc(100dvh-5.5rem))] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden animate-popup-in"
+              className={`fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 lg:right-8 sm:w-[420px] max-h-[min(640px,calc(100dvh-5.5rem))] flex flex-col rounded-2xl border border-[#E5DFD3] bg-white shadow-2xl overflow-hidden ${panelClass}`}
             >
               {/* Header */}
               <div className="px-3.5 sm:px-4 py-3 border-b border-[#E5DFD3] bg-[#FAF8F4] flex items-center justify-between gap-2 shrink-0">

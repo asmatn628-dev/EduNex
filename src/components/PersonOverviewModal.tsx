@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -38,7 +38,7 @@ import {
   buildTeacherTempPassword,
   extractClassToken,
 } from '../utils/credentials';
-import { useBodyScrollLock } from '../hooks/useAnimatedPresence';
+import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
 import { getGuardianRelationLabel } from '../utils/studentIdentity';
 import { formatAttendanceStatusLabel } from '../utils/leaveAttendance';
@@ -95,16 +95,24 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState<string | null>(null);
 
-  useBodyScrollLock(Boolean(target));
-  useSystemBack(Boolean(target), onClose, 52);
+  const lastTargetRef = useRef<OverviewTarget | null>(target);
+  if (target) {
+    lastTargetRef.current = target;
+  }
+  const activeTarget = target ?? lastTargetRef.current;
+
+  const isOpen = Boolean(target);
+  const { mounted, backdropClass, panelClass } = useAnimatedPresence(isOpen);
+  useBodyScrollLock(mounted);
+  useSystemBack(isOpen, onClose, 52);
 
   const student =
-    target?.kind === 'student'
-      ? bundle.students.find((s) => s.id === target.id) ?? null
+    activeTarget?.kind === 'student'
+      ? bundle.students.find((s) => s.id === activeTarget.id) ?? null
       : null;
   const teacher =
-    target?.kind === 'teacher'
-      ? bundle.teachers.find((t) => t.id === target.id) ?? null
+    activeTarget?.kind === 'teacher'
+      ? bundle.teachers.find((t) => t.id === activeTarget.id) ?? null
       : null;
 
   const studentClass = useMemo(
@@ -172,7 +180,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
     ]
   );
 
-  if (!target || (!student && !teacher)) return null;
+  if (!mounted || !activeTarget || (!student && !teacher)) return null;
 
   const isAdmin = userRole === 'admin';
   const canManageAcademics = userRole === 'admin' || userRole === 'teacher';
@@ -393,7 +401,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="space-y-5 px-5 py-5">
+        <div key={`stu-tab-${activeTab}`} className="space-y-5 px-5 py-5 edunex-tab-enter">
           {activeTab === 'overview' && (
             <>
               {/* KPI Strip */}
@@ -1102,7 +1110,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="space-y-5 px-5 py-5">
+        <div key={`tch-tab-${activeTab}`} className="space-y-5 px-5 py-5 edunex-tab-enter">
           {activeTab === 'overview' && (
             <>
               {/* KPI Strip */}
@@ -1526,13 +1534,13 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[2px] ${backdropClass}`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
     >
       <div
-        className="h-full w-full max-w-2xl overflow-y-auto bg-[#FAF8F4] shadow-2xl"
+        className={`h-full w-full max-w-2xl overflow-y-auto bg-[#FAF8F4] shadow-2xl ${panelClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         {student ? renderStudentContent(student) : teacher ? renderTeacherContent(teacher) : null}

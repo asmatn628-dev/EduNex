@@ -114,8 +114,8 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     heroSummary:
       'Full institutional oversight: configure classes and sections, onboard teachers and students, manage fee ledgers, and run faculty payroll.',
     steps: [
-      'Sign in quickly with a 6-digit Email OTP, or switch to Email / Phone & Password anytime.',
-      'Co-administrators added inside Manage Campus can sign in with their registered email OTP, email, or phone number.',
+      'Sign in using your registered email address or phone number and password, or continue with Google.',
+      'Co-administrators added inside Manage Campus can sign in with their registered email or phone number.',
       'Multiple schools linked to the same account open a campus selector right after verification.',
     ],
     policyNote:
@@ -247,7 +247,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     initialGoogleProfile ? 'create' : initialMode
   );
   const [loginRole, setLoginRole] = useState<UserRole>(initialRole);
-  const [adminLoginMethod, setAdminLoginMethod] = useState<'otp' | 'password'>('otp');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -258,17 +257,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [selectingInstituteId, setSelectingInstituteId] = useState<string | null>(null);
   const [showMobileFormula, setShowMobileFormula] = useState(false);
   const instNameInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Admin Email OTP login state
-  const [otpEmail, setOtpEmail] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpStage, setOtpStage] = useState<'email' | 'code'>('email');
-  const [otpMaskedEmail, setOtpMaskedEmail] = useState('');
-  const [otpInfoMessage, setOtpInfoMessage] = useState<string | null>(null);
-  const [otpCooldown, setOtpCooldown] = useState(0);
-  const [otpSending, setOtpSending] = useState(false);
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const otpCodeInputRef = useRef<HTMLInputElement | null>(null);
 
   // Login form state
   const [identifier, setIdentifier] = useState('');
@@ -355,19 +343,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   }, [initialRole]);
 
   useEffect(() => {
-    if (otpCooldown <= 0) return;
-    const timer = window.setTimeout(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
-    return () => window.clearTimeout(timer);
-  }, [otpCooldown]);
-
-  useEffect(() => {
-    if (otpStage === 'code' && adminLoginMethod === 'otp' && loginRole === 'admin') {
-      const timer = window.setTimeout(() => otpCodeInputRef.current?.focus(), 80);
-      return () => window.clearTimeout(timer);
-    }
-  }, [otpStage, adminLoginMethod, loginRole]);
-
-  useEffect(() => {
     if (regOtpCooldown <= 0) return;
     const timer = window.setTimeout(() => setRegOtpCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => window.clearTimeout(timer);
@@ -443,7 +418,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
     setMode('login');
     setLoginRole('admin');
-    setAdminLoginMethod('password');
     setPendingSelection(null);
     setForgotOpen(false);
     if (cleaned) setIdentifier(cleaned);
@@ -474,21 +448,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     50
   );
   useSystemBack(
-    mode === 'login' &&
-      !pendingSelection &&
-      !forgotOpen &&
-      loginRole === 'admin' &&
-      adminLoginMethod === 'otp' &&
-      otpStage === 'code',
-    () => {
-      setOtpStage('email');
-      setOtpCode('');
-      setError(null);
-      setOtpInfoMessage(null);
-    },
-    45
-  );
-  useSystemBack(
     mode === 'create' && !pendingSelection && !showMobileFormula,
     () => switchMode('login'),
     20
@@ -500,83 +459,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setShowMobileFormula(false);
     setError(null);
     setLoginSuccessBanner(null);
-    setOtpInfoMessage(null);
     closeForgotPassword();
-  };
-
-  const handleSendAdminOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const cleaned = otpEmail.trim().toLowerCase();
-    if (!cleaned || !cleaned.includes('@')) {
-      setError('Please enter a valid administrator email address.');
-      return;
-    }
-    setError(null);
-    setOtpInfoMessage(null);
-    setOtpSending(true);
-    try {
-      const res = await fetch('/api/auth/admin-otp/send', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleaned }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
-          setOtpCooldown(data.retryAfterSeconds);
-        }
-        throw new Error(data.error || 'Could not send verification code.');
-      }
-      setOtpMaskedEmail(data.maskedEmail || cleaned);
-      setOtpInfoMessage(
-        data.message ||
-          'If an administrator account is registered with this email, a 6-digit verification code has been sent.'
-      );
-      setOtpCooldown(typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 45);
-      setOtpCode('');
-      setOtpStage('code');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send verification code.');
-    } finally {
-      setOtpSending(false);
-    }
-  };
-
-  const handleVerifyAdminOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanedEmail = otpEmail.trim().toLowerCase();
-    const cleanedCode = otpCode.replace(/\D/g, '').slice(0, 6);
-    if (!cleanedEmail || cleanedCode.length !== 6) {
-      setError('Enter the 6-digit verification code sent to your email.');
-      return;
-    }
-    setError(null);
-    setOtpVerifying(true);
-    try {
-      const res = await fetch('/api/auth/admin-otp/verify', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanedEmail, code: cleanedCode }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Invalid or expired verification code.');
-      }
-      if (data.requiresInstituteSelection && data.selectionToken && Array.isArray(data.institutes)) {
-        setPendingSelection({
-          selectionToken: data.selectionToken,
-          institutes: data.institutes,
-        });
-        return;
-      }
-      onAuthenticated({ ...data, authMode: 'server' });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification failed.');
-    } finally {
-      setOtpVerifying(false);
-    }
   };
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
@@ -735,9 +618,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       }
       const targetEmail = cleanedEmail;
       closeForgotPassword();
-      if (loginRole === 'admin') {
-        setAdminLoginMethod('password');
-      }
       setIdentifier(targetEmail);
       setPassword('');
       setLoginSuccessBanner(
@@ -1226,7 +1106,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {/* Contextual Guide Body (Seamless Dark Forest Surface, No Nested Cards) */}
           <div
             key={`aside-${mode}-${mode === 'login' ? loginRole : 'create'}`}
-            className="p-6 sm:p-8 pt-4 flex-1 flex flex-col justify-between gap-6 animate-subview-enter"
+            className="p-6 sm:p-8 pt-4 flex-1 flex flex-col justify-between gap-6 edunex-tab-enter"
           >
             <div className="space-y-5">
               <p className="text-sm text-slate-200 leading-relaxed">
@@ -1399,7 +1279,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             )}
 
             {mode === 'login' && !pendingSelection && (
-              <div key="auth-login-view" className="space-y-6 animate-view-enter">
+              <div key="auth-login-view" className="space-y-6 edunex-tab-enter">
                 {/* 4-Role Selector */}
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2">
@@ -1451,7 +1331,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 {/* Role Context Header */}
                 <div
                   key={`role-header-${loginRole}`}
-                  className="flex items-start justify-between gap-4 border-b border-[#E5DFD3] pb-4 animate-subview-enter"
+                  className="flex items-start justify-between gap-4 border-b border-[#E5DFD3] pb-4 edunex-tab-enter"
                 >
                   <div className="space-y-1">
                     <h2 className="font-display text-2xl font-semibold text-[#1E293B] flex items-start gap-2.5 leading-snug">
@@ -1461,56 +1341,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <p className="text-xs text-[#526071]">
                       {activeGuide.formula
                         ? `First login temporary password: ${activeGuide.formula.pattern} (example: ${activeGuide.formula.result})`
-                        : loginRole === 'admin' && adminLoginMethod === 'otp'
-                        ? 'Enter your registered admin email to receive a one-time 6-digit code from verify@edunex.pk.'
                         : 'Sign in using your registered email or phone number and password.'}
                     </p>
                   </div>
                 </div>
-
-                {/* Admin Sign-In Method Toggle (Starts on Email OTP) */}
-                {loginRole === 'admin' && !forgotOpen && (
-                  <div
-                    role="tablist"
-                    aria-label="Administrator sign-in method"
-                    className="grid grid-cols-2 gap-1 p-1 bg-[#F3EFE6] rounded-xl"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={adminLoginMethod === 'otp'}
-                      onClick={() => {
-                        setAdminLoginMethod('otp');
-                        setError(null);
-                      }}
-                      className={`inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] ${
-                        adminLoginMethod === 'otp'
-                          ? 'bg-white text-[#1B4332] shadow-sm'
-                          : 'text-[#526071] hover:text-[#1E293B]'
-                      }`}
-                    >
-                      <Mail className="w-3.5 h-3.5 shrink-0" />
-                      <span>Email OTP</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={adminLoginMethod === 'password'}
-                      onClick={() => {
-                        setAdminLoginMethod('password');
-                        setError(null);
-                      }}
-                      className={`inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] ${
-                        adminLoginMethod === 'password'
-                          ? 'bg-white text-[#1B4332] shadow-sm'
-                          : 'text-[#526071] hover:text-[#1E293B]'
-                      }`}
-                    >
-                      <Lock className="w-3.5 h-3.5 shrink-0" />
-                      <span>Email / Phone &amp; Password</span>
-                    </button>
-                  </div>
-                )}
 
                 {activeGuide.formula && (
                   <div
@@ -1811,148 +1645,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       </form>
                     )}
                   </div>
-                ) : loginRole === 'admin' && adminLoginMethod === 'otp' ? (
-                  otpStage === 'email' ? (
-                    <form onSubmit={handleSendAdminOtp} className="space-y-4">
-                      <div>
-                        <label
-                          htmlFor="admin-otp-email"
-                          className="block text-xs font-semibold text-[#526071] mb-1.5"
-                        >
-                          Registered Admin Email
-                        </label>
-                        <div className="relative">
-                          <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <input
-                            id="admin-otp-email"
-                            type="email"
-                            required
-                            autoComplete="email"
-                            value={otpEmail}
-                            onChange={(e) => setOtpEmail(e.target.value)}
-                            placeholder="principal@school.edu"
-                            className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
-                          />
-                        </div>
-                        <p className="mt-1.5 text-[11px] text-[#526071]">
-                          We&apos;ll email a single-use 6-digit code valid for 10 minutes.
-                        </p>
-                      </div>
-
-                      {error && (
-                        <div
-                          role="alert"
-                          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
-                        >
-                          {error}
-                        </div>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={otpSending || !isOnline}
-                        className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
-                      >
-                        {otpSending ? 'Sending Verification Code...' : 'Send OTP Code'}
-                      </button>
-
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => openForgotPassword('admin', otpEmail)}
-                          className="text-xs font-semibold text-[#1B4332] hover:underline"
-                        >
-                          Forgot password?
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleVerifyAdminOtp} className="space-y-4">
-                      {otpInfoMessage && (
-                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950 leading-relaxed flex items-start gap-2.5">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                          <div>
-                            <p className="font-medium">{otpInfoMessage}</p>
-                            {otpMaskedEmail && (
-                              <p className="mt-0.5 text-emerald-800">
-                                Check <span className="font-mono font-semibold">{otpMaskedEmail}</span> for an email from <span className="font-mono font-semibold">verify@edunex.pk</span>.
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      <div>
-                        <div className="flex items-center justify-between gap-2 mb-1.5">
-                          <label
-                            htmlFor="admin-otp-code"
-                            className="block text-xs font-semibold text-[#526071]"
-                          >
-                            6-Digit Verification Code
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOtpStage('email');
-                              setOtpCode('');
-                              setError(null);
-                              setOtpInfoMessage(null);
-                            }}
-                            className="text-xs font-semibold text-[#1B4332] hover:underline"
-                          >
-                            Change email
-                          </button>
-                        </div>
-                        <input
-                          ref={otpCodeInputRef}
-                          id="admin-otp-code"
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={6}
-                          required
-                          autoComplete="one-time-code"
-                          value={otpCode}
-                          onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="000000"
-                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] px-4 py-3 text-center text-2xl font-mono font-semibold tracking-[0.35em] text-[#1B4332] focus:outline-none focus:border-[#1B4332] min-h-[52px]"
-                        />
-                      </div>
-
-                      {error && (
-                        <div
-                          role="alert"
-                          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
-                        >
-                          {error}
-                        </div>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={otpVerifying || otpCode.length !== 6 || !isOnline}
-                        className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
-                      >
-                        {otpVerifying ? 'Verifying Code...' : 'Verify OTP & Sign In'}
-                      </button>
-
-                      <div className="flex items-center justify-between text-xs text-[#526071] pt-1">
-                        <span>Didn&apos;t receive the email? Check spam or resend.</span>
-                        <button
-                          type="button"
-                          disabled={otpSending || otpCooldown > 0 || !isOnline}
-                          onClick={() => void handleSendAdminOtp()}
-                          className="font-semibold text-[#1B4332] hover:underline disabled:opacity-50 disabled:no-underline whitespace-nowrap shrink-0 ml-2"
-                        >
-                          {otpSending
-                            ? 'Sending...'
-                            : otpCooldown > 0
-                            ? `Resend in ${otpCooldown}s`
-                            : 'Resend OTP'}
-                        </button>
-                      </div>
-                    </form>
-                  )
                 ) : (
                   /* Email or Phone + Password Credentials Form */
                   <form onSubmit={handlePasswordLogin} className="space-y-4">
@@ -2088,7 +1780,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <form
                 key="auth-create-view"
                 onSubmit={handleCreateInstitute}
-                className="space-y-6 animate-view-enter"
+                className="space-y-6 edunex-tab-enter"
               >
                 <div className="border-b border-[#E5DFD3] pb-4 flex flex-wrap items-end justify-between gap-4">
                   <div>

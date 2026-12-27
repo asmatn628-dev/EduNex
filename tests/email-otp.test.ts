@@ -740,6 +740,21 @@ test('API enforces duplicate email/phone checks on OTP verify & campus creation,
       body: JSON.stringify({ identifier: existingPhone, password: 'UpdatedPassword2026!', role: 'admin' }),
     });
     assert.equal(newPhoneLogin.status, 200);
+
+    // 7. Separate Admin Email OTP login endpoints remain removed
+    const removedOtpSend = await prevFetch(`${base}/api/auth/admin-otp/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: existingEmail }),
+    });
+    assert.equal(removedOtpSend.status, 404);
+
+    const removedOtpVerify = await prevFetch(`${base}/api/auth/admin-otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: existingEmail, code: '123456' }),
+    });
+    assert.equal(removedOtpVerify.status, 404);
   } finally {
     globalThis.fetch = prevFetch;
     await new Promise<void>((resolve) => server.close(() => resolve()));

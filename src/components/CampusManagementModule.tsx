@@ -1322,10 +1322,10 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 1: CLASSES -> SECTIONS & SUBJECTS DRILLDOWN */}
       {tab === 'classes' && (
-        <div key="tab-classes" className="space-y-5 animate-view-enter">
+        <div key="tab-classes" className="space-y-5 edunex-tab-enter">
           {/* LEVEL 1: CLASSES LIST */}
           {!activeClassGroupObj && (
-            <div key="classes-list" className="space-y-5 animate-subview-enter">
+            <div key="classes-list" className="space-y-5 edunex-tab-enter">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-[#526071]">
                   Add Classes first (PG, Class 1–12, or custom), then open a Class to add its Sections, Year, and subjects.
@@ -1475,7 +1475,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           {activeClassGroupObj && !managingSection && (
             <div
               key={`class-${activeClassGroupObj.gradeLevel}`}
-              className="space-y-5 animate-view-enter"
+              className="space-y-5 edunex-tab-enter"
             >
               <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
@@ -1752,7 +1752,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
           {activeClassGroupObj && managingSection && (
             <div
               key={`section-${managingSection.id}`}
-              className="space-y-5 animate-view-enter"
+              className="space-y-5 edunex-tab-enter"
             >
               <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
@@ -2453,7 +2453,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 2: STUDENTS & PARENTS */}
       {tab === 'students' && (
-        <div key="tab-students" className="space-y-5 animate-view-enter">
+        <div key="tab-students" className="space-y-5 edunex-tab-enter">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5 flex-1">
               <div className="relative w-full sm:w-64">
@@ -3223,7 +3223,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 3: TEACHERS */}
       {tab === 'teachers' && (
-        <div key="tab-teachers" className="space-y-5 animate-view-enter">
+        <div key="tab-teachers" className="space-y-5 edunex-tab-enter">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1.5">
               <p className="text-xs text-[#526071]">
@@ -3438,7 +3438,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
 
       {/* TAB 4: ADMINS & PRINCIPALS */}
       {tab === 'admins' && (
-        <div key="tab-admins" className="space-y-5 animate-view-enter">
+        <div key="tab-admins" className="space-y-5 edunex-tab-enter">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-[#526071]">
               Manage Principal, Vice Principal, Bursar, and Administrator accounts for {bundle.institute.name}.

@@ -49,7 +49,6 @@ import {
   loadAttendanceOnDemand,
   loadInstituteSnapshot,
   loadOwnerAlertsSnapshot,
-  lookupAdminAccountsByEmail,
   lookupAdminAccountsByGoogle,
   lookupAuthAccountsByEmail,
   lookupAuthAccountsByIdentifier,
@@ -76,7 +75,6 @@ import {
 import {
   ADMIN_OTP_RESEND_COOLDOWN_MS,
   ADMIN_OTP_TTL_MS,
-  buildAdminOtpEmail,
   buildForgotPasswordOtpEmail,
   buildRegistrationOtpEmail,
   FORGOT_PASSWORD_RESET_TTL_MS,
@@ -873,18 +871,6 @@ export function createApiApp() {
     max: 150,
     message: 'Preview refresh limit reached for now. Please wait a few minutes and try again.',
     keyFn: (req) => `public-esheet-preview:${getClientIp(req)}`,
-  });
-  const adminOtpSendLimiter = createRateLimiter({
-    windowMs: 15 * 60 * 1000,
-    max: 12,
-    message: 'Too many OTP requests. Please wait a few minutes before requesting another code.',
-    keyFn: (req) => `otp-send:${getClientIp(req)}`,
-  });
-  const adminOtpVerifyLimiter = createRateLimiter({
-    windowMs: 15 * 60 * 1000,
-    max: 25,
-    message: 'Too many OTP verification attempts. Please wait a few minutes and try again.',
-    keyFn: (req) => `otp-verify:${getClientIp(req)}`,
   });
   const registerOtpSendLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -1792,151 +1778,6 @@ export function createApiApp() {
       ok: true,
       updatedCount,
       message: 'Password reset successfully. Sign in with your new password.',
-    });
-  });
-
-  // Admin Email OTP: Step 1 — send 6-digit verification code via Resend
-  app.post('/api/auth/admin-otp/send', adminOtpSendLimiter, async (req, res) => {
-    const email = normalizeEmail(req.body?.email);
-    if (!isValidEmail(email)) {
-      res.status(400).json({ error: 'Please enter a valid administrator email address.' });
-      return;
-    }
-
-    if (!getResendConfig().configured) {
-      res.status(503).json({
-        error:
-          'Email OTP login is not configured yet. Set RESEND_API_KEY in your server environment variables (sender defaults to verify@edunex.pk).',
-        code: 'RESEND_NOT_CONFIGURED',
-      });
-      return;
-    }
-
-    const candidates = await lookupAdminAccountsByEmail(email);
-    const maskedEmail = maskEmail(email);
-    const genericResponse = {
-      ok: true,
-      maskedEmail,
-      expiresInSeconds: Math.round(ADMIN_OTP_TTL_MS / 1000),
-      cooldownSeconds: Math.round(ADMIN_OTP_RESEND_COOLDOWN_MS / 1000),
-      message:
-        'If an administrator account is registered with this email, a 6-digit verification code has been sent.',
-    };
-
-    if (candidates.length === 0) {
-      res.json(genericResponse);
-      return;
-    }
-
-    const prepared = await prepareAdminOtpChallenge({
-      email,
-      secret: SESSION_SECRET,
-      store: otpChallengeStore,
-    });
-    if (!prepared.ok) {
-      res.status(prepared.status).json({
-        error: prepared.error,
-        ...(prepared.retryAfterSeconds ? { retryAfterSeconds: prepared.retryAfterSeconds } : {}),
-      });
-      return;
-    }
-
-    const primaryAdmin = candidates[0];
-    const primaryInstitute = await getInstituteMetaOnly(primaryAdmin.instituteId);
-    const mail = buildAdminOtpEmail({
-      otp: prepared.code,
-      recipientName: primaryAdmin.displayName,
-      instituteName:
-        candidates.length > 1
-          ? `${primaryInstitute?.name || 'your campuses'} & linked institutes`
-          : primaryInstitute?.name || 'EduNex',
-      expiresMinutes: Math.round(ADMIN_OTP_TTL_MS / 60_000),
-    });
-
-    const delivery = await sendEmailViaResend({
-      to: email,
-      subject: mail.subject,
-      html: mail.html,
-      text: mail.text,
-    });
-    if (!delivery.ok) {
-      await otpChallengeStore.delete(prepared.challengeId);
-      res.status(delivery.status).json({ error: delivery.error });
-      return;
-    }
-
-    res.json(genericResponse);
-  });
-
-  // Admin Email OTP: Step 2 — verify 6-digit code and issue session
-  app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, async (req, res) => {
-    const email = normalizeEmail(req.body?.email);
-    const code = String(req.body?.code || '').trim();
-    if (!isValidEmail(email) || !isValidOtpCode(code)) {
-      res.status(400).json({ error: 'Enter your email address and the 6-digit verification code.' });
-      return;
-    }
-
-    const verification = await verifyAdminOtpChallenge({
-      email,
-      code,
-      secret: SESSION_SECRET,
-      store: otpChallengeStore,
-    });
-    if (!verification.ok) {
-      res.status(verification.status).json({
-        error: verification.error,
-        ...(typeof verification.remainingAttempts === 'number'
-          ? { remainingAttempts: verification.remainingAttempts }
-          : {}),
-      });
-      return;
-    }
-
-    const matchedAdmins = await lookupAdminAccountsByEmail(email);
-    const uniqueChoices: Array<{ user: StoredUser; institute: Institute }> = [];
-    const seenInst = new Set<string>();
-    for (const u of matchedAdmins) {
-      if (u.role !== 'admin' || seenInst.has(u.instituteId)) continue;
-      const inst = await getInstituteMetaOnly(u.instituteId);
-      if (inst) {
-        seenInst.add(u.instituteId);
-        uniqueChoices.push({ user: u, institute: inst });
-      }
-    }
-
-    if (uniqueChoices.length === 0) {
-      res.status(401).json({ error: 'No active administrator workspace found for this email.' });
-      return;
-    }
-
-    if (uniqueChoices.length > 1) {
-      const selectionToken = signSelectionToken(
-        uniqueChoices.map((c) => ({ userId: c.user.id, instituteId: c.institute.id }))
-      );
-      res.json({
-        requiresInstituteSelection: true,
-        selectionToken,
-        institutes: uniqueChoices.map((c) => ({
-          instituteId: c.institute.id,
-          name: c.institute.name,
-          instituteType: c.institute.instituteType || 'School',
-          code: c.institute.code,
-          academicYear: c.institute.academicYear,
-          role: c.user.role,
-          displayName: c.user.displayName,
-        })),
-      });
-      return;
-    }
-
-    const chosen = uniqueChoices[0];
-    const token = issueSessionToken(chosen.user);
-    setSessionCookie(req, res, token);
-    res.json({
-      token,
-      user: toSessionUser(chosen.user),
-      institute: chosen.institute,
     });
   });
 
