@@ -16,10 +16,20 @@ function normalizePhoneIndexKey(phone?: string): string {
   return localTrimmed.length >= 10 ? localTrimmed.slice(-10) : localTrimmed;
 }
 
+export interface SharedParentCredential {
+  passwordHash: string;
+  mustChangePassword: boolean;
+}
+
 export interface SyncAccountHints {
   touchedStudentIds?: ReadonlySet<string>;
   touchedTeacherIds?: ReadonlySet<string>;
   touchedClassIds?: ReadonlySet<string>;
+  existingParentPasswords?: ReadonlyMap<string, SharedParentCredential>;
+}
+
+export function normalizeParentPhoneKey(phone?: string): string {
+  return normalizePhoneIndexKey(phone);
 }
 
 export function syncInstituteAccounts(
@@ -181,17 +191,23 @@ export function syncInstituteAccounts(
             }
             parentByStudentId.set(s.id, phoneMatchedParent);
           } else {
-            const parentTempPw = buildParentTempPassword(classLabel, s.rollNo, parentName);
+            const sharedCred = parentPhoneKey
+              ? hints?.existingParentPasswords?.get(parentPhoneKey)
+              : undefined;
+            const useShared = Boolean(sharedCred && !sharedCred.mustChangePassword);
+            const parentTempPw = useShared
+              ? ''
+              : buildParentTempPassword(classLabel, s.rollNo, parentName);
             const createdParent: StoredUser = {
               id: `usr-par-${s.id}-${Date.now().toString(36)}`,
               instituteId: instId,
               displayName: parentName,
               email: parentEmail,
               phone: parentPhone,
-              passwordHash: hashPassword(parentTempPw),
+              passwordHash: useShared ? sharedCred!.passwordHash : hashPassword(parentTempPw),
               role: 'parent',
               linkedStudentIds: [s.id],
-              mustChangePassword: true,
+              mustChangePassword: useShared ? false : true,
               createdAt: new Date().toISOString(),
             };
             store.users.push(createdParent);
@@ -221,7 +237,13 @@ export function syncInstituteAccounts(
             linkedParent.displayName = parentName;
             if (parentEmail) linkedParent.email = parentEmail;
             linkedParent.phone = parentPhone;
-            if (linkedParent.mustChangePassword && stuTouched) {
+            const sharedCred = parentPhoneKey
+              ? hints?.existingParentPasswords?.get(parentPhoneKey)
+              : undefined;
+            if (linkedParent.mustChangePassword && sharedCred && !sharedCred.mustChangePassword) {
+              linkedParent.passwordHash = sharedCred.passwordHash;
+              linkedParent.mustChangePassword = false;
+            } else if (linkedParent.mustChangePassword && stuTouched) {
               linkedParent.passwordHash = hashPassword(
                 buildParentTempPassword(classLabel, s.rollNo, parentName)
               );
@@ -232,19 +254,32 @@ export function syncInstituteAccounts(
         if (!phoneMatchedParent.linkedStudentIds.includes(s.id)) {
           phoneMatchedParent.linkedStudentIds.push(s.id);
         }
+        const sharedCred = parentPhoneKey
+          ? hints?.existingParentPasswords?.get(parentPhoneKey)
+          : undefined;
+        if (phoneMatchedParent.mustChangePassword && sharedCred && !sharedCred.mustChangePassword) {
+          phoneMatchedParent.passwordHash = sharedCred.passwordHash;
+          phoneMatchedParent.mustChangePassword = false;
+        }
         parentByStudentId.set(s.id, phoneMatchedParent);
       } else {
-        const parentTempPw = buildParentTempPassword(classLabel, s.rollNo, parentName);
+        const sharedCred = parentPhoneKey
+          ? hints?.existingParentPasswords?.get(parentPhoneKey)
+          : undefined;
+        const useShared = Boolean(sharedCred && !sharedCred.mustChangePassword);
+        const parentTempPw = useShared
+          ? ''
+          : buildParentTempPassword(classLabel, s.rollNo, parentName);
         const createdParent: StoredUser = {
           id: `usr-par-${s.id}`,
           instituteId: instId,
           displayName: parentName,
           email: parentEmail,
           phone: parentPhone,
-          passwordHash: hashPassword(parentTempPw),
+          passwordHash: useShared ? sharedCred!.passwordHash : hashPassword(parentTempPw),
           role: 'parent',
           linkedStudentIds: [s.id],
-          mustChangePassword: true,
+          mustChangePassword: useShared ? false : true,
           createdAt: new Date().toISOString(),
         };
         store.users.push(createdParent);

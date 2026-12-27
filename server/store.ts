@@ -11,12 +11,17 @@ import {
 
 export type { InstituteDataBucket, PersistedStore, StoredUser };
 
-const DATA_DIR = process.env.STORE_DIR
-  ? path.resolve(process.env.STORE_DIR)
-  : process.env.VERCEL
-  ? path.join(os.tmpdir(), 'campus-data')
-  : path.resolve(process.cwd(), 'data');
-const STORE_FILE = path.resolve(DATA_DIR, 'school-store.json');
+function resolveDataDir(): string {
+  return process.env.STORE_DIR
+    ? path.resolve(process.env.STORE_DIR)
+    : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'campus-data')
+    : path.resolve(process.cwd(), 'data');
+}
+
+function resolveStoreFile(): string {
+  return path.resolve(resolveDataDir(), 'school-store.json');
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -35,15 +40,18 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 }
 
 let memoryStore: PersistedStore | null = null;
+let loadedStoreFile: string | null = null;
 
 export function loadStore(): PersistedStore {
-  if (memoryStore) return memoryStore;
+  const storeFile = resolveStoreFile();
+  if (memoryStore && loadedStoreFile === storeFile) return memoryStore;
   try {
-    if (fs.existsSync(STORE_FILE)) {
-      const raw = fs.readFileSync(STORE_FILE, 'utf8');
+    if (fs.existsSync(storeFile)) {
+      const raw = fs.readFileSync(storeFile, 'utf8');
       const parsed = JSON.parse(raw) as PersistedStore;
       if (parsed && parsed.schemaVersion === 3 && parsed.institutes && Array.isArray(parsed.users)) {
         memoryStore = parsed;
+        loadedStoreFile = storeFile;
         return memoryStore;
       }
     }
@@ -51,17 +59,21 @@ export function loadStore(): PersistedStore {
     // Fall back to clean empty store if corrupted or older schema
   }
   memoryStore = buildEmptyStore();
+  loadedStoreFile = storeFile;
   saveStore(memoryStore);
   return memoryStore;
 }
 
 export function saveStore(store: PersistedStore): void {
+  const dataDir = resolveDataDir();
+  const storeFile = path.resolve(dataDir, 'school-store.json');
   memoryStore = store;
+  loadedStoreFile = storeFile;
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmpFile = `${STORE_FILE}.tmp`;
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmpFile = `${storeFile}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
-    fs.renameSync(tmpFile, STORE_FILE);
+    fs.renameSync(tmpFile, storeFile);
   } catch {
     // In read-only serverless edge environments, in-memory store still persists for warm invocations
   }

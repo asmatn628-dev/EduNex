@@ -4,8 +4,15 @@ import type { InstituteBundle, SessionUser, StudentRecord } from '../src/types/s
 import {
   getLinkedStudentsForParent,
   resolveSelectedParentStudent,
+  scopeBundleForParentFees,
   scopeBundleForParentStudent,
 } from '../src/utils/parentPortal.ts';
+import {
+  buildCredentialStatuses,
+  normalizeParentPhoneKey,
+  syncInstituteAccounts,
+} from '../server/accountSync.ts';
+import type { InstituteDataBucket, PersistedStore } from '../server/seedData.ts';
 import { buildNotificationFeed } from '../src/utils/notificationFeed.ts';
 
 function makeStudent(overrides: Partial<StudentRecord>): StudentRecord {
@@ -431,4 +438,152 @@ test('buildNotificationFeed updates completely when switching active child via s
   });
   assert.ok(feedB.some((item) => item.title.includes('Bilal Tariq')));
   assert.ok(!feedB.some((item) => item.title.includes('Amina Tariq')));
+});
+
+test('scopeBundleForParentFees retains fees and classes for all linked children and excludes unrelated students', () => {
+  const bundle = makeSampleBundle();
+  bundle.fees.push({
+    id: 'fee-x',
+    instituteId: 'inst-1',
+    studentId: 'stu-x',
+    classId: 'cls-5a',
+    title: 'Unrelated Tuition',
+    term: 'April 2026',
+    amountDue: 9999,
+    amountPaid: 0,
+    dueDate: '2026-04-15',
+    status: 'unpaid',
+  });
+  const linked = getLinkedStudentsForParent(bundle.students, PARENT_USER, 'parent');
+  const feesBundle = scopeBundleForParentFees(bundle, linked, 'parent');
+
+  assert.deepEqual(
+    feesBundle.students.map((s) => s.id),
+    ['stu-a', 'stu-b']
+  );
+  assert.deepEqual(
+    feesBundle.fees.map((f) => f.id).sort(),
+    ['fee-a', 'fee-b']
+  );
+  assert.equal(feesBundle.classes.length, 2);
+});
+
+test('syncInstituteAccounts inherits already-set parent password hash across institutes so Password set is shown', () => {
+  const sample = makeSampleBundle();
+  const bucketB: InstituteDataBucket = {
+    institute: { ...sample.institute, id: 'inst-2', name: 'Summit School', code: 'SS' },
+    classes: [{ ...sample.classes[0], id: 'cls-b1', instituteId: 'inst-2' }],
+    subjects: [],
+    timetable: [],
+    students: [
+      makeStudent({
+        id: 'stu-b1',
+        instituteId: 'inst-2',
+        classId: 'cls-b1',
+        fullName: 'Hina Tariq',
+        guardianName: 'Tariq Mahmood',
+        guardianPhone: '+92 300 1234567',
+      }),
+    ],
+    teachers: [],
+    attendance: [],
+    teacherAttendance: [],
+    leaveRequests: [],
+    grades: [],
+    classTests: [],
+    homework: [],
+    fees: [],
+    payroll: [],
+    calendarEvents: [],
+    announcements: [],
+    processedMutationIds: [],
+  };
+
+  const store: PersistedStore = {
+    schemaVersion: 3,
+    institutes: { 'inst-2': bucketB },
+    users: [],
+  };
+
+  const phoneKey = normalizeParentPhoneKey('03001234567');
+  const existingParentPasswords = new Map([
+    [phoneKey, { passwordHash: 'hashed-from-inst-1', mustChangePassword: false }],
+  ]);
+
+  syncInstituteAccounts(store, bucketB, (pw) => `temp:${pw}`, {
+    touchedStudentIds: new Set(['stu-b1']),
+    existingParentPasswords,
+  });
+
+  const parentUser = store.users.find((u) => u.instituteId === 'inst-2' && u.role === 'parent');
+  assert.ok(parentUser);
+  assert.equal(parentUser.passwordHash, 'hashed-from-inst-1');
+  assert.equal(parentUser.mustChangePassword, false);
+
+  const statuses = buildCredentialStatuses(store, bucketB);
+  assert.equal(statuses['parent:stu-b1']?.mustChangePassword, false);
+});
+
+test('syncInstituteAccounts upgrades an unclaimed parent account when password is already set elsewhere', () => {
+  const sample = makeSampleBundle();
+  const bucketB: InstituteDataBucket = {
+    institute: { ...sample.institute, id: 'inst-2', name: 'Summit School', code: 'SS' },
+    classes: [{ ...sample.classes[0], id: 'cls-b1', instituteId: 'inst-2' }],
+    subjects: [],
+    timetable: [],
+    students: [
+      makeStudent({
+        id: 'stu-b1',
+        instituteId: 'inst-2',
+        classId: 'cls-b1',
+        fullName: 'Hina Tariq',
+        guardianName: 'Tariq Mahmood',
+        guardianPhone: '0300-1234567',
+      }),
+    ],
+    teachers: [],
+    attendance: [],
+    teacherAttendance: [],
+    leaveRequests: [],
+    grades: [],
+    classTests: [],
+    homework: [],
+    fees: [],
+    payroll: [],
+    calendarEvents: [],
+    announcements: [],
+    processedMutationIds: [],
+  };
+
+  const store: PersistedStore = {
+    schemaVersion: 3,
+    institutes: { 'inst-2': bucketB },
+    users: [
+      {
+        id: 'usr-par-stu-b1',
+        instituteId: 'inst-2',
+        displayName: 'Tariq Mahmood',
+        email: '',
+        phone: '0300-1234567',
+        passwordHash: 'old-temp-hash',
+        role: 'parent',
+        linkedStudentIds: ['stu-b1'],
+        mustChangePassword: true,
+        createdAt: '2026-04-01T00:00:00Z',
+      },
+    ],
+  };
+
+  const phoneKey = normalizeParentPhoneKey('0300-1234567');
+  syncInstituteAccounts(store, bucketB, (pw) => `temp:${pw}`, {
+    touchedStudentIds: new Set(['stu-b1']),
+    existingParentPasswords: new Map([
+      [phoneKey, { passwordHash: 'hashed-from-inst-1', mustChangePassword: false }],
+    ]),
+  });
+
+  const parentUser = store.users.find((u) => u.id === 'usr-par-stu-b1');
+  assert.ok(parentUser);
+  assert.equal(parentUser.passwordHash, 'hashed-from-inst-1');
+  assert.equal(parentUser.mustChangePassword, false);
 });

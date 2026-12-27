@@ -109,13 +109,13 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     id: 'admin',
     label: 'Admin',
     portalTitle: 'Principal & Administrator Portal',
-    identifierLabel: 'Registered Admin Phone Number',
-    identifierPlaceholder: '03001234567',
+    identifierLabel: 'Registered Admin Email or Phone Number',
+    identifierPlaceholder: 'principal@school.edu or 03001234567',
     heroSummary:
       'Full institutional oversight: configure classes and sections, onboard teachers and students, manage fee ledgers, and run faculty payroll.',
     steps: [
-      'Sign in quickly with a 6-digit Email OTP sent to your registered admin email (or switch to Phone & Password).',
-      'Co-administrators added inside Manage Campus can sign in with their registered email OTP or phone number.',
+      'Sign in quickly with a 6-digit Email OTP, or switch to Email / Phone & Password anytime.',
+      'Co-administrators added inside Manage Campus can sign in with their registered email OTP, email, or phone number.',
       'Multiple schools linked to the same account open a campus selector right after verification.',
     ],
     policyNote:
@@ -126,12 +126,12 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     id: 'teacher',
     label: 'Teacher',
     portalTitle: 'Faculty & Teacher Portal',
-    identifierLabel: 'Registered Faculty Phone Number',
-    identifierPlaceholder: '03001234567',
+    identifierLabel: 'Registered Faculty Email or Phone Number',
+    identifierPlaceholder: 'teacher@school.edu or 03001234567',
     heroSummary:
       'Mark daily classroom attendance, assign homework, record term grades, export student report cards, and view monthly payslips.',
     steps: [
-      'Enter the phone number added to your faculty profile by your School Administrator.',
+      'Enter the email address or phone number added to your faculty profile by your School Administrator.',
       'On your first sign-in, enter your temporary payroll password shown below.',
       'Immediately choose a personal password after signing in so your temporary password is retired.',
     ],
@@ -145,19 +145,19 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
       result: '5630Elena',
     },
     policyNote:
-      'Teacher accounts cannot be self-created. Contact your Principal or Admin if your phone number changed.',
+      'Teacher accounts cannot be self-created. Contact your Principal or Admin if your phone number or email changed.',
     icon: BookOpen,
   },
   parent: {
     id: 'parent',
     label: 'Parent',
     portalTitle: 'Parent & Guardian Portal',
-    identifierLabel: 'Registered Guardian Phone Number',
-    identifierPlaceholder: '03001234567',
+    identifierLabel: 'Registered Guardian Email or Phone Number',
+    identifierPlaceholder: 'parent@example.com or 03001234567',
     heroSummary:
       'Follow your child’s daily attendance alerts, exam marks, homework deadlines, tuition fee invoices, and printable report cards.',
     steps: [
-      'Enter the guardian phone number saved on your child’s enrollment profile.',
+      'Enter the guardian email address or phone number saved on your child’s enrollment profile.',
       'For first-time access, combine your child’s numeric class, roll number, and your first name.',
       'You will be prompted right away to set a private password for all future logins.',
     ],
@@ -179,12 +179,12 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
     id: 'student',
     label: 'Student',
     portalTitle: 'Student Portal',
-    identifierLabel: 'Registered Student Phone Number',
-    identifierPlaceholder: '03001234567',
+    identifierLabel: 'Registered Student Phone Number or Email',
+    identifierPlaceholder: '03001234567 or student@school.edu',
     heroSummary:
       'Check daily attendance records, homework assignments, upcoming school notices, exam report cards, and your digital Student ID card.',
     steps: [
-      'Enter the student phone number listed on your campus directory record.',
+      'Enter the student phone number or email listed on your campus directory record.',
       'On your first login, build your temporary password from your numeric class, roll number, and first name.',
       'Replace the temporary password with your own private password as soon as you enter.',
     ],
@@ -207,7 +207,7 @@ const ROLE_GUIDES: Record<UserRole, RoleGuide> = {
 const ADMIN_SETUP_STEPS = [
   'Create an isolated workspace for your School, Academy, College, or Coaching Center.',
   'Provide a valid email address and verify it with Google or a 6-digit Email OTP.',
-  'Set your phone number and password for everyday campus administrator login.',
+  'Set your phone number and password so you can sign in with email or phone and password anytime.',
 ];
 
 const ROLE_ORDER: UserRole[] = ['admin', 'teacher', 'parent', 'student'];
@@ -274,6 +274,26 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [loginSuccessBanner, setLoginSuccessBanner] = useState<string | null>(null);
+
+  // Forgot password state (available for both email and phone login)
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotStage, setForgotStage] = useState<'email' | 'otp' | 'reset'>('email');
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotCode, setForgotCode] = useState('');
+  const [forgotMaskedEmail, setForgotMaskedEmail] = useState('');
+  const [forgotInfo, setForgotInfo] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotCooldown, setForgotCooldown] = useState(0);
+  const [forgotSending, setForgotSending] = useState(false);
+  const [forgotVerifying, setForgotVerifying] = useState(false);
+  const [forgotResetting, setForgotResetting] = useState(false);
+  const [forgotResetToken, setForgotResetToken] = useState<string | null>(null);
+  const [forgotVerifiedEmail, setForgotVerifiedEmail] = useState<string | null>(null);
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const forgotOtpInputRef = useRef<HTMLInputElement | null>(null);
 
   // Admin account & institute setup state
   const [instType, setInstType] = useState('School');
@@ -299,6 +319,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [regOtpError, setRegOtpError] = useState<string | null>(null);
   const [regEmailVerificationToken, setRegEmailVerificationToken] = useState<string | null>(null);
   const [regVerifiedEmail, setRegVerifiedEmail] = useState<string | null>(null);
+  const [regDuplicateConflict, setRegDuplicateConflict] = useState<'email' | 'phone' | null>(null);
   const regOtpInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeGuide = ROLE_GUIDES[loginRole];
@@ -359,10 +380,87 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   }, [regOtpStage, mode, googleProfile]);
 
+  useEffect(() => {
+    if (forgotCooldown <= 0) return;
+    const timer = window.setTimeout(() => setForgotCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [forgotCooldown]);
+
+  useEffect(() => {
+    if (forgotOpen && forgotStage === 'otp' && mode === 'login') {
+      const timer = window.setTimeout(() => forgotOtpInputRef.current?.focus(), 80);
+      return () => window.clearTimeout(timer);
+    }
+  }, [forgotOpen, forgotStage, mode]);
+
+  const closeForgotPassword = () => {
+    setForgotOpen(false);
+    setForgotStage('email');
+    setForgotCode('');
+    setForgotMaskedEmail('');
+    setForgotInfo(null);
+    setForgotError(null);
+    setForgotResetToken(null);
+    setForgotVerifiedEmail(null);
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+  };
+
+  const openForgotPassword = (targetRole: UserRole = loginRole, prefillEmailOrIdentifier = '') => {
+    const cleaned = prefillEmailOrIdentifier.trim();
+    const initialEmail = cleaned.includes('@') ? cleaned.toLowerCase() : '';
+    setMode('login');
+    setLoginRole(targetRole);
+    setPendingSelection(null);
+    setError(null);
+    setLoginSuccessBanner(null);
+    setForgotOpen(true);
+    setForgotStage('email');
+    setForgotEmail(initialEmail);
+    setForgotCode('');
+    setForgotMaskedEmail('');
+    setForgotInfo(null);
+    setForgotError(null);
+    setForgotResetToken(null);
+    setForgotVerifiedEmail(null);
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    if (onNavigatePage) {
+      onNavigatePage('login', { role: targetRole });
+    }
+  };
+
+  const jumpToLoginFromConflict = (opts: {
+    prefillValue?: string;
+    openForgot?: boolean;
+  }) => {
+    const cleaned = (opts.prefillValue || '').trim();
+    handleResetRegistrationEmailVerification();
+    setError(null);
+    if (opts.openForgot) {
+      openForgotPassword('admin', cleaned);
+      return;
+    }
+    setMode('login');
+    setLoginRole('admin');
+    setAdminLoginMethod('password');
+    setPendingSelection(null);
+    setForgotOpen(false);
+    if (cleaned) setIdentifier(cleaned);
+    setPassword('');
+    if (onNavigatePage) {
+      onNavigatePage('login', { role: 'admin' });
+    }
+  };
+
   const switchMode = (nextMode: 'login' | 'create') => {
     setMode(nextMode);
     setPendingSelection(null);
     setError(null);
+    setLoginSuccessBanner(null);
+    if (nextMode !== 'login') {
+      closeForgotPassword();
+    }
     if (onNavigatePage) {
       onNavigatePage(nextMode);
     }
@@ -371,8 +469,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   useSystemBack(Boolean(pendingSelection), () => setPendingSelection(null), 60);
   useSystemBack(showMobileFormula, () => setShowMobileFormula(false), 55);
   useSystemBack(
+    mode === 'login' && !pendingSelection && forgotOpen,
+    () => closeForgotPassword(),
+    50
+  );
+  useSystemBack(
     mode === 'login' &&
       !pendingSelection &&
+      !forgotOpen &&
       loginRole === 'admin' &&
       adminLoginMethod === 'otp' &&
       otpStage === 'code',
@@ -395,7 +499,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setPendingSelection(null);
     setShowMobileFormula(false);
     setError(null);
+    setLoginSuccessBanner(null);
     setOtpInfoMessage(null);
+    closeForgotPassword();
   };
 
   const handleSendAdminOtp = async (e?: React.FormEvent) => {
@@ -476,13 +582,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = identifier.trim();
-    if (!cleaned || cleaned.includes('@') || !cleaned.replace(/\D/g, '')) {
-      setError(
-        'Please enter a valid phone number. Login is by phone number only (email is used for sending updates only).'
-      );
+    const isEmailInput = cleaned.includes('@');
+    const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned.toLowerCase());
+    const phoneDigits = cleaned.replace(/\D/g, '');
+    if (!cleaned || (isEmailInput ? !validEmail : !phoneDigits)) {
+      setError('Please enter a valid registered email address or phone number.');
       return;
     }
     setError(null);
+    setLoginSuccessBanner(null);
     setLoading(true);
     try {
       const res = await fetch('/api/auth/login', {
@@ -509,6 +617,136 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSendForgotOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleaned = forgotEmail.trim().toLowerCase();
+    if (!cleaned || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned)) {
+      setForgotError('Please enter a valid registered email address.');
+      return;
+    }
+    setForgotError(null);
+    setForgotInfo(null);
+    setForgotSending(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password/send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleaned, role: loginRole }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
+          setForgotCooldown(data.retryAfterSeconds);
+        }
+        throw new Error(data.error || 'Could not send password reset code.');
+      }
+      setForgotMaskedEmail(data.maskedEmail || cleaned);
+      setForgotInfo(
+        data.message || `A 6-digit password reset code has been sent to ${data.maskedEmail || cleaned}.`
+      );
+      setForgotCooldown(typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 45);
+      setForgotCode('');
+      setForgotStage('otp');
+    } catch (err) {
+      setForgotError(err instanceof Error ? err.message : 'Failed to send reset OTP.');
+    } finally {
+      setForgotSending(false);
+    }
+  };
+
+  const handleVerifyForgotOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedEmail = forgotEmail.trim().toLowerCase();
+    const cleanedCode = forgotCode.replace(/\D/g, '').slice(0, 6);
+    if (!cleanedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanedEmail)) {
+      setForgotError('Please enter a valid email address.');
+      return;
+    }
+    if (cleanedCode.length !== 6) {
+      setForgotError('Enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    setForgotError(null);
+    setForgotVerifying(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanedEmail, code: cleanedCode, role: loginRole }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.resetToken) {
+        throw new Error(data.error || 'Invalid or expired verification code.');
+      }
+      setForgotResetToken(data.resetToken);
+      setForgotVerifiedEmail(data.verifiedEmail || cleanedEmail);
+      setForgotStage('reset');
+      setForgotCode('');
+      setForgotInfo(null);
+    } catch (err) {
+      setForgotError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setForgotVerifying(false);
+    }
+  };
+
+  const handleCompleteForgotReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedEmail = (forgotVerifiedEmail || forgotEmail).trim().toLowerCase();
+    if (!forgotResetToken || !cleanedEmail) {
+      setForgotError('Verification expired. Please request a new OTP.');
+      setForgotStage('email');
+      return;
+    }
+    if (forgotNewPassword.trim().length < 6) {
+      setForgotError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setForgotError('Passwords do not match.');
+      return;
+    }
+    setForgotError(null);
+    setForgotResetting(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password/reset', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleanedEmail,
+          resetToken: forgotResetToken,
+          newPassword: forgotNewPassword,
+          role: loginRole,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.code === 'RESET_VERIFICATION_REQUIRED') {
+          setForgotStage('email');
+          setForgotResetToken(null);
+        }
+        throw new Error(data.error || 'Could not reset password.');
+      }
+      const targetEmail = cleanedEmail;
+      closeForgotPassword();
+      if (loginRole === 'admin') {
+        setAdminLoginMethod('password');
+      }
+      setIdentifier(targetEmail);
+      setPassword('');
+      setLoginSuccessBanner(
+        data.message || 'Password reset successfully. Sign in with your new password.'
+      );
+    } catch (err) {
+      setForgotError(err instanceof Error ? err.message : 'Password reset failed.');
+    } finally {
+      setForgotResetting(false);
     }
   };
 
@@ -689,6 +927,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setRegOtpError(null);
     setRegEmailVerificationToken(null);
     setRegVerifiedEmail(null);
+    setRegDuplicateConflict(null);
   };
 
   const handleSendRegistrationOtp = async () => {
@@ -699,6 +938,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
     setRegOtpError(null);
     setRegOtpInfo(null);
+    setRegDuplicateConflict(null);
     setError(null);
     setRegOtpSending(true);
     try {
@@ -719,6 +959,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         }
         throw new Error(data.error || 'Could not send verification code to your email.');
       }
+      setNewAdminEmail(cleaned);
       setRegOtpMaskedEmail(data.maskedEmail || cleaned);
       setRegOtpInfo(
         data.message || `A 6-digit verification code has been sent to ${data.maskedEmail || cleaned}.`
@@ -745,6 +986,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       return;
     }
     setRegOtpError(null);
+    setRegDuplicateConflict(null);
     setError(null);
     setRegOtpVerifying(true);
     try {
@@ -759,6 +1001,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.emailVerificationToken) {
+        if (data.code === 'EMAIL_ALREADY_EXISTS' || data.emailExists) {
+          setRegDuplicateConflict('email');
+          setRegOtpInfo(null);
+          setRegOtpCode('');
+        }
         throw new Error(data.error || 'Invalid or expired verification code.');
       }
       setRegEmailVerificationToken(data.emailVerificationToken);
@@ -780,11 +1027,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       regVerifiedEmail &&
       regVerifiedEmail === newAdminEmail.trim().toLowerCase()
   );
+  const isRegEmailLocked = Boolean(
+    googleProfile || regOtpSending || regOtpStage === 'sent' || regOtpStage === 'verified'
+  );
   const isRegEmailVerified = Boolean(googleProfile || isRegEmailOtpVerified);
 
   const handleCreateInstitute = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setRegDuplicateConflict(null);
 
     const cleanedEmail = googleProfile ? googleProfile.email : newAdminEmail.trim().toLowerCase();
     if (!cleanedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanedEmail)) {
@@ -858,6 +1109,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       if (!res.ok) {
         if (data.code === 'EMAIL_VERIFICATION_REQUIRED') {
           handleResetRegistrationEmailVerification();
+        } else if (data.code === 'EMAIL_ALREADY_EXISTS') {
+          setRegDuplicateConflict('email');
+        } else if (data.code === 'PHONE_ALREADY_EXISTS') {
+          setRegDuplicateConflict('phone');
         }
         throw new Error(data.error || 'Could not create institute');
       }
@@ -1208,13 +1463,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         ? `First login temporary password: ${activeGuide.formula.pattern} (example: ${activeGuide.formula.result})`
                         : loginRole === 'admin' && adminLoginMethod === 'otp'
                         ? 'Enter your registered admin email to receive a one-time 6-digit code from verify@edunex.pk.'
-                        : 'Sign in using your registered phone number and password.'}
+                        : 'Sign in using your registered email or phone number and password.'}
                     </p>
                   </div>
                 </div>
 
                 {/* Admin Sign-In Method Toggle (Starts on Email OTP) */}
-                {loginRole === 'admin' && (
+                {loginRole === 'admin' && !forgotOpen && (
                   <div
                     role="tablist"
                     aria-label="Administrator sign-in method"
@@ -1251,8 +1506,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           : 'text-[#526071] hover:text-[#1E293B]'
                       }`}
                     >
-                      <Phone className="w-3.5 h-3.5 shrink-0" />
-                      <span>Phone &amp; Password</span>
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Email / Phone &amp; Password</span>
                     </button>
                   </div>
                 )}
@@ -1290,8 +1545,273 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </div>
                 )}
 
-                {/* Admin Email OTP Flow (Default on Admin Tab) */}
-                {loginRole === 'admin' && adminLoginMethod === 'otp' ? (
+                {/* Forgot Password Inline Flow (works for both Email & Phone users via registered Email OTP) */}
+                {forgotOpen ? (
+                  <div className="rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4]/70 p-4 sm:p-5 space-y-4 animate-subview-enter">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5DFD3] pb-3">
+                      <div>
+                        <p className="text-xs font-semibold text-[#1B4332]">
+                          {activeGuide.label} Account Recovery
+                        </p>
+                        <h3 className="text-base font-semibold text-[#1E293B]">
+                          Reset Password via Email OTP
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={closeForgotPassword}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#526071] hover:text-[#1E293B] whitespace-nowrap"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Back to Sign In</span>
+                      </button>
+                    </div>
+
+                    {forgotStage === 'email' && (
+                      <form onSubmit={handleSendForgotOtp} className="space-y-4">
+                        <div>
+                          <label
+                            htmlFor="forgot-email"
+                            className="block text-xs font-semibold text-[#526071] mb-1.5"
+                          >
+                            Registered Email Address
+                          </label>
+                          <div className="relative">
+                            <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="forgot-email"
+                              type="email"
+                              required
+                              autoComplete="email"
+                              disabled={forgotSending}
+                              value={forgotEmail}
+                              onChange={(e) => setForgotEmail(e.target.value)}
+                              placeholder="name@school.edu"
+                              className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px] disabled:bg-[#F3EFE6] disabled:text-[#526071] disabled:cursor-not-allowed"
+                            />
+                          </div>
+                          <p className="mt-1.5 text-[11px] text-[#526071]">
+                            Whether you sign in with email or phone, enter the email registered on your {activeGuide.label.toLowerCase()} account to verify and reset your password.
+                          </p>
+                        </div>
+
+                        {forgotError && (
+                          <div
+                            role="alert"
+                            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                          >
+                            {forgotError}
+                          </div>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={forgotSending || !isOnline}
+                          className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
+                        >
+                          {forgotSending ? 'Checking Email & Sending OTP...' : 'Send Reset OTP'}
+                        </button>
+                      </form>
+                    )}
+
+                    {forgotStage === 'otp' && (
+                      <form onSubmit={handleVerifyForgotOtp} className="space-y-4">
+                        <div>
+                          <label
+                            htmlFor="forgot-email-locked"
+                            className="block text-xs font-semibold text-[#526071] mb-1.5"
+                          >
+                            Registered Email Address
+                          </label>
+                          <div className="relative">
+                            <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="forgot-email-locked"
+                              type="email"
+                              disabled
+                              readOnly
+                              value={forgotEmail}
+                              className="w-full rounded-xl border border-[#E5DFD3] bg-[#F3EFE6] text-[#526071] cursor-not-allowed pl-10 pr-3.5 py-2.5 text-sm min-h-[42px]"
+                            />
+                          </div>
+                        </div>
+
+                        {forgotInfo && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950 leading-relaxed flex items-start gap-2.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                            <div>
+                              <p className="font-medium">{forgotInfo}</p>
+                              {forgotMaskedEmail && (
+                                <p className="mt-0.5 text-emerald-800">
+                                  Check <span className="font-mono font-semibold">{forgotMaskedEmail}</span> for a code from <span className="font-mono font-semibold">verify@edunex.pk</span>.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        <div>
+                          <label
+                            htmlFor="forgot-otp-code"
+                            className="block text-xs font-semibold text-[#526071] mb-1.5"
+                          >
+                            6-Digit Verification Code
+                          </label>
+                          <input
+                            ref={forgotOtpInputRef}
+                            id="forgot-otp-code"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            maxLength={6}
+                            required
+                            autoComplete="one-time-code"
+                            value={forgotCode}
+                            onChange={(e) => setForgotCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="000000"
+                            className="w-full rounded-xl border border-[#E5DFD3] bg-white px-4 py-3 text-center text-2xl font-mono font-semibold tracking-[0.35em] text-[#1B4332] focus:outline-none focus:border-[#1B4332] min-h-[52px]"
+                          />
+                        </div>
+
+                        {forgotError && (
+                          <div
+                            role="alert"
+                            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                          >
+                            {forgotError}
+                          </div>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={forgotVerifying || forgotCode.length !== 6 || !isOnline}
+                          className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
+                        >
+                          {forgotVerifying ? 'Verifying OTP...' : 'Verify OTP'}
+                        </button>
+
+                        <div className="flex items-center justify-between text-xs text-[#526071] pt-1">
+                          <span>Didn&apos;t receive the code?</span>
+                          <button
+                            type="button"
+                            disabled={forgotSending || forgotCooldown > 0 || !isOnline}
+                            onClick={() => void handleSendForgotOtp()}
+                            className="font-semibold text-[#1B4332] hover:underline disabled:opacity-50 disabled:no-underline whitespace-nowrap shrink-0 ml-2"
+                          >
+                            {forgotSending
+                              ? 'Sending...'
+                              : forgotCooldown > 0
+                              ? `Resend in ${forgotCooldown}s`
+                              : 'Resend OTP'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {forgotStage === 'reset' && (
+                      <form onSubmit={handleCompleteForgotReset} className="space-y-4">
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs font-semibold text-emerald-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span>Email verified: {forgotVerifiedEmail || forgotEmail}</span>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="forgot-new-password"
+                            className="block text-xs font-semibold text-[#526071] mb-1.5"
+                          >
+                            New Password
+                          </label>
+                          <div className="relative">
+                            <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="forgot-new-password"
+                              type={showForgotPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              autoComplete="new-password"
+                              value={forgotNewPassword}
+                              onChange={(e) => setForgotNewPassword(e.target.value)}
+                              placeholder="Minimum 6 characters"
+                              className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-11 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowForgotPassword((prev) => !prev)}
+                              aria-label={showForgotPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#526071] hover:text-[#1E293B] focus:outline-none"
+                            >
+                              {showForgotPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="forgot-confirm-password"
+                            className="block text-xs font-semibold text-[#526071] mb-1.5"
+                          >
+                            Confirm New Password
+                          </label>
+                          <input
+                            id="forgot-confirm-password"
+                            type={showForgotPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            value={forgotConfirmPassword}
+                            onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                            placeholder="Re-enter new password"
+                            className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-[#526071]">
+                          <span
+                            className={`inline-flex items-center gap-1.5 ${
+                              forgotNewPassword.trim().length >= 6 ? 'text-[#1B4332] font-medium' : ''
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            At least 6 characters
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1.5 ${
+                              forgotConfirmPassword.length > 0 &&
+                              forgotNewPassword === forgotConfirmPassword
+                                ? 'text-[#1B4332] font-medium'
+                                : ''
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Passwords match
+                          </span>
+                        </div>
+
+                        {forgotError && (
+                          <div
+                            role="alert"
+                            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                          >
+                            {forgotError}
+                          </div>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={forgotResetting || !isOnline}
+                          className="w-full rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-[#FAF8F4] py-3 px-4 text-sm font-semibold transition-colors min-h-[46px] disabled:opacity-60"
+                        >
+                          {forgotResetting ? 'Updating Password...' : 'Reset Password'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                ) : loginRole === 'admin' && adminLoginMethod === 'otp' ? (
                   otpStage === 'email' ? (
                     <form onSubmit={handleSendAdminOtp} className="space-y-4">
                       <div>
@@ -1335,6 +1855,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       >
                         {otpSending ? 'Sending Verification Code...' : 'Send OTP Code'}
                       </button>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => openForgotPassword('admin', otpEmail)}
+                          className="text-xs font-semibold text-[#1B4332] hover:underline"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
                     </form>
                   ) : (
                     <form onSubmit={handleVerifyAdminOtp} className="space-y-4">
@@ -1424,8 +1954,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     </form>
                   )
                 ) : (
-                  /* Phone + Password Credentials Form */
+                  /* Email or Phone + Password Credentials Form */
                   <form onSubmit={handlePasswordLogin} className="space-y-4">
+                    {loginSuccessBanner && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-start gap-2.5 animate-popup-in">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                        <span>{loginSuccessBanner}</span>
+                      </div>
+                    )}
+
                     <div>
                       <label
                         htmlFor="login-identifier"
@@ -1434,29 +1971,43 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         {activeGuide.identifierLabel}
                       </label>
                       <div className="relative">
-                        <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        {identifier.includes('@') ? (
+                          <Mail className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        ) : (
+                          <Phone className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        )}
                         <input
                           id="login-identifier"
-                          type="tel"
+                          type="text"
+                          inputMode="email"
                           required
-                          autoComplete="tel"
+                          autoComplete="username"
                           value={identifier}
                           onChange={(e) => setIdentifier(e.target.value)}
                           placeholder={activeGuide.identifierPlaceholder}
-                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-[#1B4332] min-h-[44px]"
+                          className="w-full rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[44px]"
                         />
                       </div>
                     </div>
 
                     <div>
-                      <label
-                        htmlFor="login-password"
-                        className="block text-xs font-semibold text-[#526071] mb-1.5"
-                      >
-                        {loginRole === 'admin'
-                          ? 'Password'
-                          : 'Password (or First-Time Temporary Password)'}
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label
+                          htmlFor="login-password"
+                          className="block text-xs font-semibold text-[#526071]"
+                        >
+                          {loginRole === 'admin'
+                            ? 'Password'
+                            : 'Password (or First-Time Temporary Password)'}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => openForgotPassword(loginRole, identifier)}
+                          className="text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
                       <div className="relative">
                         <Lock className="w-4 h-4 text-[#526071] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
@@ -1774,26 +2325,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           id="admin-email"
                           type="email"
                           required
-                          readOnly={Boolean(googleProfile || isRegEmailOtpVerified)}
+                          disabled={isRegEmailLocked}
+                          readOnly={isRegEmailLocked}
                           value={googleProfile ? googleProfile.email : newAdminEmail}
                           onChange={(e) => {
-                            const nextVal = e.target.value;
-                            setNewAdminEmail(nextVal);
-                            if (
-                              regVerifiedEmail &&
-                              nextVal.trim().toLowerCase() !== regVerifiedEmail
-                            ) {
-                              handleResetRegistrationEmailVerification();
-                            } else if (regOtpStage === 'sent') {
-                              setRegOtpStage('idle');
-                              setRegOtpInfo(null);
-                              setRegOtpError(null);
-                            }
+                            if (isRegEmailLocked) return;
+                            setNewAdminEmail(e.target.value);
+                            if (regOtpError) setRegOtpError(null);
+                            if (regDuplicateConflict) setRegDuplicateConflict(null);
                           }}
                           placeholder="principal@school.edu"
                           className={`w-full rounded-xl border border-[#E5DFD3] pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1B4332] min-h-[42px] ${
                             googleProfile || isRegEmailOtpVerified
-                              ? 'bg-emerald-50/70 text-emerald-950 font-medium'
+                              ? 'bg-emerald-50/70 text-emerald-950 font-medium cursor-not-allowed'
+                              : isRegEmailLocked
+                              ? 'bg-[#F3EFE6] text-[#526071] cursor-not-allowed'
                               : 'bg-[#FAF8F4]'
                           }`}
                         />
@@ -1809,13 +2355,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                             <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                             <span>Email verified: {regVerifiedEmail}</span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={handleResetRegistrationEmailVerification}
-                            className="font-semibold text-[#1B4332] underline"
-                          >
-                            Change email
-                          </button>
                         </div>
                       ) : (
                         <>
@@ -1886,12 +2425,40 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           )}
 
                           {regOtpError && (
-                            <p
+                            <div
                               role="alert"
-                              className="text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+                              className="text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5 space-y-2"
                             >
-                              {regOtpError}
-                            </p>
+                              <p>{regOtpError}</p>
+                              {regDuplicateConflict === 'email' && (
+                                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      jumpToLoginFromConflict({
+                                        prefillValue: newAdminEmail,
+                                        openForgot: false,
+                                      })
+                                    }
+                                    className="rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white px-3 py-1.5 text-xs font-semibold transition-colors"
+                                  >
+                                    Go to Login
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      jumpToLoginFromConflict({
+                                        prefillValue: newAdminEmail,
+                                        openForgot: true,
+                                      })
+                                    }
+                                    className="rounded-lg border border-[#1B4332] bg-white hover:bg-[#FAF8F4] text-[#1B4332] px-3 py-1.5 text-xs font-semibold transition-colors"
+                                  >
+                                    Reset Password
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           )}
                         </>
                       )}
@@ -1978,9 +2545,40 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 {error && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in"
+                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 leading-relaxed animate-popup-in space-y-2"
                   >
-                    {error}
+                    <p>{error}</p>
+                    {regDuplicateConflict && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            jumpToLoginFromConflict({
+                              prefillValue:
+                                regDuplicateConflict === 'phone'
+                                  ? newAdminPhone
+                                  : googleProfile?.email || newAdminEmail,
+                              openForgot: false,
+                            })
+                          }
+                          className="rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white px-3 py-1.5 text-xs font-semibold transition-colors"
+                        >
+                          Go to Login
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            jumpToLoginFromConflict({
+                              prefillValue: googleProfile?.email || newAdminEmail,
+                              openForgot: true,
+                            })
+                          }
+                          className="rounded-lg border border-[#1B4332] bg-white hover:bg-[#FAF8F4] text-[#1B4332] px-3 py-1.5 text-xs font-semibold transition-colors"
+                        >
+                          Reset Password
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 

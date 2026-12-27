@@ -297,6 +297,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
   const [stuPhotoKey, setStuPhotoKey] = useState('');
   const [stuLoginEnabled, setStuLoginEnabled] = useState(false);
   const [stuParentLoginEnabled, setStuParentLoginEnabled] = useState(false);
+  const [matchedParentPasswordSet, setMatchedParentPasswordSet] = useState(false);
 
   // Teacher form state
   const [tchSearch, setTchSearch] = useState('');
@@ -773,6 +774,7 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuPhotoKey('');
     setStuLoginEnabled(false);
     setStuParentLoginEnabled(false);
+    setMatchedParentPasswordSet(false);
     setShowStudentForm(true);
   };
 
@@ -819,6 +821,8 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
     setStuPhotoKey(stu.photoKey || '');
     setStuLoginEnabled(stu.loginEnabled === true);
     setStuParentLoginEnabled(stu.parentLoginEnabled === true);
+    const existingParCred = bundle.credentialStatuses?.[`parent:${stu.id}`];
+    setMatchedParentPasswordSet(Boolean(existingParCred && !existingParCred.mustChangePassword));
     setShowStudentForm(true);
   };
 
@@ -3617,7 +3621,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               }`
             : previewStuTempPw
             ? `Temp Passwords → Student: ${previewStuTempPw}${
-                previewParentTempPw
+                matchedParentPasswordSet
+                  ? ` · ${getGuardianRelationLabel(stuGuardianRelation)}: Password set`
+                  : previewParentTempPw
                   ? ` · ${getGuardianRelationLabel(stuGuardianRelation)}: ${previewParentTempPw}`
                   : ''
               }`
@@ -3641,6 +3647,9 @@ export const CampusManagementModule: React.FC<CampusManagementModuleProps> = ({
               onEmailChange={setStuGuardianEmail}
               optionalFields={stuOptionalFields}
               onOptionalFieldsChange={setStuOptionalFields}
+              onParentMatchChange={(match) =>
+                setMatchedParentPasswordSet(Boolean(match?.passwordAlreadySet))
+              }
             />
           </div>
 

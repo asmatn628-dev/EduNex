@@ -151,6 +151,29 @@ export function scopeBundleForParentStudent(
   };
 }
 
+/**
+ * Produces an InstituteBundle scoped to ALL children linked to the parent
+ * so the Parent Fees page displays combined fees across every child rather
+ * than only the currently selected student.
+ */
+export function scopeBundleForParentFees(
+  bundle: InstituteBundle,
+  linkedStudents: StudentRecord[],
+  effectiveRole: UserRole
+): InstituteBundle {
+  if (effectiveRole !== 'parent') {
+    return bundle;
+  }
+  const allowedStudentIds = new Set(linkedStudents.map((s) => s.id));
+  const allowedClassIds = new Set(linkedStudents.map((s) => s.classId));
+  return {
+    ...bundle,
+    students: linkedStudents,
+    classes: bundle.classes.filter((c) => allowedClassIds.has(c.id)),
+    fees: bundle.fees.filter((f) => allowedStudentIds.has(f.studentId)),
+  };
+}
+
 export function loadSelectedParentStudentId(
   instituteId: string,
   userId: string

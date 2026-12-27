@@ -22,8 +22,10 @@ import {
   type EsheetSubject,
 } from './src/utils/esheet.ts';
 import {
+  normalizeParentPhoneKey,
   resetAccountToTempPassword,
   syncInstituteAccounts,
+  type SharedParentCredential,
   type SyncAccountHints,
 } from './server/accountSync.ts';
 import {
@@ -49,7 +51,9 @@ import {
   loadOwnerAlertsSnapshot,
   lookupAdminAccountsByEmail,
   lookupAdminAccountsByGoogle,
+  lookupAuthAccountsByEmail,
   lookupAuthAccountsByIdentifier,
+  lookupCampusRegistrationConflict,
   lookupParentProfileByPhone,
   markOwnerFcmTokensNotified,
   type OwnerFcmPlatform,
@@ -73,7 +77,9 @@ import {
   ADMIN_OTP_RESEND_COOLDOWN_MS,
   ADMIN_OTP_TTL_MS,
   buildAdminOtpEmail,
+  buildForgotPasswordOtpEmail,
   buildRegistrationOtpEmail,
+  FORGOT_PASSWORD_RESET_TTL_MS,
   getResendConfig,
   isValidEmail,
   isValidOtpCode,
@@ -84,8 +90,10 @@ import {
   REGISTER_EMAIL_VERIFICATION_TTL_MS,
   sendEmailViaResend,
   signEmailVerificationToken,
+  signPasswordResetToken,
   verifyAdminOtpChallenge,
   verifyEmailVerificationToken,
+  verifyPasswordResetToken,
 } from './server/emailOtp.ts';
 import {
   clampResendLimit,
@@ -890,6 +898,24 @@ export function createApiApp() {
     message: 'Too many signup OTP verification attempts. Please wait a few minutes and try again.',
     keyFn: (req) => `reg-otp-verify:${getClientIp(req)}`,
   });
+  const forgotPasswordSendLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    message: 'Too many password reset OTP requests. Please wait a few minutes before trying again.',
+    keyFn: (req) => `forgot-send:${getClientIp(req)}`,
+  });
+  const forgotPasswordVerifyLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    message: 'Too many password reset verification attempts. Please wait a few minutes and try again.',
+    keyFn: (req) => `forgot-verify:${getClientIp(req)}`,
+  });
+  const forgotPasswordResetLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    message: 'Too many password reset attempts. Please wait a few minutes and try again.',
+    keyFn: (req) => `forgot-reset:${getClientIp(req)}`,
+  });
   const otpChallengeStore: OtpChallengeStore = {
     get: getOtpChallengeRecord,
     set: saveOtpChallengeRecord,
@@ -1105,6 +1131,16 @@ export function createApiApp() {
       return;
     }
 
+    const conflict = await lookupCampusRegistrationConflict({ email });
+    if (conflict.emailExists) {
+      res.status(409).json({
+        error: 'Email is already exist. Please login or reset password.',
+        code: 'EMAIL_ALREADY_EXISTS',
+        emailExists: true,
+      });
+      return;
+    }
+
     const emailVerificationToken = signEmailVerificationToken({
       email,
       secret: SESSION_SECRET,
@@ -1215,6 +1251,25 @@ export function createApiApp() {
       }
     }
 
+    const campusConflict = await lookupCampusRegistrationConflict({
+      email: resolvedEmail,
+      phone: resolvedPhone,
+    });
+    if (campusConflict.emailExists) {
+      res.status(409).json({
+        error: 'Email is already exist. Please login or reset password.',
+        code: 'EMAIL_ALREADY_EXISTS',
+      });
+      return;
+    }
+    if (campusConflict.phoneExists) {
+      res.status(409).json({
+        error: 'A campus account with this phone number already exists. Please login or reset password.',
+        code: 'PHONE_ALREADY_EXISTS',
+      });
+      return;
+    }
+
     const code = (
       typeof instituteCode === 'string' && instituteCode.trim()
         ? instituteCode.trim().toUpperCase()
@@ -1314,19 +1369,19 @@ export function createApiApp() {
     });
   });
 
-  // O(1) Phone + password login (email is for sending updates only)
+  // O(1) Email or Phone + Password login
   app.post('/api/auth/login', loginLimiter, async (req, res) => {
     const { instituteId, identifier, email, password, role } = req.body || {};
     const rawIdentifier = String(identifier ?? email ?? '').trim();
     if (!rawIdentifier || typeof password !== 'string' || !password) {
-      res.status(400).json({ error: 'Registered phone number and password are required.' });
+      res.status(400).json({ error: 'Registered email or phone number and password are required.' });
       return;
     }
+    const isEmailIdentifier = rawIdentifier.includes('@');
     const phoneDigits = rawIdentifier.replace(/\D/g, '');
-    if (rawIdentifier.includes('@') || !phoneDigits) {
+    if (isEmailIdentifier ? !isValidEmail(rawIdentifier) : !phoneDigits) {
       res.status(400).json({
-        error:
-          'Please enter a valid phone number. Login is by phone number only (email is used for sending updates only).',
+        error: 'Please enter a valid registered email address or phone number.',
       });
       return;
     }
@@ -1338,7 +1393,9 @@ export function createApiApp() {
         ? (role as UserRole)
         : null;
 
-    const candidates = await lookupAuthAccountsByIdentifier(rawIdentifier);
+    const candidates = isEmailIdentifier
+      ? await lookupAuthAccountsByEmail(rawIdentifier)
+      : await lookupAuthAccountsByIdentifier(rawIdentifier);
     const matchedUsers = candidates.filter((u) => {
       if (scopeByRole && u.role !== scopeByRole) return false;
       if (scopeByInstitute && u.instituteId !== instituteId) return false;
@@ -1348,8 +1405,8 @@ export function createApiApp() {
     if (matchedUsers.length === 0) {
       res.status(401).json({
         error: scopeByRole
-          ? `Invalid credentials for the ${scopeByRole} portal. Verify your phone number, password, and selected role.`
-          : 'Invalid phone number or password. Check your temporary password format if signing in for the first time.',
+          ? `Invalid credentials for the ${scopeByRole} portal. Verify your email or phone number, password, and selected role.`
+          : 'Invalid email, phone number, or password. Check your temporary password format if signing in for the first time.',
       });
       return;
     }
@@ -1426,6 +1483,315 @@ export function createApiApp() {
       user: toSessionUser(chosen.user),
       institute: chosen.institute,
       ...(parentFamilyInstitutes ? { parentFamilyInstitutes } : {}),
+    });
+  });
+
+  // Forgot Password: Step 1 — verify email exists and send 6-digit OTP via Resend
+  app.post('/api/auth/forgot-password/send', forgotPasswordSendLimiter, async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const rawRole = req.body?.role;
+    const scopeByRole =
+      typeof rawRole === 'string' && ['admin', 'teacher', 'parent', 'student'].includes(rawRole)
+        ? (rawRole as UserRole)
+        : null;
+
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid registered email address.' });
+      return;
+    }
+
+    const candidates = await lookupAuthAccountsByEmail(email);
+    if (candidates.length === 0) {
+      if (isSuperAdminEmail(email)) {
+        res.status(403).json({
+          error: 'Reserved owner email addresses require verified Google Sign-In.',
+        });
+        return;
+      }
+      res.status(404).json({
+        error: 'Email does not exist. No account is registered with this email address.',
+        code: 'EMAIL_NOT_FOUND',
+      });
+      return;
+    }
+
+    const matched = scopeByRole ? candidates.filter((u) => u.role === scopeByRole) : candidates;
+    if (matched.length === 0) {
+      res.status(404).json({
+        error: `No ${scopeByRole} account found with this email address.`,
+        code: 'EMAIL_NOT_FOUND',
+      });
+      return;
+    }
+
+    if (!getResendConfig().configured) {
+      res.status(503).json({
+        error:
+          'Password reset via Email OTP is not configured yet. Add RESEND_API_KEY in your server environment variables.',
+        code: 'RESEND_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const prepared = await prepareAdminOtpChallenge({
+      email,
+      secret: SESSION_SECRET,
+      store: otpChallengeStore,
+      scope: 'forgot-password',
+    });
+    if (!prepared.ok) {
+      res.status(prepared.status).json({
+        error: prepared.error,
+        ...(prepared.retryAfterSeconds ? { retryAfterSeconds: prepared.retryAfterSeconds } : {}),
+      });
+      return;
+    }
+
+    const primaryAccount = matched[0];
+    const primaryInstitute = await getInstituteMetaOnly(primaryAccount.instituteId);
+    const uniqueInstitutes = new Set(matched.map((u) => u.instituteId));
+    const mail = buildForgotPasswordOtpEmail({
+      otp: prepared.code,
+      recipientName: primaryAccount.displayName,
+      instituteName:
+        uniqueInstitutes.size > 1
+          ? `${primaryInstitute?.name || 'your campuses'} & linked institutes`
+          : primaryInstitute?.name || 'EduNex',
+      expiresMinutes: Math.round(ADMIN_OTP_TTL_MS / 60_000),
+    });
+
+    const delivery = await sendEmailViaResend({
+      to: email,
+      subject: mail.subject,
+      html: mail.html,
+      text: mail.text,
+    });
+    if (!delivery.ok) {
+      await otpChallengeStore.delete(prepared.challengeId);
+      res.status(delivery.status).json({ error: delivery.error });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      maskedEmail: maskEmail(email),
+      expiresInSeconds: prepared.expiresInSeconds,
+      cooldownSeconds: prepared.cooldownSeconds,
+      message: `A 6-digit password reset code has been sent to ${maskEmail(email)}.`,
+    });
+  });
+
+  // Forgot Password: Step 2 — verify 6-digit OTP and issue signed reset token
+  app.post('/api/auth/forgot-password/verify', forgotPasswordVerifyLimiter, async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const code = String(req.body?.code || '').trim();
+    const rawRole = req.body?.role;
+    const scopeByRole =
+      typeof rawRole === 'string' && ['admin', 'teacher', 'parent', 'student'].includes(rawRole)
+        ? (rawRole as UserRole)
+        : null;
+
+    if (!isValidEmail(email) || !isValidOtpCode(code)) {
+      res.status(400).json({ error: 'Enter your email address and the 6-digit verification code.' });
+      return;
+    }
+
+    const candidates = await lookupAuthAccountsByEmail(email);
+    const matched = scopeByRole ? candidates.filter((u) => u.role === scopeByRole) : candidates;
+    if (matched.length === 0) {
+      res.status(404).json({
+        error: scopeByRole
+          ? `No ${scopeByRole} account found with this email address.`
+          : 'Email does not exist. No account is registered with this email address.',
+        code: 'EMAIL_NOT_FOUND',
+      });
+      return;
+    }
+
+    const verification = await verifyAdminOtpChallenge({
+      email,
+      code,
+      secret: SESSION_SECRET,
+      store: otpChallengeStore,
+      scope: 'forgot-password',
+    });
+    if (!verification.ok) {
+      res.status(verification.status).json({
+        error: verification.error,
+        ...(typeof verification.remainingAttempts === 'number'
+          ? { remainingAttempts: verification.remainingAttempts }
+          : {}),
+      });
+      return;
+    }
+
+    const resetToken = signPasswordResetToken({
+      email,
+      secret: SESSION_SECRET,
+      ttlMs: FORGOT_PASSWORD_RESET_TTL_MS,
+    });
+    res.json({
+      ok: true,
+      verifiedEmail: email,
+      resetToken,
+      expiresInSeconds: Math.round(FORGOT_PASSWORD_RESET_TTL_MS / 1000),
+    });
+  });
+
+  // Forgot Password: Step 3 — update password after OTP verification
+  app.post('/api/auth/forgot-password/reset', forgotPasswordResetLimiter, async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const resetToken = req.body?.resetToken;
+    const newPassword = req.body?.newPassword;
+    const rawRole = req.body?.role;
+    const scopeByRole =
+      typeof rawRole === 'string' && ['admin', 'teacher', 'parent', 'student'].includes(rawRole)
+        ? (rawRole as UserRole)
+        : null;
+
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid registered email address.' });
+      return;
+    }
+    if (typeof newPassword !== 'string' || newPassword.trim().length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+      return;
+    }
+
+    const tokenCheck = verifyPasswordResetToken({
+      token: resetToken,
+      expectedEmail: email,
+      secrets: VERIFY_SESSION_SECRETS,
+    });
+    if (!tokenCheck.ok) {
+      res.status(403).json({
+        error: tokenCheck.error,
+        code: 'RESET_VERIFICATION_REQUIRED',
+      });
+      return;
+    }
+
+    const candidates = await lookupAuthAccountsByEmail(email);
+    const matched = scopeByRole ? candidates.filter((u) => u.role === scopeByRole) : candidates;
+    if (matched.length === 0) {
+      res.status(404).json({
+        error: scopeByRole
+          ? `No ${scopeByRole} account found with this email address.`
+          : 'Email does not exist. No account is registered with this email address.',
+        code: 'EMAIL_NOT_FOUND',
+      });
+      return;
+    }
+
+    const trimmedNew = newPassword.trim();
+    const newHash = hashPassword(trimmedNew);
+    const targetInstituteIds = Array.from(new Set(matched.map((u) => u.instituteId)));
+    let updatedCount = 0;
+    const updatedParentPhones = new Set<string>();
+
+    for (const instId of targetInstituteIds) {
+      await withInstituteLock(instId, async () => {
+        const snap = await loadInstituteSnapshot(instId);
+        if (!snap) return;
+        const prevUsers = structuredClone(snap.users);
+        let changed = false;
+        let actorId = '';
+        let actorSummary = '';
+
+        for (const u of snap.users) {
+          if (
+            u.email &&
+            normalizeEmail(u.email) === email &&
+            (!scopeByRole || u.role === scopeByRole)
+          ) {
+            u.passwordHash = newHash;
+            u.mustChangePassword = false;
+            u.tokenVersion = (u.tokenVersion ?? 0) + 1;
+            changed = true;
+            updatedCount += 1;
+            actorId = actorId || u.id;
+            actorSummary = actorSummary || `${u.displayName} (${u.role})`;
+            if (u.role === 'parent' && u.phone) {
+              updatedParentPhones.add(u.phone);
+            }
+          }
+        }
+
+        if (changed) {
+          await saveInstituteSnapshot({
+            instituteId: instId,
+            nextBucket: snap.bucket,
+            prevUsers,
+            nextUsers: snap.users,
+            changedShards: ['accounts'],
+            auditEvent: {
+              action: 'PASSWORD_CHANGED',
+              actorId,
+              summary: `Password reset via verified email OTP for ${actorSummary}`,
+            },
+          });
+        }
+      });
+    }
+
+    // Keep linked parent institutes synced by phone if another campus lacked email on the parent record
+    if (updatedParentPhones.size > 0) {
+      const handledInstIds = new Set(targetInstituteIds);
+      for (const phone of updatedParentPhones) {
+        try {
+          const linkedParents = (await lookupAuthAccountsByIdentifier(phone)).filter(
+            (acc) => acc.role === 'parent' && acc.instituteId && !handledInstIds.has(acc.instituteId)
+          );
+          const extraInstIds = Array.from(new Set(linkedParents.map((a) => a.instituteId)));
+          for (const otherInstId of extraInstIds) {
+            handledInstIds.add(otherInstId);
+            await withInstituteLock(otherInstId, async () => {
+              const otherSnap = await loadInstituteSnapshot(otherInstId);
+              if (!otherSnap) return;
+              const prevOtherUsers = structuredClone(otherSnap.users);
+              let updatedAny = false;
+              for (const otherUser of otherSnap.users) {
+                if (otherUser.role === 'parent' && otherUser.phone && phonesMatch(otherUser.phone, phone)) {
+                  otherUser.passwordHash = newHash;
+                  otherUser.mustChangePassword = false;
+                  otherUser.tokenVersion = (otherUser.tokenVersion ?? 0) + 1;
+                  updatedAny = true;
+                }
+              }
+              if (updatedAny) {
+                await saveInstituteSnapshot({
+                  instituteId: otherInstId,
+                  nextBucket: otherSnap.bucket,
+                  prevUsers: prevOtherUsers,
+                  nextUsers: otherSnap.users,
+                  changedShards: ['accounts'],
+                  auditEvent: {
+                    action: 'PASSWORD_CHANGED',
+                    actorId: 'forgot-password',
+                    summary: 'Parent password reset synced across linked institute',
+                  },
+                });
+              }
+            });
+          }
+        } catch (err) {
+          console.warn(
+            '[auth/forgot-password/reset] parent cross-institute sync failed:',
+            err instanceof Error ? err.message : err
+          );
+        }
+      }
+    }
+
+    if (updatedCount === 0) {
+      res.status(404).json({ error: 'No matching account found to update.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      updatedCount,
+      message: 'Password reset successfully. Sign in with your new password.',
     });
   });
 
@@ -1699,6 +2065,63 @@ export function createApiApp() {
       res.status(outcome.status).json({ error: outcome.error });
       return;
     }
+
+    // Keep a parent's single chosen password synced across all linked institutes
+    // using the existing R2/local auth index (only runs on password change).
+    if (outcome.user.role === 'parent' && outcome.user.phone) {
+      try {
+        const linkedAccounts = (await lookupAuthAccountsByIdentifier(outcome.user.phone)).filter(
+          (acc) =>
+            acc.role === 'parent' &&
+            acc.instituteId &&
+            acc.instituteId !== outcome.user.instituteId &&
+            (acc.mustChangePassword || acc.passwordHash !== outcome.user.passwordHash)
+        );
+        const targetInstituteIds = Array.from(new Set(linkedAccounts.map((a) => a.instituteId)));
+        for (const otherInstId of targetInstituteIds) {
+          await withInstituteLock(otherInstId, async () => {
+            const otherSnap = await loadInstituteSnapshot(otherInstId);
+            if (!otherSnap) return;
+            const prevOtherUsers = structuredClone(otherSnap.users);
+            let updatedAny = false;
+            for (const otherUser of otherSnap.users) {
+              if (
+                otherUser.role === 'parent' &&
+                otherUser.phone &&
+                phonesMatch(otherUser.phone, outcome.user.phone) &&
+                (otherUser.mustChangePassword ||
+                  otherUser.passwordHash !== outcome.user.passwordHash)
+              ) {
+                otherUser.passwordHash = outcome.user.passwordHash;
+                otherUser.mustChangePassword = false;
+                otherUser.tokenVersion = (otherUser.tokenVersion ?? 0) + 1;
+                updatedAny = true;
+              }
+            }
+            if (updatedAny) {
+              await saveInstituteSnapshot({
+                instituteId: otherInstId,
+                nextBucket: otherSnap.bucket,
+                prevUsers: prevOtherUsers,
+                nextUsers: otherSnap.users,
+                changedShards: ['accounts'],
+                auditEvent: {
+                  action: 'PASSWORD_CHANGED',
+                  actorId: outcome.user.id,
+                  summary: `Parent password synced across linked institute (${outcome.user.displayName})`,
+                },
+              });
+            }
+          });
+        }
+      } catch (err) {
+        console.warn(
+          '[auth/change-password] cross-institute parent sync failed:',
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+
     const refreshedToken = issueSessionToken(outcome.user);
     setSessionCookie(req, res, refreshedToken);
     res.json({ token: refreshedToken, user: toSessionUser(outcome.user) });
@@ -2542,10 +2965,52 @@ export function createApiApp() {
 
         // Only reconcile user accounts when teachers/students/classes changed
         if (hasAccountAffectingRosterOps) {
+          let existingParentPasswords: Map<string, SharedParentCredential> | undefined;
+          if (touchedStudentIds.size > 0) {
+            const localSettledParentKeys = new Set<string>();
+            for (const u of scopedStore.users) {
+              if (u.instituteId === user.instituteId && u.role === 'parent' && !u.mustChangePassword) {
+                const pk = normalizeParentPhoneKey(u.phone);
+                if (pk) localSettledParentKeys.add(pk);
+              }
+            }
+            const candidatePhones = new Map<string, string>();
+            for (const s of nextBucket.students) {
+              if (!touchedStudentIds.has(s.id) || !s.guardianPhone) continue;
+              const pk = normalizeParentPhoneKey(s.guardianPhone);
+              if (!pk || pk.length < 7 || localSettledParentKeys.has(pk) || candidatePhones.has(pk)) {
+                continue;
+              }
+              candidatePhones.set(pk, s.guardianPhone);
+            }
+            if (candidatePhones.size > 0) {
+              const resolvedMap = new Map<string, SharedParentCredential>();
+              for (const [pk, rawPhone] of candidatePhones.entries()) {
+                try {
+                  const matches = await lookupAuthAccountsByIdentifier(rawPhone);
+                  const settled = matches.find(
+                    (acc) => acc.role === 'parent' && !acc.mustChangePassword && acc.passwordHash
+                  );
+                  if (settled) {
+                    resolvedMap.set(pk, {
+                      passwordHash: settled.passwordHash,
+                      mustChangePassword: false,
+                    });
+                  }
+                } catch {
+                  // Non-fatal: falls back to local temp password if auth lookup is unavailable
+                }
+              }
+              if (resolvedMap.size > 0) {
+                existingParentPasswords = resolvedMap;
+              }
+            }
+          }
           const hints: SyncAccountHints = {
             touchedStudentIds,
             touchedTeacherIds,
             touchedClassIds,
+            existingParentPasswords,
           };
           syncInstituteAccounts(scopedStore, nextBucket, hashPassword, hints);
         }

@@ -1167,7 +1167,7 @@ describe('Express API surface', () => {
       assert.ok(setCookieHeader.includes('edunex_sid='));
       const cookiePair = setCookieHeader.split(';')[0];
 
-      // Phone-only login: email must be rejected with HTTP 400, phone must succeed with HTTP 200
+      // Dual login: both email + password and phone + password must succeed with HTTP 200
       const emailLoginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1177,7 +1177,7 @@ describe('Express API surface', () => {
           role: 'admin',
         }),
       });
-      assert.equal(emailLoginRes.status, 400);
+      assert.equal(emailLoginRes.status, 200);
 
       const phoneLoginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
         method: 'POST',
@@ -1247,18 +1247,26 @@ describe('Express API surface', () => {
   });
 });
 
-describe('Phone-only auth index and account phone sync', () => {
-  it('omits e_ email auth index keys and handles student/sibling parent phone updates', async () => {
+describe('Phone + email auth index and account phone sync', () => {
+  it('indexes phone and em_ email auth keys for all roles and ea_ for admins, and handles student/sibling parent phone updates', async () => {
     const { getAuthKeysForUser } = await import('../server/cloudStore.ts');
     const { syncInstituteAccounts } = await import('../server/accountSync.ts');
 
-    const keys = getAuthKeysForUser({
+    const nonAdminKeys = getAuthKeysForUser({
       phone: '+92 334 1234567',
-      email: 'user@example.com',
+      email: 'User@Example.com',
       firebaseUid: undefined,
+      role: 'teacher',
     });
-    assert.deepEqual(keys, ['p10_3341234567']);
-    assert.equal(keys.some((k) => k.startsWith('e_')), false);
+    assert.deepEqual(nonAdminKeys, ['p10_3341234567', 'em_user@example.com']);
+
+    const adminKeys = getAuthKeysForUser({
+      phone: '+92 334 1234567',
+      email: 'Admin@Example.com',
+      firebaseUid: undefined,
+      role: 'admin',
+    });
+    assert.deepEqual(adminKeys, ['p10_3341234567', 'em_admin@example.com', 'ea_admin@example.com']);
 
     const { bucket, store } = createFixtures();
     // Point both students to the same parent phone initially

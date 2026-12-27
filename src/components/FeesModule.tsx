@@ -177,6 +177,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const [filterGradeLevel, setFilterGradeLevel] = useState<string>('all');
   const [filterSectionId, setFilterSectionId] = useState<string>('all');
   const [filterMonth, setFilterMonth] = useState<string>('all');
+  const [parentChildFilter, setParentChildFilter] = useState<string>('all');
   const [sortMode, setSortMode] = useState<LedgerSortMode>('status-urgent');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddInvoice, setShowAddInvoice] = useState(false);
@@ -254,13 +255,24 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
     return Array.from(keys).sort((a, b) => b.localeCompare(a));
   }, [bundle.fees, currentMonthIso]);
 
+  const activeParentChildFilter = useMemo(() => {
+    if (!isParent || parentChildFilter === 'all') return 'all';
+    return bundle.students.some((s) => s.id === parentChildFilter) ? parentChildFilter : 'all';
+  }, [isParent, parentChildFilter, bundle.students]);
+
   const scopedInvoices = useMemo(() => {
     return bundle.fees.filter((f) => {
       if (filterMonth !== 'all' && getInvoiceMonthKey(f) !== filterMonth) {
         return false;
       }
-      if (isSingleStudentPortal) {
+      if (isStudent) {
         return focusedStudent ? f.studentId === focusedStudent.id : true;
+      }
+      if (isParent) {
+        if (activeParentChildFilter !== 'all') {
+          return f.studentId === activeParentChildFilter;
+        }
+        return true;
       }
       if (filterGradeLevel === 'all' && filterSectionId === 'all') {
         return true;
@@ -274,7 +286,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       const cls = classById.get(stu.classId);
       return (cls?.gradeLevel || '').trim().toLowerCase() === gradeNeedle;
     });
-  }, [bundle.fees, filterMonth, isSingleStudentPortal, focusedStudent, filterGradeLevel, filterSectionId, studentById, classById]);
+  }, [bundle.fees, filterMonth, isStudent, isParent, activeParentChildFilter, focusedStudent, filterGradeLevel, filterSectionId, studentById, classById]);
 
   const feeReminderItems = useMemo(
     () => (canManageFees ? buildFeeReminderQueue(bundle, { invoiceFilter: scopedInvoices }) : []),
@@ -446,6 +458,31 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       };
     });
   }, [bundle.classes, bundle.students, bundle.fees, filterMonth]);
+
+  const parentChildSummaries = useMemo(() => {
+    if (!isParent) return [];
+    return bundle.students.map((stu) => {
+      const cls = classById.get(stu.classId) || null;
+      const invs = bundle.fees.filter(
+        (f) => f.studentId === stu.id && (filterMonth === 'all' || getInvoiceMonthKey(f) === filterMonth)
+      );
+      const billed = invs.reduce((sum, f) => sum + getFeeNetDue(f), 0);
+      const paid = invs.reduce((sum, f) => sum + Math.max(0, Number(f.amountPaid) || 0), 0);
+      const remaining = invs.reduce((sum, f) => sum + getFeeRemaining(f), 0);
+      const overdue = invs.filter((f) => f.status === 'overdue').length;
+      const pct = billed > 0 ? Math.min(100, Math.round((paid / billed) * 100)) : 0;
+      return {
+        student: stu,
+        cls,
+        invoiceCount: invs.length,
+        billed,
+        paid,
+        remaining,
+        overdue,
+        pct,
+      };
+    });
+  }, [isParent, bundle.students, bundle.fees, classById, filterMonth]);
 
   const activePayingFamily = payingFamilyKey
     ? familyGroups.find((g) => g.familyKey === payingFamilyKey) || null
@@ -654,10 +691,18 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
   const handleExportPdf = (designOverride?: PdfDesignSettings) => {
     const billed = filteredInvoices.reduce((a, f) => a + getFeeNetDue(f), 0);
     const collected = filteredInvoices.reduce((a, f) => a + f.amountPaid, 0);
+    const scopeLabel = isParent
+      ? activeParentChildFilter === 'all'
+        ? `All Children (${bundle.students.length})${filterMonth !== 'all' ? ` · ${formatMonthLabel(filterMonth)}` : ''}`
+        : `${studentById.get(activeParentChildFilter)?.fullName || 'Student'}${filterMonth !== 'all' ? ` · ${formatMonthLabel(filterMonth)}` : ''}`
+      : isStudent
+      ? `${focusedStudent?.fullName || 'Student'}${filterMonth !== 'all' ? ` · ${formatMonthLabel(filterMonth)}` : ''}`
+      : activeScopeLabel;
     exportFeeLedgerPdf({
       institute: bundle.institute,
-      filterLabel: `${activeScopeLabel} · ${filterStatus === 'all' ? 'All Statuses' : `Status: ${filterStatus.toUpperCase()}`}`,
+      filterLabel: `${scopeLabel} · ${filterStatus === 'all' ? 'All Statuses' : `Status: ${filterStatus.toUpperCase()}`}`,
       totals: { billed, collected, outstanding: Math.max(0, billed - collected) },
+      paidLabel: isSingleStudentPortal ? 'Paid' : 'Collected',
       rows: filteredInvoices.map((inv) => {
         const stu = bundle.students.find((s) => s.id === inv.studentId);
         return {
@@ -692,7 +737,9 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             {isTeacher
               ? `Assigned Class Fee Ledger · ${bundle.classes.map((c) => c.name).join(', ') || 'No assigned class yet'}`
               : isParent
-              ? `Student Fee Ledger · ${focusedStudent?.fullName || 'Student'}${focusedClass ? ` · ${focusedClass.name}` : ''}`
+              ? bundle.students.length > 1
+                ? `Combined fee summary across all ${bundle.students.length} linked children`
+                : `Student Fee Summary · ${focusedStudent?.fullName || 'Student'}${focusedClass ? ` · ${focusedClass.name}` : ''}`
               : isStudent
               ? `Personal Tuition Ledger · ${focusedClass?.name || 'My Class'}`
               : 'Tuition, Family Billing, Receipts & Reminders'}
@@ -701,7 +748,9 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
             {isTeacher
               ? 'My Class Fee Ledger'
               : isParent
-              ? `Fee Ledger · ${focusedStudent?.fullName || 'Student'}`
+              ? bundle.students.length > 1
+                ? 'Family Fee Ledger'
+                : `Fee Ledger · ${focusedStudent?.fullName || 'Student'}`
               : isStudent
               ? 'My Fee Ledger'
               : 'Fee Ledgers'}
@@ -789,37 +838,57 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
       {/* KPI Summary */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 sm:p-5 card-interactive">
-          <div className="text-xs text-[#526071]">Net Billed</div>
+          <div className="text-xs text-[#526071]">
+            {isSingleStudentPortal ? 'Total Billed' : 'Net Billed'}
+          </div>
           <div className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-[#1E293B] tabular-nums">
             {formatCurrency(totalDue)}
           </div>
-          {totalDiscounts > 0 && (
+          {totalDiscounts > 0 ? (
             <div className="mt-1 text-[11px] text-[#526071] font-mono tabular-nums">
               Discounts: {formatCurrency(totalDiscounts)}
             </div>
-          )}
+          ) : isParent ? (
+            <div className="mt-1 text-[11px] text-[#526071] font-mono tabular-nums">
+              {scopedInvoices.length} {scopedInvoices.length === 1 ? 'invoice' : 'invoices'}
+            </div>
+          ) : null}
         </div>
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 sm:p-5 card-interactive">
-          <div className="text-xs text-[#526071]">Collected</div>
+          <div className="text-xs text-[#526071]">
+            {isSingleStudentPortal ? 'Total Paid' : 'Collected'}
+          </div>
           <div className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-[#16A34A] tabular-nums">
             {formatCurrency(totalPaid)}
           </div>
           <div className="mt-1 text-[11px] text-[#526071] font-mono tabular-nums">
-            {collectionPct}% of billed
+            {collectionPct}% {isSingleStudentPortal ? 'paid' : 'of billed'}
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 sm:p-5 card-interactive">
-          <div className="text-xs text-[#526071]">Remaining Balance</div>
+          <div className="text-xs text-[#526071]">
+            {isSingleStudentPortal ? 'Pending to Pay' : 'Remaining Balance'}
+          </div>
           <div className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-amber-700 tabular-nums">
             {formatCurrency(totalOutstanding)}
           </div>
           <div className="mt-1 text-[11px] text-[#526071] font-mono tabular-nums">
-            {statusCounts.partial + statusCounts.unpaid + statusCounts.overdue} open invoices
+            {statusCounts.partial + statusCounts.unpaid + statusCounts.overdue}{' '}
+            {isSingleStudentPortal ? 'pending' : 'open'}{' '}
+            {statusCounts.partial + statusCounts.unpaid + statusCounts.overdue === 1
+              ? 'invoice'
+              : 'invoices'}
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 sm:p-5 card-interactive">
-          <div className="text-xs text-[#526071]">Overdue Accounts</div>
-          <div className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-red-700 tabular-nums">
+          <div className="text-xs text-[#526071]">
+            {isSingleStudentPortal ? 'Overdue' : 'Overdue Accounts'}
+          </div>
+          <div
+            className={`mt-1.5 font-mono text-xl sm:text-2xl font-semibold tabular-nums ${
+              overdueCount > 0 ? 'text-red-700' : isSingleStudentPortal ? 'text-[#16A34A]' : 'text-red-700'
+            }`}
+          >
             {overdueCount}
           </div>
           {canManageFees && familyGroups.length > 0 && (
@@ -827,18 +896,31 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               {familyGroups.filter((g) => g.remaining > 0).length} families pending
             </div>
           )}
+          {isSingleStudentPortal && (
+            <div className="mt-1 text-[11px] text-[#526071]">
+              {overdueCount > 0 ? 'Needs attention' : 'All caught up'}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Collection Progress Bar */}
+      {/* Progress Bar */}
       {totalDue > 0 && (
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-4 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-[#1E293B]">
-              Fee Collection Progress · {activeScopeLabel}
+              {isSingleStudentPortal ? 'Fee Payment Progress' : 'Fee Collection Progress'} ·{' '}
+              {isParent
+                ? activeParentChildFilter === 'all'
+                  ? `All Children (${bundle.students.length})`
+                  : studentById.get(activeParentChildFilter)?.fullName || 'Student'
+                : isStudent
+                ? focusedStudent?.fullName || 'My Ledger'
+                : activeScopeLabel}
             </span>
             <span className="font-mono text-[#526071] tabular-nums">
-              {collectionPct}% collected ({formatCurrency(totalPaid)} of {formatCurrency(totalDue)})
+              {collectionPct}% {isSingleStudentPortal ? 'paid' : 'collected'} (
+              {formatCurrency(totalPaid)} of {formatCurrency(totalDue)})
             </span>
           </div>
           <div className="h-2.5 rounded-full bg-[#F3EFE6] overflow-hidden flex">
@@ -846,6 +928,116 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               className="h-full bg-[#1B4332] transition-all duration-300"
               style={{ width: `${collectionPct}%` }}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Per-Child Fee Summary Cards (Parent Portal) */}
+      {isParent && parentChildSummaries.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-[#526071]">
+              Fee Breakdown by Child ({parentChildSummaries.length})
+            </h2>
+            {activeParentChildFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setParentChildFilter('all')}
+                className="text-xs font-semibold text-[#1B4332] hover:underline"
+              >
+                Show all children
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {parentChildSummaries.map((item) => {
+              const selected = activeParentChildFilter === item.student.id;
+              return (
+                <button
+                  key={item.student.id}
+                  type="button"
+                  onClick={() =>
+                    setParentChildFilter(selected ? 'all' : item.student.id)
+                  }
+                  className={`text-left rounded-2xl border p-4 transition-all space-y-3 ${
+                    selected
+                      ? 'border-[#1B4332] bg-[#1B4332]/[0.05] shadow-sm'
+                      : 'border-[#E5DFD3] bg-white hover:border-[#1B4332]/40'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-[#1E293B] truncate">
+                        {item.student.fullName}
+                      </div>
+                      <div className="text-[11px] text-[#526071] truncate">
+                        {item.cls?.name || item.student.section}
+                        {item.student.rollNo ? ` · Roll ${item.student.rollNo}` : ''}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold shrink-0 ${
+                        item.overdue > 0
+                          ? 'text-red-700'
+                          : item.remaining > 0
+                          ? 'text-amber-700'
+                          : 'text-[#16A34A]'
+                      }`}
+                    >
+                      {item.overdue > 0
+                        ? `${item.overdue} overdue`
+                        : item.remaining > 0
+                        ? 'Pending'
+                        : item.invoiceCount === 0
+                        ? 'No invoices'
+                        : 'All paid'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+                    <div>
+                      <div className="font-sans text-[10px] text-[#526071]">Billed</div>
+                      <div className="font-semibold text-[#1E293B]">
+                        {formatCurrency(item.billed)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-sans text-[10px] text-[#526071]">Paid</div>
+                      <div className="font-semibold text-[#16A34A]">
+                        {formatCurrency(item.paid)}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-sans text-[10px] text-[#526071]">Pending</div>
+                      <div
+                        className={`font-semibold ${
+                          item.remaining > 0 ? 'text-amber-700' : 'text-[#526071]'
+                        }`}
+                      >
+                        {formatCurrency(item.remaining)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="h-1.5 rounded-full bg-[#F3EFE6] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          item.overdue > 0 ? 'bg-red-600' : 'bg-[#1B4332]'
+                        }`}
+                        style={{ width: `${item.pct}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-[#526071]">
+                      <span>{item.pct}% paid</span>
+                      <span className="font-semibold text-[#1B4332]">
+                        {selected ? 'Showing invoices' : 'Click to filter'}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1168,26 +1360,58 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
           <div className="flex flex-wrap items-center gap-2.5">
             {isSingleStudentPortal ? (
               <div className="flex flex-wrap items-center gap-2.5 w-full justify-between">
-                <div className="inline-flex items-center gap-2 rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
-                  <span>{isParent ? 'Student Ledger:' : 'My Fee Ledger:'}</span>
-                  <span className="text-[#1E293B]">
-                    {focusedStudent ? `${focusedStudent.fullName} · ` : ''}
-                    {focusedClass?.name || focusedStudent?.section || 'Class'}
-                  </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isParent ? (
+                    <>
+                      <label className="text-xs font-medium text-[#526071] whitespace-nowrap">
+                        Child
+                      </label>
+                      <select
+                        value={activeParentChildFilter}
+                        onChange={(e) => setParentChildFilter(e.target.value)}
+                        aria-label="Filter fee invoices by child"
+                        className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
+                      >
+                        <option value="all">All Children ({bundle.students.length})</option>
+                        {bundle.students.map((s) => {
+                          const cls = classById.get(s.classId);
+                          return (
+                            <option key={s.id} value={s.id}>
+                              {s.fullName}
+                              {cls ? ` · ${cls.name}` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </>
+                  ) : (
+                    <div className="inline-flex items-center gap-2 rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.06] px-3.5 py-2 text-xs font-semibold text-[#1B4332]">
+                      <span>My Fee Ledger:</span>
+                      <span className="text-[#1E293B]">
+                        {focusedStudent ? `${focusedStudent.fullName} · ` : ''}
+                        {focusedClass?.name || focusedStudent?.section || 'Class'}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <select
-                  value={filterMonth}
-                  onChange={(e) => setFilterMonth(e.target.value)}
-                  aria-label="Filter fee invoices by month"
-                  className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
-                >
-                  <option value="all">All Months</option>
-                  {availableMonths.map((m) => (
-                    <option key={m} value={m}>
-                      {formatMonthLabel(m)}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-[#526071] whitespace-nowrap">
+                    Month
+                  </label>
+                  <select
+                    value={filterMonth}
+                    onChange={(e) => setFilterMonth(e.target.value)}
+                    aria-label="Filter fee invoices by month"
+                    className="rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:border-[#1B4332]"
+                  >
+                    <option value="all">All Months</option>
+                    {availableMonths.map((m) => (
+                      <option key={m} value={m}>
+                        {formatMonthLabel(m)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             ) : (
               <>
@@ -1311,7 +1535,13 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search student, parent, phone, or ID..."
+                placeholder={
+                  isParent
+                    ? 'Search child, invoice, or month...'
+                    : isStudent
+                    ? 'Search invoice or month...'
+                    : 'Search student, parent, phone, or ID...'
+                }
                 className="w-full rounded-xl border border-[#E5DFD3] bg-white pl-10 pr-9 py-2 text-sm focus:outline-none focus:border-[#1B4332]"
               />
               {searchQuery && (
@@ -1350,7 +1580,9 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               <div className="bg-white rounded-2xl border border-[#E5DFD3] p-8 text-center space-y-2.5">
                 <div className="text-xs font-semibold text-[#1E293B]">
                   {bundle.fees.length === 0
-                    ? 'No fee invoices issued yet'
+                    ? isParent
+                      ? 'No fee invoices posted yet for your children'
+                      : 'No fee invoices issued yet'
                     : 'No invoices match your filter'}
                 </div>
                 {(filterStatus !== 'all' || searchQuery || hasScopeFilter) && (
@@ -1507,12 +1739,18 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-[11px] font-semibold text-[#526071]">
-                    <th className="py-3 px-4">Student &amp; Parent</th>
+                    <th className="py-3 px-4">
+                      {isParent ? 'Student & Class' : isStudent ? 'Student' : 'Student & Parent'}
+                    </th>
                     <th className="py-3 px-4">Invoice</th>
                     <th className="py-3 px-4">Due Date</th>
-                    <th className="py-3 px-4 text-right">Total</th>
+                    <th className="py-3 px-4 text-right">
+                      {isSingleStudentPortal ? 'Billed' : 'Total'}
+                    </th>
                     <th className="py-3 px-4 text-right">Paid</th>
-                    <th className="py-3 px-4 text-right">Remaining</th>
+                    <th className="py-3 px-4 text-right">
+                      {isSingleStudentPortal ? 'Pending' : 'Remaining'}
+                    </th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
@@ -1526,7 +1764,9 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                       <td colSpan={8} className="py-10 px-4 text-center space-y-2.5">
                         <div className="text-xs font-semibold text-[#1E293B]">
                           {bundle.fees.length === 0
-                            ? 'No fee invoices issued yet'
+                            ? isParent
+                              ? 'No fee invoices posted yet for your children'
+                              : 'No fee invoices issued yet'
                             : 'No invoices match your filter'}
                         </div>
                         <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1581,7 +1821,7 @@ export const FeesModule: React.FC<FeesModuleProps> = ({
                                 {cls?.name && <span>· {cls.name}</span>}
                                 {stu?.rollNo && <span className="font-mono">· R{stu.rollNo}</span>}
                               </div>
-                              {stu?.guardianName && (
+                              {!isSingleStudentPortal && stu?.guardianName && (
                                 <div className="text-[11px] text-[#526071]">
                                   Parent: <span className="font-medium text-[#1E293B]">{stu.guardianName}</span>
                                   {stu.guardianPhone ? (

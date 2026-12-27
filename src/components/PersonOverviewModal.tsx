@@ -736,11 +736,11 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                 </dl>
               </div>
 
-              {isAdmin && (showStuTemp || showParTemp) && (
+              {isAdmin && (showStuTemp || showParTemp || Boolean(parCred && !parCred.mustChangePassword)) && (
                 <div className="rounded-2xl border border-[#1E293B]/10 bg-white p-4">
                   <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#1E293B]">
                     <KeyRound className="h-4 w-4 text-[#1B4332]" />
-                    Temporary Login Credentials
+                    {showStuTemp || showParTemp ? 'Login Credentials' : 'Login Status'}
                   </h3>
                   <div className="space-y-2.5 text-xs">
                     {showStuTemp && (
@@ -774,7 +774,7 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                         </button>
                       </div>
                     )}
-                    {showParTemp && (
+                    {showParTemp ? (
                       <div className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2">
                         <div>
                           <div className="font-semibold text-[#1E293B] flex items-center gap-2">
@@ -804,7 +804,28 @@ export const PersonOverviewModal: React.FC<PersonOverviewModalProps> = ({
                           )}
                         </button>
                       </div>
-                    )}
+                    ) : parCred && !parCred.mustChangePassword ? (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2">
+                        <div>
+                          <div className="font-semibold text-[#1E293B] flex items-center gap-2">
+                            <span>{relLabel} Login</span>
+                            <span
+                              className={`text-[10px] font-semibold ${
+                                stu.parentLoginEnabled === true ? 'text-[#16A34A]' : 'text-[#526071]'
+                              }`}
+                            >
+                              {stu.parentLoginEnabled === true ? 'Enabled' : 'Disabled'}
+                            </span>
+                          </div>
+                          <div className="text-slate-600">
+                            {stu.guardianPhone || stu.phone || 'No phone set'} ·{' '}
+                            <span className="font-mono font-semibold text-emerald-700">
+                              Password set
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               )}

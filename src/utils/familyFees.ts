@@ -291,6 +291,7 @@ export interface ParentLookupMatch {
   siblingNames: string[];
   matchedStudentCount: number;
   otherInstituteCount?: number;
+  passwordAlreadySet?: boolean;
 }
 
 export function findMatchingParentInStudents(

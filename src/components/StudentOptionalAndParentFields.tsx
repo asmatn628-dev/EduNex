@@ -80,6 +80,7 @@ interface ParentPhoneFirstFieldsProps {
   showEmail?: boolean;
   optionalFields: OptionalStudentProfileFields;
   onOptionalFieldsChange: (next: OptionalStudentProfileFields) => void;
+  onParentMatchChange?: (match: ParentLookupMatch | null) => void;
   compact?: boolean;
 }
 
@@ -98,6 +99,7 @@ export const ParentPhoneFirstFields: React.FC<ParentPhoneFirstFieldsProps> = ({
   showEmail = true,
   optionalFields,
   onOptionalFieldsChange,
+  onParentMatchChange,
   compact = false,
 }) => {
   const [lookingUp, setLookingUp] = useState(false);
@@ -107,6 +109,7 @@ export const ParentPhoneFirstFields: React.FC<ParentPhoneFirstFieldsProps> = ({
 
   const applyMatch = (match: ParentLookupMatch) => {
     setMatchedParent(match);
+    onParentMatchChange?.(match);
     if (match.guardianName && (!guardianName.trim() || nameAutoFilledRef.current)) {
       onNameChange(match.guardianName);
       nameAutoFilledRef.current = true;
@@ -139,6 +142,7 @@ export const ParentPhoneFirstFields: React.FC<ParentPhoneFirstFieldsProps> = ({
     const digits = guardianPhone.replace(/\D/g, '');
     if (digits.length < 7) {
       setMatchedParent(null);
+      onParentMatchChange?.(null);
       lastLookupDigitsRef.current = '';
       return;
     }
@@ -184,9 +188,11 @@ export const ParentPhoneFirstFields: React.FC<ParentPhoneFirstFieldsProps> = ({
             siblingNames: data.siblingNames || [],
             matchedStudentCount: data.matchedStudentCount || 0,
             otherInstituteCount: data.otherInstituteCount || 0,
+            passwordAlreadySet: Boolean(data.passwordAlreadySet),
           });
         } else if (!localMatch) {
           setMatchedParent(null);
+          onParentMatchChange?.(null);
         }
       } catch {
         // Offline or network lookup failure is non-fatal
@@ -253,6 +259,7 @@ export const ParentPhoneFirstFields: React.FC<ParentPhoneFirstFieldsProps> = ({
                 onPhoneChange(e.target.value);
                 if (!e.target.value.trim()) {
                   setMatchedParent(null);
+                  onParentMatchChange?.(null);
                   lastLookupDigitsRef.current = '';
                 }
               }}
@@ -318,10 +325,15 @@ export const ParentPhoneFirstFields: React.FC<ParentPhoneFirstFieldsProps> = ({
               )}
               {matchedParent.matchedStudentCount > 0 && (matchedParent.otherInstituteCount || 0) > 0 && ' · '}
               {(matchedParent.otherInstituteCount || 0) > 0 && (
-                <span>
-                  Also linked in {matchedParent.otherInstituteCount} other{' '}
-                  {matchedParent.otherInstituteCount === 1 ? 'institute' : 'institutes'}
-                </span>
+                <span>Also linked in other institute/s</span>
+              )}
+              {matchedParent.passwordAlreadySet && (
+                <>
+                  {(matchedParent.matchedStudentCount > 0 || (matchedParent.otherInstituteCount || 0) > 0) && ' · '}
+                  <span className="font-semibold text-emerald-700">
+                    Password already set
+                  </span>
+                </>
               )}
             </div>
           </div>

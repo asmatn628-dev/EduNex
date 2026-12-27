@@ -1035,8 +1035,9 @@ export function exportFeeLedgerPdf(params: {
     status: string;
   }>;
   designOverride?: Partial<PdfDesignSettings> | null;
+  paidLabel?: string;
 }): void {
-  const { institute, filterLabel, totals, rows, designOverride } = params;
+  const { institute, filterLabel, totals, rows, designOverride, paidLabel = 'Collected' } = params;
   const theme = getTheme(designOverride);
   const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
 
@@ -1045,17 +1046,17 @@ export function exportFeeLedgerPdf(params: {
     theme,
     title: `${institute.name} — Fee Ledger Report`,
     subtitle: filterLabel,
-    metaLine: `Billed: ${formatCurrency(totals.billed)}  ·  Collected: ${formatCurrency(
+    metaLine: `Billed: ${formatCurrency(totals.billed)}  ·  ${paidLabel}: ${formatCurrency(
       totals.collected
-    )}  ·  Outstanding: ${formatCurrency(totals.outstanding)}`,
+    )}  ·  ${paidLabel === 'Paid' ? 'Pending' : 'Outstanding'}: ${formatCurrency(totals.outstanding)}`,
     marginX: 36,
   });
 
   if (theme.isPro) {
     y = drawSummaryCards(doc, theme, y, 36, [
       { label: 'Total Billed', value: formatCurrency(totals.billed), tone: 'primary' },
-      { label: 'Collected', value: formatCurrency(totals.collected), tone: 'secondary' },
-      { label: 'Outstanding', value: formatCurrency(totals.outstanding), tone: 'accent' },
+      { label: paidLabel, value: formatCurrency(totals.collected), tone: 'secondary' },
+      { label: paidLabel === 'Paid' ? 'Pending' : 'Outstanding', value: formatCurrency(totals.outstanding), tone: 'accent' },
       { label: 'Invoices', value: String(rows.length), tone: 'primary' },
     ]);
   }

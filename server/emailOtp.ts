@@ -5,9 +5,10 @@ export const ADMIN_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const ADMIN_OTP_RESEND_COOLDOWN_MS = 45 * 1000; // 45 seconds
 export const ADMIN_OTP_MAX_ATTEMPTS = 5;
 export const REGISTER_EMAIL_VERIFICATION_TTL_MS = 20 * 60 * 1000; // 20 minutes
+export const FORGOT_PASSWORD_RESET_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const DEFAULT_RESEND_FROM_EMAIL = 'EduNex <verify@edunex.pk>';
 
-export type OtpChallengeScope = 'login' | 'register';
+export type OtpChallengeScope = 'login' | 'register' | 'forgot-password';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const OTP_RE = /^\d{6}$/;
@@ -70,7 +71,12 @@ export function computeEmailChallengeId(
   scope: OtpChallengeScope = 'login'
 ): string {
   const norm = normalizeEmail(email);
-  const prefix = scope === 'register' ? 'edunex-register-otp:' : 'edunex-email-otp:';
+  const prefix =
+    scope === 'register'
+      ? 'edunex-register-otp:'
+      : scope === 'forgot-password'
+      ? 'edunex-forgot-otp:'
+      : 'edunex-email-otp:';
   return crypto.createHash('sha256').update(`${prefix}${norm}`).digest('hex').slice(0, 40);
 }
 
@@ -146,6 +152,81 @@ export function verifyEmailVerificationToken(params: {
     return { ok: true, email: expectedNorm };
   } catch {
     return { ok: false, error: 'Malformed email verification token.' };
+  }
+}
+
+export interface PasswordResetTokenPayload {
+  kind: 'forgot-password-verified';
+  email: string;
+  iat: number;
+  exp: number;
+}
+
+export function signPasswordResetToken(params: {
+  email: string;
+  secret: string;
+  now?: number;
+  ttlMs?: number;
+}): string {
+  const now = params.now ?? Date.now();
+  const ttlMs = params.ttlMs ?? FORGOT_PASSWORD_RESET_TTL_MS;
+  const payload: PasswordResetTokenPayload = {
+    kind: 'forgot-password-verified',
+    email: normalizeEmail(params.email),
+    iat: now,
+    exp: now + ttlMs,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', params.secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyPasswordResetToken(params: {
+  token: unknown;
+  expectedEmail: string;
+  secrets: string[];
+  now?: number;
+}): { ok: true; email: string } | { ok: false; error: string } {
+  if (typeof params.token !== 'string' || !params.token.trim()) {
+    return { ok: false, error: 'Missing password reset verification token.' };
+  }
+  const parts = params.token.trim().split('.');
+  if (parts.length !== 2) {
+    return { ok: false, error: 'Invalid password reset verification token.' };
+  }
+  const [encoded, sig] = parts;
+  const providedBuf = Buffer.from(sig);
+  let signatureValid = false;
+  for (const secret of params.secrets) {
+    if (!secret) continue;
+    const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+    const expectedBuf = Buffer.from(expectedSig);
+    if (providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+      signatureValid = true;
+      break;
+    }
+  }
+  if (!signatureValid) {
+    return { ok: false, error: 'Invalid password reset verification signature.' };
+  }
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as PasswordResetTokenPayload;
+    const now = params.now ?? Date.now();
+    const expectedNorm = normalizeEmail(params.expectedEmail);
+    if (!decoded || decoded.kind !== 'forgot-password-verified' || typeof decoded.exp !== 'number') {
+      return { ok: false, error: 'Invalid password reset token payload.' };
+    }
+    if (now > decoded.exp) {
+      return { ok: false, error: 'Password reset verification expired. Please request a new OTP.' };
+    }
+    if (!expectedNorm || normalizeEmail(decoded.email) !== expectedNorm) {
+      return { ok: false, error: 'Verified email does not match the password reset email.' };
+    }
+    return { ok: true, email: expectedNorm };
+  } catch {
+    return { ok: false, error: 'Malformed password reset token.' };
   }
 }
 
@@ -332,6 +413,85 @@ export function buildRegistrationOtpEmail(params: {
               </p>
               <p style="margin:0;font-size:12px;line-height:1.5;color:#64748B;">
                 If you did not request this code, no action is needed.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px;border-top:1px solid #E5DFD3;font-size:11px;color:#64748B;">
+              EduNex Campus Management Platform · Sent from verify@edunex.pk · Do not share this verification code with anyone.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, html, text };
+}
+
+export function buildForgotPasswordOtpEmail(params: {
+  otp: string;
+  recipientName?: string;
+  instituteName?: string;
+  expiresMinutes?: number;
+}): { subject: string; html: string; text: string } {
+  const safeOtp = params.otp.replace(/\D/g, '').slice(0, 6);
+  const expiresMinutes = params.expiresMinutes ?? Math.round(ADMIN_OTP_TTL_MS / 60_000);
+  const greetingName = params.recipientName?.trim() || 'User';
+  const campusLabel = params.instituteName?.trim() || 'EduNex';
+
+  const subject = `Reset Your EduNex Password: ${safeOtp}`;
+  const text = [
+    `Hello ${greetingName},`,
+    '',
+    `Use the verification code below to reset your password for ${campusLabel} on EduNex:`,
+    '',
+    safeOtp,
+    '',
+    `This code expires in ${expiresMinutes} minutes and can only be used once.`,
+    'If you did not request a password reset, you can safely ignore this email.',
+    '',
+    'Sent by EduNex (verify@edunex.pk)',
+  ].join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#FAF8F4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1E293B;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;background-color:#FFFFFF;border:1px solid #E5DFD3;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td style="background-color:#1B4332;padding:24px 28px;color:#FAF8F4;">
+              <div style="font-size:18px;font-weight:700;letter-spacing:-0.01em;">EduNex</div>
+              <div style="font-size:12px;color:#D8E8DF;margin-top:4px;">Password Reset Verification</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              <p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#1E293B;">
+                Hello ${escapeHtml(greetingName)},
+              </p>
+              <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#526071;">
+                Enter the one-time verification code below to reset your password for <strong style="color:#1E293B;">${escapeHtml(campusLabel)}</strong>.
+              </p>
+              <div style="background-color:#FAF8F4;border:1px solid #E5DFD3;border-radius:12px;padding:18px 20px;text-align:center;margin:0 0 22px;">
+                <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.28em;color:#1B4332;">
+                  ${escapeHtml(safeOtp)}
+                </div>
+              </div>
+              <p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#526071;">
+                This code expires in <strong style="color:#1E293B;">${expiresMinutes} minutes</strong> and can only be used once.
+              </p>
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#64748B;">
+                If you did not request a password reset, you can safely ignore this email — your password remains unchanged.
               </p>
             </td>
           </tr>

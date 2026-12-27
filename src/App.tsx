@@ -147,6 +147,7 @@ import {
   loadSelectedParentStudentId,
   resolveSelectedParentStudent,
   saveSelectedParentStudentId,
+  scopeBundleForParentFees,
   scopeBundleForParentStudent,
 } from './utils/parentPortal';
 
@@ -662,6 +663,12 @@ export default function App() {
     if (effectiveRole !== 'parent' || !activeParentStudent) return bundle;
     return scopeBundleForParentStudent(bundle, activeParentStudent.id, effectiveRole);
   }, [bundle, effectiveRole, activeParentStudent]);
+
+  const parentAllChildrenFeesBundle = useMemo<InstituteBundle | null>(() => {
+    if (!bundle) return null;
+    if (effectiveRole !== 'parent') return bundle;
+    return scopeBundleForParentFees(bundle, parentLinkedStudents, effectiveRole);
+  }, [bundle, effectiveRole, parentLinkedStudents]);
 
   const activeWorkspaceBundle = useMemo<InstituteBundle | null>(() => {
     if (!bundle) return null;
@@ -4138,6 +4145,8 @@ export default function App() {
                 bundle={
                   effectiveRole === 'teacher' && teacherInchargeBundle
                     ? teacherInchargeBundle
+                    : effectiveRole === 'parent' && parentAllChildrenFeesBundle
+                    ? parentAllChildrenFeesBundle
                     : activeWorkspaceBundle || bundle
                 }
                 effectiveRole={effectiveRole}

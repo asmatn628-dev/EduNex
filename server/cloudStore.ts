@@ -441,9 +441,14 @@ export function getAuthKeysForUser(
   if (u.firebaseUid) {
     keys.push(`g_${u.firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`);
   }
-  if (u.role === 'admin' && u.email) {
+  if (u.email) {
     const normEmail = u.email.trim().toLowerCase();
-    if (normEmail) keys.push(`ea_${normEmail}`);
+    if (normEmail) {
+      keys.push(`em_${normEmail}`);
+      if (u.role === 'admin') {
+        keys.push(`ea_${normEmail}`);
+      }
+    }
   }
   return Array.from(new Set(keys));
 }
@@ -827,6 +832,7 @@ export interface ParentCrossInstituteLookupResult {
   siblingNames: string[];
   matchedStudentCount: number;
   otherInstituteCount: number;
+  passwordAlreadySet: boolean;
 }
 
 export async function lookupParentProfileByPhone(
@@ -908,6 +914,7 @@ export async function lookupParentProfileByPhone(
     siblingNames: currentMatches.map((s) => s.fullName).filter(Boolean),
     matchedStudentCount: currentMatches.length,
     otherInstituteCount: otherInstituteIds.size,
+    passwordAlreadySet: matchingAccounts.some((acc) => !acc.mustChangePassword),
   };
 }
 
@@ -975,28 +982,57 @@ export async function listParentFamilyInstitutes(
   return results;
 }
 
-export async function lookupAdminAccountsByEmail(email: string): Promise<StoredUser[]> {
+export async function lookupAuthAccountsByEmail(email: string): Promise<StoredUser[]> {
   const normEmail = email.trim().toLowerCase();
   if (!normEmail) return [];
-  const emailKey = `ea_${normEmail}`;
+
   if (getR2Config().isConfigured) {
     try {
-      const byEmail = (await lookupAuthInR2Buckets(emailKey)).filter(
-        (u) => u.role === 'admin' && u.email && u.email.trim().toLowerCase() === normEmail
-      );
-      if (byEmail.length > 0) return byEmail;
+      const [byUserEmail, byAdminEmail] = await Promise.all([
+        lookupAuthInR2Buckets(`em_${normEmail}`),
+        lookupAuthInR2Buckets(`ea_${normEmail}`),
+      ]);
+      const dedup = new Map<string, StoredUser>();
+      for (const u of [...byUserEmail, ...byAdminEmail]) {
+        if (u.email && u.email.trim().toLowerCase() === normEmail) {
+          dedup.set(`${u.instituteId}:${u.id}`, u);
+        }
+      }
+      if (dedup.size > 0) return Array.from(dedup.values());
     } catch (err) {
-      console.warn('[cloudStore] R2 email admin lookup failed:', err instanceof Error ? err.message : err);
+      console.warn('[cloudStore] R2 email lookup failed:', err instanceof Error ? err.message : err);
     }
   }
+
   const local = loadLocalStore();
   return local.users.filter(
     (u) =>
       Boolean(local.institutes[u.instituteId]) &&
-      u.role === 'admin' &&
-      u.email &&
-      u.email.trim().toLowerCase() === normEmail
+      Boolean(u.email && u.email.trim().toLowerCase() === normEmail)
   );
+}
+
+export async function lookupAdminAccountsByEmail(email: string): Promise<StoredUser[]> {
+  const matches = await lookupAuthAccountsByEmail(email);
+  return matches.filter((u) => u.role === 'admin');
+}
+
+export async function lookupCampusRegistrationConflict(params: {
+  email?: string;
+  phone?: string;
+}): Promise<{ emailExists: boolean; phoneExists: boolean }> {
+  const normEmail = (params.email || '').trim().toLowerCase();
+  const rawPhone = (params.phone || '').trim();
+  const phoneDigits = normalizePhone(rawPhone);
+
+  const [emailAccounts, phoneAccounts] = await Promise.all([
+    normEmail ? lookupAuthAccountsByEmail(normEmail) : Promise.resolve([]),
+    phoneDigits.length >= 7 ? lookupAuthAccountsByIdentifier(rawPhone) : Promise.resolve([]),
+  ]);
+
+  const emailExists = emailAccounts.some((u) => u.role === 'admin');
+  const phoneExists = phoneAccounts.some((u) => u.role === 'admin');
+  return { emailExists, phoneExists };
 }
 
 export async function lookupAdminAccountsByGoogle(
