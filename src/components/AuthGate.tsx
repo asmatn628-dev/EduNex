@@ -33,6 +33,7 @@ import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import type { PublicPageId } from '../utils/publicPages';
 import { EduNexLogo } from './EduNexLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { WhatsAppSupportButton } from './WhatsAppSupportButton';
 
 export interface GoogleVerifiedProfile {
   idToken: string;
@@ -2338,9 +2339,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             )}
           </div>
 
-          <div className="mt-8 pt-4 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2 text-xs text-[#526071]">
-            <span>Isolated multi-institute workspaces</span>
-            <span>Offline Sync · Role-Scoped Portals</span>
+          <div className="mt-8 pt-4 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3 text-xs text-[#526071]">
+            <span>Isolated multi-institute workspaces · Offline Sync</span>
+            <WhatsAppSupportButton
+              variant="subtle"
+              size="sm"
+              label="WhatsApp Support"
+              showNumber
+              message="Assalam-o-Alaikum EduNex Support, I need help signing in or setting up our campus."
+              testId="auth-whatsapp-support"
+            />
           </div>
         </section>
       </main>

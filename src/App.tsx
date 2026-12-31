@@ -41,6 +41,7 @@ import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal'
 import { NotificationCenterButton } from './components/NotificationCenterButton';
 import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
 import { FeatureUnavailableCard } from './components/FeatureUnavailableBanner';
+import { WhatsAppSupportButton } from './components/WhatsAppSupportButton';
 import { PdfDesignProvider } from './context/PdfDesignContext';
 import { EduNexLogo } from './components/EduNexLogo';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -3561,6 +3562,18 @@ export default function App() {
           </div>
         )}
 
+        <div className="px-3.5 py-2.5 border-t border-[#E5DFD3] bg-[#FAF8F4]/50">
+          <WhatsAppSupportButton
+            variant="subtle"
+            size="sm"
+            label="WhatsApp Support"
+            showNumber
+            className="w-full justify-between"
+            message={`Assalam-o-Alaikum EduNex Support, ${bundle.institute.name} (${bundle.institute.code}) needs assistance.`}
+            testId="sidebar-whatsapp-support"
+          />
+        </div>
+
         <div className="p-3.5 border-t border-[#E5DFD3] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <AvatarBox
@@ -5035,6 +5048,18 @@ export default function App() {
                 </select>
               </div>
             )}
+
+            <div className="pt-2">
+              <WhatsAppSupportButton
+                variant="secondary"
+                size="md"
+                label="WhatsApp Support"
+                showNumber
+                className="w-full justify-between"
+                message={`Assalam-o-Alaikum EduNex Support, ${bundle.institute.name} (${bundle.institute.code}) needs assistance.`}
+                testId="more-whatsapp-support"
+              />
+            </div>
 
             <div className="pt-3 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">

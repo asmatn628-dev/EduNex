@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { EduNexLogo } from './EduNexLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { WhatsAppSupportButton } from './WhatsAppSupportButton';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
 import {
@@ -360,11 +361,20 @@ export const PublicSiteFooter: React.FC<PublicFooterProps> = ({ onNavigate, onOp
   return (
     <footer className="border-t border-[#E5DFD3] bg-[#FFFFFF] text-[#526071]">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 grid grid-cols-1 md:grid-cols-12 gap-8">
-        <div className="md:col-span-5 space-y-3">
+        <div className="md:col-span-5 space-y-3.5">
           <EduNexLogo size="sm" wordmarkClassName="text-lg" />
           <p className="text-sm leading-relaxed max-w-sm">
             A calm, offline-ready operating workspace built for schools, academies, colleges, and coaching centers to manage attendance, fees, grades, payroll, and family communication in one place.
           </p>
+          <div className="pt-1">
+            <WhatsAppSupportButton
+              variant="secondary"
+              size="sm"
+              label="WhatsApp Support"
+              showNumber
+              testId="footer-whatsapp-support"
+            />
+          </div>
         </div>
 
         <div className="md:col-span-3 space-y-2.5 text-sm">
@@ -768,7 +778,24 @@ export const PublicInfoPage: React.FC<PublicInfoPageProps> = ({
             ))}
 
             {page === 'contact' && (
-              <div className="rounded-2xl border border-[#E5DFD3] bg-[#FFFFFF] p-6 grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <div className="rounded-2xl border border-[#E5DFD3] bg-[#FFFFFF] p-6 grid grid-cols-1 sm:grid-cols-3 gap-5">
+                <div className="space-y-2 sm:col-span-1">
+                  <div className="text-sm font-semibold text-[#15803D]">
+                    WhatsApp Support Desk
+                  </div>
+                  <p className="text-xs text-[#526071] leading-relaxed">
+                    Chat directly with our onboarding and billing team on WhatsApp for quick assistance.
+                  </p>
+                  <div className="pt-1">
+                    <WhatsAppSupportButton
+                      variant="primary"
+                      size="sm"
+                      label="Chat on WhatsApp"
+                      showNumber
+                      testId="contact-whatsapp-support"
+                    />
+                  </div>
+                </div>
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#1B4332]">
                     <Mail className="w-4 h-4" />
@@ -801,6 +828,13 @@ export const PublicInfoPage: React.FC<PublicInfoPageProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <WhatsAppSupportButton
+                  variant="dark-surface"
+                  size="md"
+                  label="WhatsApp Support"
+                  showNumber
+                  testId="info-cta-whatsapp-support"
+                />
                 <button
                   type="button"
                   onClick={() => onNavigate('login')}

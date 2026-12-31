@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { PaymentAccountLogo } from './PaymentAccountLogo';
 import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
+import { WhatsAppSupportButton } from './WhatsAppSupportButton';
 import type {
   BillingCycle,
   BillingPaymentRequest,
@@ -999,7 +1000,16 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
             Manage {instituteName}&apos;s subscription cycle, optional add-ons, and PKR transfer proofs.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <WhatsAppSupportButton
+            variant="secondary"
+            size="sm"
+            label="WhatsApp Support"
+            showNumber
+            message={`Assalam-o-Alaikum EduNex Support, I need billing assistance for ${instituteName}.`}
+            testId="billing-whatsapp-support"
+            className="min-h-[40px]"
+          />
           {isSuperAdmin && onOpenSuperAdmin && (
             <button
               type="button"
@@ -2328,13 +2338,23 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
                 {/* Modal Footer Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentModalOpen(false)}
-                    className="rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-sm font-semibold text-[#1E293B] min-h-[44px]"
-                  >
-                    {formSuccess ? 'Done' : 'Cancel'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentModalOpen(false)}
+                      className="rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-sm font-semibold text-[#1E293B] min-h-[44px]"
+                    >
+                      {formSuccess ? 'Done' : 'Cancel'}
+                    </button>
+                    <WhatsAppSupportButton
+                      variant="secondary"
+                      size="sm"
+                      label="Payment Help"
+                      message={`Assalam-o-Alaikum EduNex Support, I need help with payment verification for ${instituteName} (${formatPkr(quote.totalAmountPkr)}).`}
+                      testId="payment-modal-whatsapp-support"
+                      className="min-h-[44px]"
+                    />
+                  </div>
                   <button
                     type="submit"
                     data-testid="submit-payment-proof-btn"

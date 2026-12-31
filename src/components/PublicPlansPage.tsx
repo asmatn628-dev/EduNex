@@ -19,6 +19,7 @@ import home3dPortalsBg from '../assets/images/home_3d_portals_bg.jpg';
 import { DepthBevelIcon, Tilt3DCard } from './Home3DShowcase';
 import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
+import { WhatsAppSupportButton } from './WhatsAppSupportButton';
 import type { PublicPageId } from '../utils/publicPages';
 import type {
   BasePlanConfig,
@@ -865,6 +866,15 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                 </p>
               </div>
               <div className="relative flex flex-wrap items-center gap-3 shrink-0">
+                <WhatsAppSupportButton
+                  variant="dark-surface"
+                  size="md"
+                  label="WhatsApp Support"
+                  showNumber
+                  message="Assalam-o-Alaikum EduNex Support, I have a question about plans & pricing."
+                  testId="plans-whatsapp-support"
+                  className="min-h-[46px]"
+                />
                 <button
                   type="button"
                   onClick={() => onNavigate('create')}
