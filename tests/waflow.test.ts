@@ -346,6 +346,36 @@ test('WaFlow outbound verify & status calls send exact auth/payload and auto-act
     const loaded = await loadInstituteSnapshot(instId);
     assert.equal(loaded?.bucket.institute.subscription?.smsCredits, 500);
     assert.equal(loaded?.bucket.institute.subscription?.planId, 'tier_100');
+
+    // Amount mismatch defense-in-depth: even if action==='approve', wrong reportedAmount holds for review
+    const reqMismatch = await createBillingRequest({
+      instituteId: instId,
+      instituteName: 'WaFlow Academy',
+      instituteCode: 'WFA-01',
+      submittedByUserId: 'usr_wf_admin',
+      submittedByName: 'WaFlow Admin',
+      quoteInput: {
+        planId: 'tier_100',
+        billingCycle: '3m',
+        smsPackId: null,
+        includeProDesign: false,
+        aiScanPackId: null,
+      },
+      paymentMethod: 'jazzcash',
+      transactionRef: 'TID-WF-MISMATCH-1',
+      senderName: 'WaFlow Admin',
+    });
+    const held = await applyWaFlowVerificationResult({
+      orderId: reqMismatch.id,
+      action: 'approve',
+      verificationStatus: 'verified',
+      message: 'Verified',
+      reportedAmount: 1000, // expected 1500
+    });
+    assert.equal(held.request.status, 'pending');
+    assert.equal(held.request.verificationStatus, 'amount_mismatch');
+    assert.equal(held.subscription, null);
+    assert.match(held.request.verificationReason || '', /1,000.*1,500/);
   } finally {
     mockServer.close();
     invalidateBillingCache();
@@ -362,3 +392,40 @@ test('WaFlow outbound verify & status calls send exact auth/payload and auto-act
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('resolveWaFlowCallbackUrl handles bare and prefixed production URLs without double-protocol', async () => {
+  const { resolveWaFlowCallbackUrl } = await import('../server/waflow.ts');
+  const prevPublic = process.env.PUBLIC_APP_URL;
+  const prevApp = process.env.APP_URL;
+  const prevVercel = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  delete process.env.PUBLIC_APP_URL;
+  delete process.env.APP_URL;
+  try {
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = 'edunex.vercel.app';
+    assert.equal(
+      resolveWaFlowCallbackUrl(),
+      'https://edunex.vercel.app/api/payments/waflow-callback',
+    );
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = 'https://edunex.pk/';
+    assert.equal(
+      resolveWaFlowCallbackUrl(),
+      'https://edunex.pk/api/payments/waflow-callback',
+    );
+  } finally {
+    if (prevPublic === undefined) delete process.env.PUBLIC_APP_URL;
+    else process.env.PUBLIC_APP_URL = prevPublic;
+    if (prevApp === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevApp;
+    if (prevVercel === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    else process.env.VERCEL_PROJECT_PRODUCTION_URL = prevVercel;
+  }
+
+  // orderId mismatch is held for manual review
+  const mismatch = classifyWaFlowResponse(
+    { status: 'verified', verified: true, orderId: 'pay_other_order' },
+    { requireVerifiedFlag: true, expectedOrderId: 'pay_expected_order' },
+  );
+  assert.equal(mismatch.action, 'manual_review');
+  assert.equal(mismatch.verificationStatus, 'invalid');
+});
+

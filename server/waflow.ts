@@ -16,6 +16,8 @@ export interface WaFlowRawResponse {
   orderId?: string;
   source?: string;
   amount?: number;
+  receivedAmount?: number;
+  paidAmount?: number;
   transactionId?: string;
 }
 
@@ -25,6 +27,8 @@ export interface WaFlowNormalizedResult {
   message: string;
   verified: boolean;
   rawStatus: string;
+  reportedAmount?: number;
+  reportedOrderId?: string;
 }
 
 const DEFAULT_MANUAL_REASONS = new Set([
@@ -69,10 +73,14 @@ export function resolveWaFlowCallbackUrl(req?: {
   protocol?: string;
   get?: (name: string) => string | undefined;
 }): string {
+  const rawVercelProd = (process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim();
+  const vercelProdUrl = rawVercelProd
+    ? /^https?:\/\//i.test(rawVercelProd)
+      ? rawVercelProd
+      : `https://${rawVercelProd}`
+    : '';
   const envBase = normalizeBaseUrl(
-    process.env.PUBLIC_APP_URL || process.env.APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL
-      ? (process.env.PUBLIC_APP_URL || process.env.APP_URL || `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`)
-      : '',
+    process.env.PUBLIC_APP_URL || process.env.APP_URL || vercelProdUrl,
   );
   if (envBase) {
     return `${envBase}/api/payments/waflow-callback`;
@@ -127,7 +135,7 @@ export function verifyWaFlowSignature(
 
 export function classifyWaFlowResponse(
   payload: unknown,
-  options: { requireVerifiedFlag: boolean },
+  options: { requireVerifiedFlag: boolean; expectedOrderId?: string },
 ): WaFlowNormalizedResult {
   const data = (payload && typeof payload === 'object' ? payload : {}) as WaFlowRawResponse;
   const rawStatus = typeof data.status === 'string' ? data.status.trim().toLowerCase() : '';
@@ -137,6 +145,31 @@ export function classifyWaFlowResponse(
     (typeof data.message === 'string' && data.message.trim()) ||
     (typeof data.error === 'string' && data.error.trim()) ||
     '';
+
+  const reportedOrderId =
+    typeof data.orderId === 'string' && data.orderId.trim() ? data.orderId.trim() : undefined;
+  const rawAmount =
+    typeof data.receivedAmount === 'number'
+      ? data.receivedAmount
+      : typeof data.paidAmount === 'number'
+        ? data.paidAmount
+        : typeof data.amount === 'number'
+          ? data.amount
+          : undefined;
+  const reportedAmount =
+    typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount : undefined;
+
+  if (options.expectedOrderId && reportedOrderId && reportedOrderId !== options.expectedOrderId) {
+    return {
+      action: 'manual_review',
+      verificationStatus: 'invalid',
+      message: 'Verification response order reference did not match this order. Held for manual review.',
+      verified: false,
+      rawStatus: 'order_mismatch',
+      reportedAmount,
+      reportedOrderId,
+    };
+  }
 
   if (
     rawStatus === 'verified' &&
@@ -148,6 +181,8 @@ export function classifyWaFlowResponse(
       message: reasonText || 'Payment verified automatically.',
       verified: true,
       rawStatus,
+      reportedAmount,
+      reportedOrderId,
     };
   }
 
@@ -158,6 +193,8 @@ export function classifyWaFlowResponse(
       message: 'Waiting for bank confirmation',
       verified: false,
       rawStatus,
+      reportedAmount,
+      reportedOrderId,
     };
   }
 
@@ -174,6 +211,8 @@ export function classifyWaFlowResponse(
       message: reasonText || fallbackLabel,
       verified: false,
       rawStatus,
+      reportedAmount,
+      reportedOrderId,
     };
   }
 
@@ -183,6 +222,8 @@ export function classifyWaFlowResponse(
     message: reasonText || 'Held for manual review by Super Admin.',
     verified: false,
     rawStatus: rawStatus || 'unknown',
+    reportedAmount,
+    reportedOrderId,
   };
 }
 
@@ -224,8 +265,8 @@ export async function verifyPaymentScreenshotWithWaFlow(params: {
         orderId: params.orderId,
         expectedAmount: params.expectedAmount,
         imageBase64: params.imageBase64,
-        mimeType: params.mimeType,
-        phone: params.phone,
+        mimeType: params.mimeType.split(';')[0].trim().toLowerCase() || 'image/webp',
+        phone: params.phone.trim(),
         callbackUrl: params.callbackUrl,
       }),
       signal: AbortSignal.timeout(25_000),
@@ -254,7 +295,10 @@ export async function verifyPaymentScreenshotWithWaFlow(params: {
       };
     }
 
-    const result = classifyWaFlowResponse(data, { requireVerifiedFlag: true });
+    const result = classifyWaFlowResponse(data, {
+      requireVerifiedFlag: true,
+      expectedOrderId: params.orderId,
+    });
     return { ok: true, data, result, httpStatus: res.status };
   } catch (err) {
     const msg =
@@ -309,7 +353,10 @@ export async function checkPaymentStatusWithWaFlow(orderId: string): Promise<
       return { ok: false, httpStatus: res.status, error: errMsg };
     }
 
-    const result = classifyWaFlowResponse(data, { requireVerifiedFlag: false });
+    const result = classifyWaFlowResponse(data, {
+      requireVerifiedFlag: false,
+      expectedOrderId: orderId,
+    });
     return { ok: true, data, result, httpStatus: res.status };
   } catch (err) {
     return {

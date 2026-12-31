@@ -332,6 +332,69 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
     }
   };
 
+  const handleCheckRequestStatus = async (req: BillingPaymentRequest) => {
+    setBusyId(req.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/billing/requests/${encodeURIComponent(req.id)}/verification-status?compact=1`,
+        { headers: authHeaders },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        r?: CompactBillingRequest;
+        s?: CompactSubTuple;
+        vm?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to check verification status.');
+      }
+      const updatedReq = data.r ? unpackBillingRequest(data.r, configDraft) : null;
+      const updatedSub = data.s ? unpackSubscription(data.s, configDraft) : null;
+      if (updatedReq) {
+        setRequests((prev) => prev.map((item) => (item.id === req.id ? updatedReq : item)));
+      }
+      if (updatedReq?.status === 'approved') {
+        const nowMs = Date.now();
+        if (updatedSub) {
+          setInstitutes((prev) =>
+            prev.map((inst) =>
+              inst.instituteId === req.instituteId
+                ? {
+                    ...inst,
+                    subscription: updatedSub,
+                    effectiveStudentLimit: getEffectiveStudentLimit(updatedSub, nowMs, configDraft),
+                    proDesignActive: isProDesignActive(updatedSub, nowMs),
+                    isExpiredPaidPlan: isExpiredPaidPlan(updatedSub, nowMs),
+                    pendingRequestCount: Math.max(0, inst.pendingRequestCount - 1),
+                    lastUpdatedAt: updatedSub.updatedAt,
+                  }
+                : inst,
+            ),
+          );
+          setStats((prev) => ({
+            ...prev,
+            pendingRequests: Math.max(0, prev.pendingRequests - 1),
+            approvedRequests: prev.approvedRequests + 1,
+            totalApprovedRevenuePkr: prev.totalApprovedRevenuePkr + (req.quote.totalAmountPkr || 0),
+            totalSmsCreditsIssued: prev.totalSmsCreditsIssued + (req.quote.smsCreditsAdded || 0),
+            totalAiScanCreditsIssued:
+              prev.totalAiScanCreditsIssued + (req.quote.aiScanCreditsAdded || 0),
+          }));
+        }
+        setNotice(`WaFlow confirmed and activated ${req.instituteName}.`);
+        onSubscriptionChanged?.();
+      } else {
+        setNotice(data.vm || updatedReq?.verificationReason || 'Still pending verification.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to check verification status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleRejectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectTarget) return;
@@ -940,6 +1003,17 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                           )}
                           {req.status === 'pending' && (
                             <>
+                              {req.proofKey && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === req.id}
+                                  onClick={() => void handleCheckRequestStatus(req)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-1.5 text-[11px] font-semibold text-[#1E293B] disabled:opacity-50"
+                                >
+                                  <RefreshCw className={`w-3 h-3 ${busyId === req.id ? 'animate-spin' : ''}`} />
+                                  <span>Check</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={busyId === req.id}

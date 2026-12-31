@@ -919,11 +919,12 @@ export function createApiApp() {
 
   const defaultJsonParser = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
+    const normalizedPath = req.path.replace(/\/+$/, '');
     if (
-      req.path === '/api/marks/detect-sheet' ||
-      req.path.startsWith('/api/esheet/') ||
-      req.path === '/api/webhooks/resend' ||
-      req.path === '/api/payments/waflow-callback'
+      normalizedPath === '/api/marks/detect-sheet' ||
+      normalizedPath.startsWith('/api/esheet/') ||
+      normalizedPath === '/api/webhooks/resend' ||
+      normalizedPath === '/api/payments/waflow-callback'
     ) {
       next();
       return;
@@ -4222,7 +4223,7 @@ export function createApiApp() {
       let activatedSubscription = null;
       let verificationMessage: string | undefined;
 
-      const mimeCandidate = (request.proofMimeType || '').toLowerCase();
+      const mimeCandidate = (request.proofMimeType || '').split(';')[0].trim().toLowerCase();
       const isImageProof =
         Boolean(request.proofKey) &&
         (mimeCandidate === 'image/webp' ||
@@ -4242,8 +4243,11 @@ export function createApiApp() {
               orderId: request.id,
               expectedAmount: request.quote.totalAmountPkr,
               imageBase64: proofObj.buffer.toString('base64'),
-              mimeType: proofObj.mimeType || request.proofMimeType || 'image/webp',
-              phone: request.senderPhone || user.phone || '',
+              mimeType:
+                (proofObj.mimeType || '').split(';')[0].trim().toLowerCase() ||
+                mimeCandidate ||
+                'image/webp',
+              phone: (request.senderPhone || user.phone || '').trim(),
               callbackUrl: resolveWaFlowCallbackUrl(req),
             });
             const applied = await applyWaFlowVerificationResult({
@@ -4251,10 +4255,11 @@ export function createApiApp() {
               action: wf.result.action,
               verificationStatus: wf.result.verificationStatus,
               message: wf.result.message,
+              reportedAmount: wf.result.reportedAmount,
             });
             finalRequest = applied.request;
             activatedSubscription = applied.subscription;
-            verificationMessage = wf.result.message;
+            verificationMessage = applied.request.verificationReason || wf.result.message;
           }
         } catch (wfErr) {
           const fallbackMsg =
@@ -4319,8 +4324,8 @@ export function createApiApp() {
           return;
         }
         const owner = isSuperAdminEmail(user.email);
-        if (!owner && existing.instituteId !== user.instituteId) {
-          res.status(403).json({ error: 'You do not have access to this payment request.' });
+        if (!owner && (user.role !== 'admin' || existing.instituteId !== user.instituteId)) {
+          res.status(403).json({ error: 'Only institute admins or platform owners can check payment status.' });
           return;
         }
 
@@ -4364,13 +4369,15 @@ export function createApiApp() {
           action: check.result.action,
           verificationStatus: check.result.verificationStatus,
           message: check.result.message,
+          reportedAmount: check.result.reportedAmount,
         });
+        const responseMessage = applied.request.verificationReason || check.result.message;
 
         if (req.query.compact === '1') {
           res.json({
             r: packBillingRequest(applied.request),
             ...(applied.subscription ? { s: packSubscription(applied.subscription) } : {}),
-            vm: check.result.message,
+            vm: responseMessage,
           });
           return;
         }
@@ -4379,7 +4386,7 @@ export function createApiApp() {
           ...(applied.subscription ? { subscription: applied.subscription } : {}),
           status: applied.request.status,
           verificationStatus: applied.request.verificationStatus,
-          message: check.result.message,
+          message: responseMessage,
         });
       } catch (err) {
         res.status(500).json({
@@ -4438,13 +4445,17 @@ export function createApiApp() {
         return;
       }
 
-      const classified = classifyWaFlowResponse(payload, { requireVerifiedFlag: false });
+      const classified = classifyWaFlowResponse(payload, {
+        requireVerifiedFlag: false,
+        expectedOrderId: orderId,
+      });
       try {
         const applied = await applyWaFlowVerificationResult({
           orderId,
           action: classified.action,
           verificationStatus: classified.verificationStatus,
           message: classified.message,
+          reportedAmount: classified.reportedAmount,
         });
         res.json({
           ok: true,

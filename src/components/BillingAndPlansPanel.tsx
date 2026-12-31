@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import { PaymentAccountLogo } from './PaymentAccountLogo';
 import type {
@@ -125,6 +126,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   const [proofKey, setProofKey] = useState('');
   const [proofFileName, setProofFileName] = useState('');
   const [proofMimeType, setProofMimeType] = useState('');
+  const [proofSizeBytes, setProofSizeBytes] = useState<number | null>(null);
   const [uploadingProof, setUploadingProof] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -277,8 +279,10 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     setProofKey('');
     setProofFileName('');
     setProofMimeType('');
+    setProofSizeBytes(null);
     setFormError(null);
     setFormSuccess(null);
+    setFormNoticeTone('success');
     proofFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
@@ -294,9 +298,26 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
   const handleUploadProof = async (file: File) => {
     setFormError(null);
+    const lowerType = (file.type || '').split(';')[0].trim().toLowerCase();
+    const allowed = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf']);
+    if (!allowed.has(lowerType)) {
+      setFormError('Upload a JPG, PNG, WebP screenshot or PDF receipt.');
+      return;
+    }
+    if (lowerType === 'application/pdf' && file.size > 5 * 1024 * 1024) {
+      setFormError('PDF receipt must be under 5 MB.');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setFormError('Image file is too large (max 15 MB before automatic optimization).');
+      return;
+    }
     setUploadingProof(true);
     try {
       const preparedFile = await optimizePaymentScreenshot(file);
+      if (preparedFile.size > 5 * 1024 * 1024) {
+        throw new Error('Optimized receipt is still over 5 MB. Please upload a clearer cropped receipt.');
+      }
       const formData = new FormData();
       formData.append('category', 'receipts');
       formData.append('file', preparedFile);
@@ -316,6 +337,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       setProofKey(data.key);
       setProofMimeType(data.contentType || preparedFile.type || 'application/octet-stream');
       setProofFileName(preparedFile.name);
+      setProofSizeBytes(preparedFile.size);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to upload receipt file.');
     } finally {
@@ -323,49 +345,88 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     }
   };
 
-  const handleCheckVerificationStatus = async (orderId: string) => {
-    setCheckingOrderId(orderId);
-    setFormError(null);
-    setFormSuccess(null);
-    try {
-      const res = await fetch(
-        `/api/billing/requests/${encodeURIComponent(orderId)}/verification-status?compact=1`,
-        { headers: authHeaders },
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        r?: CompactBillingRequest;
-        s?: CompactSubTuple;
-        vm?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || 'Unable to check payment verification status.');
+  const handleCheckVerificationStatus = useCallback(
+    async (orderId: string, options?: { silent?: boolean }) => {
+      if (!options?.silent) {
+        setCheckingOrderId(orderId);
+        setFormError(null);
+        setFormSuccess(null);
       }
-      if (data.r) {
-        const updated = unpackBillingRequest(data.r, config);
-        setRequests((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-        if (updated.status === 'approved') {
-          setFormNoticeTone('success');
-          setFormSuccess('Payment verified automatically! Your plan and add-ons are now active.');
-        } else if (updated.verificationStatus === 'pending') {
-          setFormNoticeTone('warning');
-          setFormSuccess('Waiting for bank confirmation');
-        } else if (data.vm || updated.verificationReason) {
-          setFormNoticeTone('warning');
-          setFormSuccess(`Held for manual review: ${data.vm || updated.verificationReason}`);
+      try {
+        const res = await fetch(
+          `/api/billing/requests/${encodeURIComponent(orderId)}/verification-status?compact=1`,
+          { headers: authHeaders },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          r?: CompactBillingRequest;
+          s?: CompactSubTuple;
+          vm?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          if (!options?.silent) {
+            throw new Error(data.error || 'Unable to check payment verification status.');
+          }
+          return;
+        }
+        if (data.r) {
+          const updated = unpackBillingRequest(data.r, config);
+          setRequests((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          if (updated.status === 'approved') {
+            setFormNoticeTone('success');
+            setFormSuccess('Payment verified automatically! Your plan and add-ons are now active.');
+          } else if (!options?.silent && updated.verificationStatus === 'pending') {
+            setFormNoticeTone('warning');
+            setFormSuccess('Waiting for bank confirmation');
+          } else if (
+            updated.verificationStatus &&
+            updated.verificationStatus !== 'pending' &&
+            updated.verificationStatus !== 'verified' &&
+            (data.vm || updated.verificationReason)
+          ) {
+            setFormNoticeTone('warning');
+            setFormSuccess(`Held for manual review: ${data.vm || updated.verificationReason}`);
+          }
+        }
+        if (data.s) {
+          const nextSub = unpackSubscription(data.s, config);
+          setSubscription(nextSub);
+          onSubscriptionSyncRef.current?.(nextSub);
+        }
+      } catch (err) {
+        if (!options?.silent) {
+          setFormError(err instanceof Error ? err.message : 'Unable to check payment verification status.');
+        }
+      } finally {
+        if (!options?.silent) {
+          setCheckingOrderId(null);
         }
       }
-      if (data.s) {
-        const nextSub = unpackSubscription(data.s, config);
-        setSubscription(nextSub);
-        onSubscriptionSyncRef.current?.(nextSub);
+    },
+    [authHeaders, config],
+  );
+
+  // Gently poll when the latest order is waiting for async bank confirmation (fallback for delayed callbacks)
+  const pendingVerifyOrderId = useMemo(() => {
+    const match = requests.find(
+      (r) => r.status === 'pending' && r.verificationStatus === 'pending' && Boolean(r.proofKey),
+    );
+    return match?.id || null;
+  }, [requests]);
+
+  useEffect(() => {
+    if (!pendingVerifyOrderId) return;
+    let attempts = 0;
+    const maxAttempts = 6;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      void handleCheckVerificationStatus(pendingVerifyOrderId, { silent: true });
+      if (attempts >= maxAttempts) {
+        window.clearInterval(timer);
       }
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to check payment verification status.');
-    } finally {
-      setCheckingOrderId(null);
-    }
-  };
+    }, 8_000);
+    return () => window.clearInterval(timer);
+  }, [pendingVerifyOrderId, handleCheckVerificationStatus]);
 
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -446,6 +507,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       setProofKey('');
       setProofFileName('');
       setProofMimeType('');
+      setProofSizeBytes(null);
 
       if (createdReq?.status === 'approved') {
         setFormNoticeTone('success');
@@ -1098,7 +1160,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
               4. Submit Payment Proof
             </h4>
             <p className="text-xs text-[#526071] mt-0.5">
-              Enter the transfer reference after paying. Super Admin reviews and approves every request.
+              Enter your transfer details and attach a clear screenshot for automatic verification, with Super Admin review as fallback.
             </p>
           </div>
 
@@ -1179,29 +1241,51 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                   if (file) void handleUploadProof(file);
                 }}
               />
-              <button
-                type="button"
-                disabled={uploadingProof}
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1E293B] min-h-[42px]"
-              >
-                {uploadingProof ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Uploading...</span>
-                  </>
-                ) : proofFileName ? (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[#1B4332]" />
-                    <span className="truncate">{proofFileName}</span>
-                  </>
-                ) : (
-                  <>
-                    <FileUp className="w-3.5 h-3.5 text-[#526071]" />
-                    <span>Attach Receipt</span>
-                  </>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={uploadingProof}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3 py-2.5 text-xs font-semibold text-[#1E293B] min-h-[42px]"
+                >
+                  {uploadingProof ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Optimizing &amp; uploading...</span>
+                    </>
+                  ) : proofFileName ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#1B4332]" />
+                      <span className="truncate">{proofFileName}</span>
+                      {proofSizeBytes !== null && (
+                        <span className="shrink-0 font-mono text-[10px] text-[#526071]">
+                          {Math.max(1, Math.round(proofSizeBytes / 1024))} KB
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <FileUp className="w-3.5 h-3.5 text-[#526071]" />
+                      <span>Attach Receipt</span>
+                    </>
+                  )}
+                </button>
+                {proofKey && !uploadingProof && (
+                  <button
+                    type="button"
+                    aria-label="Remove attached receipt"
+                    onClick={() => {
+                      setProofKey('');
+                      setProofFileName('');
+                      setProofMimeType('');
+                      setProofSizeBytes(null);
+                    }}
+                    className="shrink-0 h-[42px] w-[42px] inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-white hover:bg-red-50 text-[#526071] hover:text-red-700"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 )}
-              </button>
+              </div>
             </div>
           </div>
 

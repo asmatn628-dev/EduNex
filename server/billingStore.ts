@@ -800,6 +800,7 @@ export async function applyWaFlowVerificationResult(params: {
   action: 'approve' | 'pending' | 'manual_review';
   verificationStatus: PaymentVerificationStatus;
   message: string;
+  reportedAmount?: number;
 }): Promise<{
   request: BillingPaymentRequest;
   subscription: InstituteSubscription | null;
@@ -822,6 +823,23 @@ export async function applyWaFlowVerificationResult(params: {
 
     const nowIso = new Date().toISOString();
     const cleanMsg = sanitizeShortText(params.message, 300);
+
+    // Defense-in-depth: never auto-approve if upstream reported a different amount than expected
+    if (
+      params.action === 'approve' &&
+      typeof params.reportedAmount === 'number' &&
+      Number.isFinite(params.reportedAmount) &&
+      Math.round(params.reportedAmount) !== Math.round(request.quote.totalAmountPkr)
+    ) {
+      request.verificationStatus = 'amount_mismatch';
+      request.verificationReason = sanitizeShortText(
+        `Amount mismatch: received Rs ${Math.round(params.reportedAmount).toLocaleString('en-PK')} but expected Rs ${Math.round(request.quote.totalAmountPkr).toLocaleString('en-PK')}. Held for manual review.`,
+        300,
+      );
+      request.verificationSource = 'waflow';
+      await saveBillingState(state);
+      return { request, subscription: null };
+    }
 
     if (params.action === 'approve' && params.verificationStatus === 'verified') {
       const appliedSub = await activateInstituteSubscriptionForRequest({
