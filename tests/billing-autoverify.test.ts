@@ -265,3 +265,22 @@ test('suspendVersionAutoRefresh is ref-counted and idempotent across overlapping
   releaseModal(0);
   assert.equal(isVersionAutoRefreshSuspended(), false);
 });
+
+test('suspendVersionAutoRefresh is ref-counted and idempotent across overlapping pauses', async () => {
+  const { isVersionAutoRefreshSuspended, suspendVersionAutoRefresh } = await import(
+    '../src/services/versionCheck.ts'
+  );
+  assert.equal(isVersionAutoRefreshSuspended(), false);
+
+  const releaseModal = suspendVersionAutoRefresh('payment-proof-modal');
+  const releasePicker = suspendVersionAutoRefresh('payment-proof-picker');
+  assert.equal(isVersionAutoRefreshSuspended(), true);
+
+  // Calling release multiple times must not decrement twice
+  releasePicker(0);
+  releasePicker(0);
+  assert.equal(isVersionAutoRefreshSuspended(), true);
+
+  releaseModal(0);
+  assert.equal(isVersionAutoRefreshSuspended(), false);
+});

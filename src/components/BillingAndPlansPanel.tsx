@@ -781,11 +781,12 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       setFormError('Select a paid plan or at least one optional add-on first.');
       return;
     }
+    const hasProof = Boolean(proofKey.trim());
     const validation = validatePaymentSubmissionInput({
       proofKey,
-      transactionRef,
-      senderName,
-      senderAccountLast4,
+      transactionRef: hasProof ? '' : transactionRef,
+      senderName: hasProof ? '' : senderName,
+      senderAccountLast4: hasProof ? '' : senderAccountLast4,
     });
     if (!validation.ok) {
       setFormError(validation.error);
@@ -797,11 +798,14 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       return;
     }
 
-    const resolvedSenderBank =
-      senderBankPreset === '__other__' ? senderBankCustom.trim() : senderBankPreset.trim();
-    const last4Clean = sanitizeLast4Digits(senderAccountLast4);
+    const resolvedSenderBank = hasProof
+      ? ''
+      : senderBankPreset === '__other__'
+        ? senderBankCustom.trim()
+        : senderBankPreset.trim();
+    const last4Clean = hasProof ? '' : sanitizeLast4Digits(senderAccountLast4);
     let transactionAtIso = '';
-    if (transactionAt.trim()) {
+    if (!hasProof && transactionAt.trim()) {
       const parsedDate = new Date(transactionAt.trim());
       if (Number.isNaN(parsedDate.getTime())) {
         setFormError('Enter a valid date and time for the transaction.');
@@ -817,18 +821,18 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
         cy: CYCLE_TO_CODE[cycleToSend],
         m: METHOD_TO_CODE[activeAccountEntry.acct.method],
         pa: activeAccountEntry.id,
-        t: transactionRef.trim(),
-        rn: senderName.trim(),
+        t: hasProof ? '' : transactionRef.trim(),
+        rn: hasProof ? '' : senderName.trim(),
       };
       if (selectedPlan) compactBody.p = PLAN_TO_CODE[selectedPlan];
       if (selectedSmsPackId) compactBody.sm = selectedSmsPackId;
       if (includeProDesign) compactBody.pd = 1;
       if (selectedAiPackId) compactBody.ai = selectedAiPackId;
-      if (senderPhone.trim()) compactBody.rp = senderPhone.trim();
+      if (!hasProof && senderPhone.trim()) compactBody.rp = senderPhone.trim();
       if (last4Clean.length === 4) compactBody.l4 = last4Clean;
       if (resolvedSenderBank) compactBody.sbk = resolvedSenderBank;
       if (transactionAtIso) compactBody.ta = transactionAtIso;
-      if (note.trim()) compactBody.n = note.trim();
+      if (!hasProof && note.trim()) compactBody.n = note.trim();
       if (proofKey) compactBody.pk = proofKey;
       if (proofMimeType) compactBody.pm = proofMimeType;
       if (proofFileName) compactBody.pf = proofFileName;
@@ -876,6 +880,8 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       setProofFileName('');
       setProofMimeType('');
       setProofSizeBytes(null);
+      setProofPreviewUrl(null);
+      clearPaymentDraft(draftKey);
       setProofPreviewUrl(null);
       clearPaymentDraft(draftKey);
 
@@ -1883,22 +1889,22 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                         </button>
                       </div>
                       {activePaymentAccount.iban && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#526071]">IBAN</span>
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <span className="text-[#526071] shrink-0">IBAN</span>
                           <button
                             type="button"
                             onClick={() =>
                               void handleCopy('modal-iban', activePaymentAccount.iban!)
                             }
-                            className="inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums text-[#1B4332] hover:underline"
+                            className="inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums text-[#1B4332] hover:underline min-w-0 max-w-full"
                           >
-                            <span className="truncate max-w-[200px]">
+                            <span className="truncate min-w-0">
                               {activePaymentAccount.iban}
                             </span>
                             {copiedField === 'modal-iban' ? (
-                              <Check className="w-3 h-3" />
+                              <Check className="w-3 h-3 shrink-0" />
                             ) : (
-                              <Copy className="w-3 h-3" />
+                              <Copy className="w-3 h-3 shrink-0" />
                             )}
                           </button>
                         </div>
@@ -2003,12 +2009,12 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                       if (file) void handleUploadProof(file);
                     }}
                   />
-                  <div className="flex items-center gap-2">
+                  <div className="space-y-2.5">
                     <label
                       htmlFor={proofInputId}
                       onPointerDown={beginPickerSuspend}
                       onClick={beginPickerSuspend}
-                      className={`relative flex-1 min-w-0 flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-xs transition-colors ${
+                      className={`relative w-full max-w-full overflow-hidden flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-3.5 py-5 text-xs transition-colors ${
                         uploadingProof ? 'opacity-70 pointer-events-none' : 'cursor-pointer'
                       } ${
                         proofFileName || isDraggingProof
@@ -2027,26 +2033,26 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                             <img
                               src={proofPreviewUrl}
                               alt="Selected payment receipt preview"
-                              className="h-20 w-auto max-w-[160px] rounded-lg border border-[#E5DFD3] object-contain bg-white mb-1"
+                              className="h-28 w-auto max-w-full rounded-lg border border-[#E5DFD3] object-contain bg-white"
                             />
                           )}
-                          <div className="inline-flex items-center gap-2 font-semibold text-[#1B4332]">
+                          <div className="w-full max-w-full min-w-0 flex items-center justify-center gap-1.5 font-semibold text-[#1B4332]">
                             <CheckCircle2 className="w-4 h-4 shrink-0" />
-                            <span className="truncate max-w-[260px]">{proofFileName}</span>
+                            <span className="min-w-0 truncate">{proofFileName}</span>
                             {proofSizeBytes !== null && (
-                              <span className="shrink-0 font-mono text-[10px] text-[#526071]">
+                              <span className="shrink-0 font-mono text-[10px] text-[#526071] whitespace-nowrap">
                                 ({Math.max(1, Math.round(proofSizeBytes / 1024))} KB)
                               </span>
                             )}
                           </div>
-                          <span className="text-[11px] text-[#526071]">
+                          <span className="text-[11px] text-[#526071] text-center">
                             Tap to replace receipt screenshot
                           </span>
                         </>
                       ) : (
                         <>
                           <FileUp className="w-5 h-5 text-[#1B4332]" />
-                          <span className="font-semibold">
+                          <span className="font-semibold text-center">
                             Tap to attach payment screenshot or PDF
                           </span>
                           <span className="text-[11px] text-[#526071] text-center">
@@ -2056,24 +2062,33 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                       )}
                     </label>
                     {proofKey && !uploadingProof && (
-                      <button
-                        type="button"
-                        aria-label="Remove attached receipt"
-                        onClick={() => {
-                          setProofKey('');
-                          setProofFileName('');
-                          setProofMimeType('');
-                          setProofSizeBytes(null);
-                          setProofPreviewUrl(null);
-                        }}
-                        className="shrink-0 h-11 w-11 inline-flex items-center justify-center rounded-xl border border-[#E5DFD3] bg-white hover:bg-red-50 text-[#526071] hover:text-red-700"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[11px] text-[#1B4332] font-medium">
+                          Screenshot ready — manual fields hidden automatically.
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Remove attached receipt"
+                          onClick={() => {
+                            setProofKey('');
+                            setProofFileName('');
+                            setProofMimeType('');
+                            setProofSizeBytes(null);
+                            setProofPreviewUrl(null);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-red-50 hover:border-red-200 px-2.5 py-1.5 text-[11px] font-semibold text-[#526071] hover:text-red-700"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
 
+                {/* Hide OR divider & all manual fields automatically once a screenshot is attached */}
+                {!proofKey && (
+                  <>
                 {/* OR Divider */}
                 <div className="flex items-center gap-3">
                   <div className="h-px flex-1 bg-[#E5DFD3]" />
@@ -2083,12 +2098,10 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                   <div className="h-px flex-1 bg-[#E5DFD3]" />
                 </div>
 
-                {/* 3. Transaction Details Grid (optional if screenshot attached) */}
+                {/* 3. Transaction Details Grid (shown when no screenshot attached) */}
                 <div className="rounded-xl border border-[#E5DFD3] bg-white p-4 space-y-3.5">
                   <p className="text-[11px] text-[#526071]">
-                    {proofKey
-                      ? 'Screenshot attached — transaction details below are optional, but help speed up approval.'
-                      : 'No screenshot attached yet — enter at least your Transaction ID (TID) and Sender Account Name.'}
+                    No screenshot attached yet — enter at least your Transaction ID (TID) and Sender Account Name.
                   </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -2200,6 +2213,8 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                     />
                   </div>
                 </div>
+                  </>
+                )}
 
                 {/* Modal Footer Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
