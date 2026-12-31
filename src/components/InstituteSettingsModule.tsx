@@ -39,6 +39,7 @@ import type {
 } from '../services/notifications';
 import { FormModal } from './FormModal';
 import { BillingAndPlansPanel } from './BillingAndPlansPanel';
+import type { PlatformBillingConfig } from '../types/billing';
 
 interface AuditLogEntry {
   id: string;
@@ -67,6 +68,7 @@ interface InstituteSettingsModuleProps {
   initialSection?: 'general' | 'billing';
   onSectionChange?: (section: 'general' | 'billing') => void;
   onSubscriptionSync?: (subscription: NonNullable<Institute['subscription']>) => void;
+  onBillingConfigSync?: (config: PlatformBillingConfig) => void;
   onOpenSuperAdmin?: () => void;
 }
 
@@ -86,6 +88,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   initialSection = 'general',
   onSectionChange,
   onSubscriptionSync,
+  onBillingConfigSync,
   onOpenSuperAdmin,
 }) => {
   const [settingsSection, setSettingsSection] = useState<'general' | 'billing'>(initialSection);
@@ -445,6 +448,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
           currentStudentCount={bundle.students.length}
           initialSubscription={bundle.institute.subscription}
           onSubscriptionSync={onSubscriptionSync}
+          onConfigSync={onBillingConfigSync}
           onOpenSuperAdmin={onOpenSuperAdmin}
         />
       ) : (

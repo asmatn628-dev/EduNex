@@ -8,12 +8,165 @@ import type {
   PaymentMethod,
   PlanId,
   PlatformBillingConfig,
+  PlatformFeatureKey,
   StudentLimitCheck,
   SubscriptionAccessState,
 } from '../types/billing';
 
 export const FREE_STUDENT_LIMIT = 10;
 export const FREE_TRIAL_DAYS = 7;
+
+export interface PlatformFeatureDefinition {
+  key: PlatformFeatureKey;
+  shortCode: string;
+  label: string;
+  category: 'addon' | 'module';
+  description: string;
+}
+
+export const PLATFORM_FEATURE_CATALOG: ReadonlyArray<PlatformFeatureDefinition> = [
+  {
+    key: 'sms',
+    shortCode: 'sm',
+    label: 'SMS Alert Packs',
+    category: 'addon',
+    description: 'Prepaid SMS credits & alerts across plans, billing, and campus notifications.',
+  },
+  {
+    key: 'aiScan',
+    shortCode: 'ai',
+    label: 'AI Mark Sheet Scans',
+    category: 'addon',
+    description: 'Handwritten mark-sheet OCR scanning and AI scan credit packs.',
+  },
+  {
+    key: 'proDesign',
+    shortCode: 'pd',
+    label: 'Pro PDF Design',
+    category: 'addon',
+    description: 'Custom multi-color themes, watermarks, and branded PDF export mode.',
+  },
+  {
+    key: 'attendance',
+    shortCode: 'at',
+    label: 'Attendance & Leave Flow',
+    category: 'module',
+    description: 'Daily student & faculty attendance marking and leave approvals.',
+  },
+  {
+    key: 'fees',
+    shortCode: 'fe',
+    label: 'Family Fee Ledgers & Receipts',
+    category: 'module',
+    description: 'Fee invoicing, collections, waivers, and printable fee receipts.',
+  },
+  {
+    key: 'grades',
+    shortCode: 'gr',
+    label: 'Tests, Homework & Report Cards',
+    category: 'module',
+    description: 'Class tests, gradebooks, homework assignments, mark sheets, and report cards.',
+  },
+  {
+    key: 'calendar',
+    shortCode: 'ca',
+    label: 'Calendar & Schedule',
+    category: 'module',
+    description: 'Academic events, campus announcements, and weekly timetables.',
+  },
+  {
+    key: 'analytics',
+    shortCode: 'an',
+    label: 'Campus Analytics',
+    category: 'module',
+    description: 'Performance, attendance trends, and fee insights dashboards.',
+  },
+  {
+    key: 'studentCards',
+    shortCode: 'sc',
+    label: 'Student ID Cards',
+    category: 'module',
+    description: 'Printable student ID card generator and custom card templates.',
+  },
+  {
+    key: 'payroll',
+    shortCode: 'pr',
+    label: 'Staff Payroll & Payslips',
+    category: 'module',
+    description: 'Monthly staff salary disbursement, allowances, and payslip PDFs.',
+  },
+  {
+    key: 'esheets',
+    shortCode: 'es',
+    label: 'E-Sheets Library',
+    category: 'module',
+    description: 'Public and campus-branded printable Science & Maths E-Sheets.',
+  },
+];
+
+export const VALID_PLATFORM_FEATURE_KEYS: PlatformFeatureKey[] =
+  PLATFORM_FEATURE_CATALOG.map((f) => f.key);
+
+const VALID_FEATURE_SET = new Set<string>(VALID_PLATFORM_FEATURE_KEYS);
+
+const CODE_OR_KEY_TO_FEATURE = new Map<string, PlatformFeatureKey>();
+for (const def of PLATFORM_FEATURE_CATALOG) {
+  CODE_OR_KEY_TO_FEATURE.set(def.key, def.key);
+  CODE_OR_KEY_TO_FEATURE.set(def.shortCode, def.key);
+}
+
+export function resolvePlatformFeatureKey(raw: unknown): PlatformFeatureKey | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return CODE_OR_KEY_TO_FEATURE.get(trimmed) || (VALID_FEATURE_SET.has(trimmed) ? (trimmed as PlatformFeatureKey) : null);
+}
+
+export function normalizeDisabledFeatures(raw: unknown): PlatformFeatureKey[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const selected = new Set<PlatformFeatureKey>();
+  for (const entry of raw) {
+    const resolved = resolvePlatformFeatureKey(entry);
+    if (resolved) selected.add(resolved);
+  }
+  return VALID_PLATFORM_FEATURE_KEYS.filter((key) => selected.has(key));
+}
+
+export function getDisabledFeaturesSet(
+  config: Pick<PlatformBillingConfig, 'disabledFeatures'> | null | undefined,
+): Set<PlatformFeatureKey> {
+  return new Set(normalizeDisabledFeatures(config?.disabledFeatures));
+}
+
+export function isFeatureEnabled(
+  config: Pick<PlatformBillingConfig, 'disabledFeatures'> | null | undefined,
+  key: PlatformFeatureKey,
+): boolean {
+  return !normalizeDisabledFeatures(config?.disabledFeatures).includes(key);
+}
+
+export function getFeatureDefinition(key: PlatformFeatureKey): PlatformFeatureDefinition {
+  return (
+    PLATFORM_FEATURE_CATALOG.find((item) => item.key === key) || PLATFORM_FEATURE_CATALOG[0]
+  );
+}
+
+export function getFeatureLabel(key: PlatformFeatureKey): string {
+  return getFeatureDefinition(key).label;
+}
+
+export function getFeatureUnavailableMessage(key: PlatformFeatureKey): string {
+  return `${getFeatureLabel(key)} is temporarily unavailable.`;
+}
+
+export function findDisabledAddonInQuote(
+  config: Pick<PlatformBillingConfig, 'disabledFeatures'> | null | undefined,
+  input: BillingQuoteInput,
+): PlatformFeatureKey | null {
+  if (input.smsPackId && !isFeatureEnabled(config, 'sms')) return 'sms';
+  if (input.includeProDesign && !isFeatureEnabled(config, 'proDesign')) return 'proDesign';
+  if (input.aiScanPackId && !isFeatureEnabled(config, 'aiScan')) return 'aiScan';
+  return null;
+}
 
 export const VALID_PLAN_IDS: PlanId[] = [
   'free',
@@ -173,6 +326,7 @@ export const DEFAULT_PLATFORM_BILLING_CONFIG: PlatformBillingConfig = {
       enabled: true,
     },
   ],
+  disabledFeatures: [],
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
@@ -782,11 +936,15 @@ export function computeBillingQuote(
     }
   }
 
+  const proDesignAllowed = isFeatureEnabled(config, 'proDesign');
+  const smsAllowed = isFeatureEnabled(config, 'sms');
+  const aiScanAllowed = isFeatureEnabled(config, 'aiScan');
+
   let includeProDesign = false;
   let proDesignMonths = 0;
   let proDesignAmountPkr = 0;
 
-  if (input.includeProDesign) {
+  if (input.includeProDesign && proDesignAllowed) {
     const cycleToUse = validTermCycle || '3m';
     includeProDesign = true;
     proDesignMonths = cycleToMonths(cycleToUse);
@@ -799,7 +957,7 @@ export function computeBillingQuote(
   let smsPackId: string | null = null;
   let smsCreditsAdded = 0;
   let smsAmountPkr = 0;
-  if (input.smsPackId) {
+  if (input.smsPackId && smsAllowed) {
     const pack = config.smsPacks.find((p) => p.id === input.smsPackId);
     if (pack) {
       smsPackId = pack.id;
@@ -811,7 +969,7 @@ export function computeBillingQuote(
   let aiScanPackId: string | null = null;
   let aiScanCreditsAdded = 0;
   let aiScanAmountPkr = 0;
-  if (input.aiScanPackId) {
+  if (input.aiScanPackId && aiScanAllowed) {
     const pack = config.aiScanPacks.find((p) => p.id === input.aiScanPackId);
     if (pack) {
       aiScanPackId = pack.id;

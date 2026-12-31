@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { PaymentAccountLogo } from './PaymentAccountLogo';
+import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
 import type {
   BillingCycle,
   BillingPaymentRequest,
@@ -36,10 +37,12 @@ import {
   formatCycleLabel,
   formatPkr,
   getDaysRemaining,
+  getFeatureUnavailableMessage,
   getPaymentAccountDisplayLabel,
   getPaymentAccountId,
   getPlanConfig,
   getSubscriptionAccessState,
+  isFeatureEnabled,
   isPaymentAccountAutoVerifyEnabled,
   isProDesignActive,
   normalizeSubscription,
@@ -145,6 +148,7 @@ interface BillingAndPlansPanelProps {
   currentStudentCount: number;
   initialSubscription?: InstituteSubscription;
   onSubscriptionSync?: (subscription: InstituteSubscription) => void;
+  onConfigSync?: (config: PlatformBillingConfig) => void;
   onOpenSuperAdmin?: () => void;
 }
 
@@ -211,6 +215,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   currentStudentCount,
   initialSubscription,
   onSubscriptionSync,
+  onConfigSync,
   onOpenSuperAdmin,
 }) => {
   const [loading, setLoading] = useState(true);
@@ -418,6 +423,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       const nextSub = unpackSubscription(data.s, nextConfig);
       const nextReqs = unpackBillingRequestsTable(data.rq, nextConfig);
       setConfig(nextConfig);
+      onConfigSync?.(nextConfig);
       setSubscription(nextSub);
       setStudentCount((prev) => (typeof data.n === 'number' ? data.n : prev));
       if (typeof data.ca === 'string' && data.ca) setResolvedCreatedAt(data.ca);
@@ -429,22 +435,48 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [authHeaders]);
+  }, [authHeaders, onConfigSync]);
 
   useEffect(() => {
     void fetchBillingState();
   }, [fetchBillingState]);
+
+  const smsEnabled = isFeatureEnabled(config, 'sms');
+  const proDesignEnabled = isFeatureEnabled(config, 'proDesign');
+  const aiScanEnabled = isFeatureEnabled(config, 'aiScan');
+
+  useEffect(() => {
+    if (!smsEnabled && selectedSmsPackId !== null) setSelectedSmsPackId(null);
+  }, [smsEnabled, selectedSmsPackId]);
+
+  useEffect(() => {
+    if (!proDesignEnabled && includeProDesign) setIncludeProDesign(false);
+  }, [proDesignEnabled, includeProDesign]);
+
+  useEffect(() => {
+    if (!aiScanEnabled && selectedAiPackId !== null) setSelectedAiPackId(null);
+  }, [aiScanEnabled, selectedAiPackId]);
 
   const quote = useMemo(
     () =>
       computeBillingQuote(config, {
         planId: selectedPlan,
         billingCycle: selectedPlan || includeProDesign ? selectedCycle : 'none',
-        smsPackId: selectedSmsPackId,
-        includeProDesign,
-        aiScanPackId: selectedAiPackId,
+        smsPackId: smsEnabled ? selectedSmsPackId : null,
+        includeProDesign: proDesignEnabled ? includeProDesign : false,
+        aiScanPackId: aiScanEnabled ? selectedAiPackId : null,
       }),
-    [config, selectedPlan, selectedCycle, selectedSmsPackId, includeProDesign, selectedAiPackId],
+    [
+      config,
+      selectedPlan,
+      selectedCycle,
+      selectedSmsPackId,
+      includeProDesign,
+      selectedAiPackId,
+      smsEnabled,
+      proDesignEnabled,
+      aiScanEnabled,
+    ],
   );
 
   const activePlanCfg = useMemo(
@@ -1053,17 +1085,31 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
             <span>Add-On Credits</span>
             <MessageSquare className="w-3.5 h-3.5 text-[#1B4332]" />
           </div>
-          <div className="mt-2 space-y-1">
-            <div className="flex items-center justify-between text-xs">
+          <div className="mt-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-[#526071]">SMS Alerts</span>
-              <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
-                {subscription.smsCredits.toLocaleString('en-PK')}
+              <span className="flex items-center gap-1.5">
+                {!smsEnabled && (
+                  <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                    Temp. Unavailable
+                  </span>
+                )}
+                <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
+                  {subscription.smsCredits.toLocaleString('en-PK')}
+                </span>
               </span>
             </div>
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-[#526071]">AI Mark Scans</span>
-              <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
-                {subscription.aiScanCredits.toLocaleString('en-PK')}
+              <span className="flex items-center gap-1.5">
+                {!aiScanEnabled && (
+                  <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                    Temp. Unavailable
+                  </span>
+                )}
+                <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
+                  {subscription.aiScanCredits.toLocaleString('en-PK')}
+                </span>
               </span>
             </div>
           </div>
@@ -1075,12 +1121,14 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
             <Palette className="w-3.5 h-3.5 text-[#1B4332]" />
           </div>
           <div className="mt-2 font-display text-lg font-semibold text-[#1E293B]">
-            {proActive ? 'Unlocked' : 'Standard Only'}
+            {!proDesignEnabled ? 'Temp. Unavailable' : proActive ? 'Unlocked' : 'Standard Only'}
           </div>
           <div className="mt-1 text-xs text-[#526071] font-mono tabular-nums">
-            {proActive
-              ? `Until ${formatDateShort(subscription.proDesignExpiresAt)}${proDaysLeft !== null ? ` (${proDaysLeft}d)` : ''}`
-              : 'Optional PDF branding add-on'}
+            {!proDesignEnabled
+              ? 'Temporarily paused'
+              : proActive
+                ? `Until ${formatDateShort(subscription.proDesignExpiresAt)}${proDaysLeft !== null ? ` (${proDaysLeft}d)` : ''}`
+                : 'Optional PDF branding add-on'}
           </div>
         </div>
       </div>
@@ -1291,22 +1339,40 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* SMS Alert Packs */}
-          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 space-y-3">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-white border border-[#E5DFD3] flex items-center justify-center shrink-0">
-                <MessageSquare className="w-4 h-4 text-[#1B4332]" />
+          <div
+            className={`rounded-xl border p-4 space-y-3 ${
+              smsEnabled ? 'border-[#E5DFD3] bg-[#FAF8F4]' : 'border-amber-200 bg-[#FAF8F4]/75'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white border border-[#E5DFD3] flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-4 h-4 text-[#1B4332]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#1E293B]">SMS Alert Pack</div>
+                  <div className="text-[11px] text-[#526071]">Prepaid credits for parent &amp; fee alerts</div>
+                </div>
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#1E293B]">SMS Alert Pack</div>
-                <div className="text-[11px] text-[#526071]">Prepaid credits for parent &amp; fee alerts</div>
-              </div>
+              {!smsEnabled && (
+                <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900">
+                  Unavailable
+                </span>
+              )}
             </div>
-            <div className="space-y-1.5">
+            {!smsEnabled && (
+              <FeatureUnavailableBanner
+                compact
+                message={getFeatureUnavailableMessage('sms')}
+              />
+            )}
+            <div className={`space-y-1.5 ${smsEnabled ? '' : 'opacity-50 pointer-events-none'}`}>
               <button
                 type="button"
+                disabled={!smsEnabled}
                 onClick={() => setSelectedSmsPackId(null)}
                 className={`w-full flex items-center justify-between rounded-lg border px-3 py-2 text-xs transition-colors min-h-[40px] ${
-                  selectedSmsPackId === null
+                  smsEnabled && selectedSmsPackId === null
                     ? 'border-[#1B4332] bg-white font-semibold text-[#1E293B]'
                     : 'border-[#E5DFD3] bg-white/60 text-[#526071] hover:bg-white'
                 }`}
@@ -1318,33 +1384,53 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                 <button
                   key={pack.id}
                   type="button"
+                  disabled={!smsEnabled}
                   onClick={() => setSelectedSmsPackId(pack.id)}
                   className={`w-full flex items-center justify-between rounded-lg border px-3 py-2 text-xs transition-colors min-h-[40px] ${
-                    selectedSmsPackId === pack.id
+                    smsEnabled && selectedSmsPackId === pack.id
                       ? 'border-[#1B4332] bg-white font-semibold text-[#1E293B] ring-1 ring-[#1B4332]'
                       : 'border-[#E5DFD3] bg-white/60 text-[#334155] hover:bg-white'
                   }`}
                 >
                   <span>{pack.label}</span>
-                  <span className="font-mono tabular-nums font-semibold">{formatPkr(pack.pricePkr)}</span>
+                  <span className="font-mono tabular-nums font-semibold">
+                    {smsEnabled ? formatPkr(pack.pricePkr) : 'Unavailable'}
+                  </span>
                 </button>
               ))}
             </div>
           </div>
 
           {/* Pro Design Add-On */}
-          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 flex flex-col justify-between space-y-3">
+          <div
+            className={`rounded-xl border p-4 flex flex-col justify-between space-y-3 ${
+              proDesignEnabled ? 'border-[#E5DFD3] bg-[#FAF8F4]' : 'border-amber-200 bg-[#FAF8F4]/75'
+            }`}
+          >
             <div className="space-y-3">
-              <div className="flex items-start gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-white border border-[#E5DFD3] flex items-center justify-center shrink-0">
-                  <Sparkles className="w-4 h-4 text-[#1B4332]" />
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-white border border-[#E5DFD3] flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4 text-[#1B4332]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#1E293B]">{config.proDesign.name}</div>
+                    <div className="text-[11px] text-[#526071]">{config.proDesign.tagline}</div>
+                  </div>
                 </div>
-                <div>
-                  <div className="text-sm font-semibold text-[#1E293B]">{config.proDesign.name}</div>
-                  <div className="text-[11px] text-[#526071]">{config.proDesign.tagline}</div>
-                </div>
+                {!proDesignEnabled && (
+                  <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900">
+                    Unavailable
+                  </span>
+                )}
               </div>
-              <ul className="space-y-1.5">
+              {!proDesignEnabled && (
+                <FeatureUnavailableBanner
+                  compact
+                  message={getFeatureUnavailableMessage('proDesign')}
+                />
+              )}
+              <ul className={`space-y-1.5 ${proDesignEnabled ? '' : 'opacity-60'}`}>
                 {config.proDesign.features.map((feat) => (
                   <li key={feat} className="flex items-start gap-1.5 text-xs text-[#334155]">
                     <Check className="w-3.5 h-3.5 text-[#1B4332] shrink-0 mt-0.5" />
@@ -1356,39 +1442,60 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
 
             <button
               type="button"
+              disabled={!proDesignEnabled}
               onClick={() => setIncludeProDesign((prev) => !prev)}
-              className={`w-full flex items-center justify-between rounded-lg border px-3 py-2.5 text-xs font-semibold transition-colors min-h-[44px] ${
-                includeProDesign
+              className={`w-full flex items-center justify-between rounded-lg border px-3 py-2.5 text-xs font-semibold transition-colors min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed ${
+                proDesignEnabled && includeProDesign
                   ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
                   : 'border-[#E5DFD3] bg-white text-[#1E293B] hover:border-[#1B4332]/50'
               }`}
             >
               <span>
-                {includeProDesign ? 'Included' : 'Add Pro Design'} ({formatCycleLabel(selectedCycle)})
+                {!proDesignEnabled
+                  ? 'Temporarily Unavailable'
+                  : `${includeProDesign ? 'Included' : 'Add Pro Design'} (${formatCycleLabel(selectedCycle)})`}
               </span>
               <span className="font-mono tabular-nums">
-                {formatPkr(config.proDesign.pricing[selectedCycle])}
+                {proDesignEnabled ? formatPkr(config.proDesign.pricing[selectedCycle]) : '—'}
               </span>
             </button>
           </div>
 
           {/* AI Mark Sheet Scanning Packs */}
-          <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 space-y-3">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-white border border-[#E5DFD3] flex items-center justify-center shrink-0">
-                <ScanLine className="w-4 h-4 text-[#1B4332]" />
+          <div
+            className={`rounded-xl border p-4 space-y-3 ${
+              aiScanEnabled ? 'border-[#E5DFD3] bg-[#FAF8F4]' : 'border-amber-200 bg-[#FAF8F4]/75'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white border border-[#E5DFD3] flex items-center justify-center shrink-0">
+                  <ScanLine className="w-4 h-4 text-[#1B4332]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#1E293B]">AI Mark Sheet Scans</div>
+                  <div className="text-[11px] text-[#526071]">1 credit per successful handwritten scan</div>
+                </div>
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#1E293B]">AI Mark Sheet Scans</div>
-                <div className="text-[11px] text-[#526071]">1 credit per successful handwritten scan</div>
-              </div>
+              {!aiScanEnabled && (
+                <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900">
+                  Unavailable
+                </span>
+              )}
             </div>
-            <div className="space-y-1.5">
+            {!aiScanEnabled && (
+              <FeatureUnavailableBanner
+                compact
+                message={getFeatureUnavailableMessage('aiScan')}
+              />
+            )}
+            <div className={`space-y-1.5 ${aiScanEnabled ? '' : 'opacity-50 pointer-events-none'}`}>
               <button
                 type="button"
+                disabled={!aiScanEnabled}
                 onClick={() => setSelectedAiPackId(null)}
                 className={`w-full flex items-center justify-between rounded-lg border px-3 py-2 text-xs transition-colors min-h-[40px] ${
-                  selectedAiPackId === null
+                  aiScanEnabled && selectedAiPackId === null
                     ? 'border-[#1B4332] bg-white font-semibold text-[#1E293B]'
                     : 'border-[#E5DFD3] bg-white/60 text-[#526071] hover:bg-white'
                 }`}
@@ -1400,15 +1507,18 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                 <button
                   key={pack.id}
                   type="button"
+                  disabled={!aiScanEnabled}
                   onClick={() => setSelectedAiPackId(pack.id)}
                   className={`w-full flex items-center justify-between rounded-lg border px-3 py-2 text-xs transition-colors min-h-[40px] ${
-                    selectedAiPackId === pack.id
+                    aiScanEnabled && selectedAiPackId === pack.id
                       ? 'border-[#1B4332] bg-white font-semibold text-[#1E293B] ring-1 ring-[#1B4332]'
                       : 'border-[#E5DFD3] bg-white/60 text-[#334155] hover:bg-white'
                   }`}
                 >
                   <span>{pack.label}</span>
-                  <span className="font-mono tabular-nums font-semibold">{formatPkr(pack.pricePkr)}</span>
+                  <span className="font-mono tabular-nums font-semibold">
+                    {aiScanEnabled ? formatPkr(pack.pricePkr) : 'Unavailable'}
+                  </span>
                 </button>
               ))}
             </div>

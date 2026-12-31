@@ -44,7 +44,10 @@ import {
   isProDesignActive,
   MAX_BANK_ACCOUNTS,
   MAX_PAYMENT_LOGO_URL_LENGTH,
+  normalizeDisabledFeatures,
+  PLATFORM_FEATURE_CATALOG,
 } from '../utils/billing';
+import type { PlatformFeatureKey } from '../types/billing';
 import {
   PLAN_TO_CODE,
   packBillingConfig,
@@ -63,6 +66,7 @@ import {
 interface SuperAdminBillingPanelProps {
   token: string | null;
   onSubscriptionChanged?: () => void;
+  onConfigChanged?: (config: PlatformBillingConfig) => void;
 }
 
 type AdminSubTab = 'requests' | 'institutes' | 'emails' | 'config';
@@ -118,6 +122,7 @@ function toDateInputValue(iso: string | null | undefined): string {
 export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
   token,
   onSubscriptionChanged,
+  onConfigChanged,
 }) => {
   const [subTab, setSubTab] = useState<AdminSubTab>('institutes');
   const [loading, setLoading] = useState(true);
@@ -229,6 +234,7 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
       setRequests(unpackBillingRequestsTable(data.rq, nextConfig));
       setInstitutes(unpackInstituteSummaryTable(data.ins, nextConfig));
       setConfigDraft(nextConfig);
+      onConfigChanged?.(nextConfig);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load billing overview.');
     } finally {
@@ -661,6 +667,20 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
     }
   };
 
+  const handleTogglePlatformFeature = (featureKey: PlatformFeatureKey) => {
+    setConfigDraft((prev) => {
+      const current = normalizeDisabledFeatures(prev.disabledFeatures);
+      const isDisabled = current.includes(featureKey);
+      const nextDisabled = isDisabled
+        ? current.filter((k) => k !== featureKey)
+        : normalizeDisabledFeatures([...current, featureKey]);
+      return {
+        ...prev,
+        disabledFeatures: nextDisabled,
+      };
+    });
+  };
+
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!configDraft.paymentAccounts.some((a) => isPaymentAccountEnabled(a))) {
@@ -683,8 +703,10 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
       if (!res.ok || !data.c) {
         throw new Error(data.error || 'Unable to save billing configuration.');
       }
-      setConfigDraft(unpackBillingConfig(data.c));
-      setNotice('Updated payment accounts and PKR pricing catalog.');
+      const nextSaved = unpackBillingConfig(data.c);
+      setConfigDraft(nextSaved);
+      onConfigChanged?.(nextSaved);
+      setNotice('Updated feature availability, payment accounts, and PKR pricing catalog.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save configuration.');
     } finally {
@@ -1717,6 +1739,80 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+
+            <div className="pt-4 border-t border-[#E5DFD3] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-display text-base font-semibold text-[#1E293B]">
+                    Platform Feature Availability
+                  </h4>
+                  <p className="text-xs text-[#526071] mt-0.5">
+                    Temporarily disable any add-on or workspace module globally. Disabled items show{' '}
+                    <strong>&ldquo;Temporarily Unavailable&rdquo;</strong> across the app and on public &amp; billing plans.
+                  </p>
+                </div>
+                <span
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                    normalizeDisabledFeatures(configDraft.disabledFeatures).length > 0
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-emerald-200 bg-emerald-50 text-[#1B4332]'
+                  }`}
+                >
+                  {normalizeDisabledFeatures(configDraft.disabledFeatures).length > 0
+                    ? `${normalizeDisabledFeatures(configDraft.disabledFeatures).length} Temporarily Unavailable`
+                    : `All ${PLATFORM_FEATURE_CATALOG.length} Features Active`}
+                </span>
+              </div>
+
+              {(['addon', 'module'] as const).map((groupKind) => {
+                const items = PLATFORM_FEATURE_CATALOG.filter((f) => f.category === groupKind);
+                const disabledList = normalizeDisabledFeatures(configDraft.disabledFeatures);
+                return (
+                  <div key={groupKind} className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#526071]">
+                      {groupKind === 'addon' ? 'Add-Ons & Credits' : 'Workspace Modules'}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {items.map((item) => {
+                        const isDisabled = disabledList.includes(item.key);
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            data-testid={`toggle-feature-${item.key}`}
+                            aria-pressed={isDisabled}
+                            onClick={() => handleTogglePlatformFeature(item.key)}
+                            className={`text-left rounded-xl border p-3 transition-colors cursor-pointer flex items-start justify-between gap-2.5 ${
+                              isDisabled
+                                ? 'border-amber-300 bg-amber-50/80'
+                                : 'border-[#E5DFD3] bg-[#FAF8F4] hover:border-[#1B4332]/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-[#1E293B] truncate">
+                                {item.label}
+                              </div>
+                              <div className="text-[11px] text-[#526071] mt-0.5 leading-snug">
+                                {item.description}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                                isDisabled
+                                  ? 'border-amber-300 bg-white text-amber-900'
+                                  : 'border-emerald-200 bg-white text-[#1B4332]'
+                              }`}
+                            >
+                              {isDisabled ? 'Unavailable' : 'Active'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex justify-end pt-3">

@@ -15,8 +15,10 @@ import type {
 } from '../types/billing.ts';
 import {
   DEFAULT_PLATFORM_BILLING_CONFIG,
+  PLATFORM_FEATURE_CATALOG,
   cycleToMonths,
   getPaymentAccountId,
+  normalizeDisabledFeatures,
   normalizePaymentAccounts,
   normalizeSubscription,
   sanitizePaymentLogoUrl,
@@ -268,11 +270,21 @@ export interface CompactBillingConfig {
   ai: Array<[string, string, number, number]>;
   pd: [string, string, [number, number, number], string[]];
   pa: CompactPaymentAccountTuple[];
+  /** Disabled PlatformFeatureKey short codes */
+  df?: string[];
   u: string;
   ub?: string;
 }
 
+const FEATURE_KEY_TO_SHORT_CODE = new Map(
+  PLATFORM_FEATURE_CATALOG.map((def) => [def.key, def.shortCode]),
+);
+
 export function packBillingConfig(cfg: PlatformBillingConfig): CompactBillingConfig {
+  const disabledFeatures = normalizeDisabledFeatures(cfg.disabledFeatures);
+  const disabledCodes = disabledFeatures
+    .map((key) => FEATURE_KEY_TO_SHORT_CODE.get(key) || key)
+    .filter(Boolean);
   return {
     fl: cfg.freeStudentLimit,
     td: cfg.trialDays || DEFAULT_PLATFORM_BILLING_CONFIG.trialDays,
@@ -324,6 +336,7 @@ export function packBillingConfig(cfg: PlatformBillingConfig): CompactBillingCon
         return row as CompactPaymentAccountTuple;
       });
     })(),
+    ...(disabledCodes.length > 0 ? { df: disabledCodes } : {}),
     u: cfg.updatedAt,
     ...(cfg.updatedBy ? { ub: cfg.updatedBy } : {}),
   };
@@ -421,6 +434,7 @@ export function unpackBillingConfig(
           }
         : defaults.proDesign,
       paymentAccounts: paymentAccounts.length > 0 ? paymentAccounts : defaults.paymentAccounts,
+      disabledFeatures: normalizeDisabledFeatures(c.df),
       updatedAt: typeof c.u === 'string' ? c.u : defaults.updatedAt,
       ...(typeof c.ub === 'string' && c.ub ? { updatedBy: c.ub } : {}),
     };
@@ -460,6 +474,7 @@ export function unpackBillingConfig(
       Array.isArray(legacy.paymentAccounts) && legacy.paymentAccounts.length > 0
         ? normalizePaymentAccounts(legacy.paymentAccounts)
         : defaults.paymentAccounts,
+    disabledFeatures: normalizeDisabledFeatures(legacy.disabledFeatures),
     updatedAt: typeof legacy.updatedAt === 'string' ? legacy.updatedAt : defaults.updatedAt,
     ...(typeof legacy.updatedBy === 'string' && legacy.updatedBy
       ? { updatedBy: legacy.updatedBy }

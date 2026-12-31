@@ -11,6 +11,8 @@ import {
   applyPaletteToSettings,
   normalizeHex,
 } from '../types/pdfTheme';
+import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
+import { getFeatureUnavailableMessage } from '../utils/billing';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
 import { useSystemBack } from '../hooks/useSystemBack';
 
@@ -22,6 +24,7 @@ interface PdfDesignerModalProps {
   contextTitle?: string;
   instituteName?: string;
   proDesignActive?: boolean;
+  proDesignEnabled?: boolean;
   onOpenBilling?: () => void;
   onExportNow?: (activeSettings: PdfDesignSettings) => void;
 }
@@ -45,6 +48,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
   contextTitle,
   instituteName = 'EduNex Campus',
   proDesignActive = false,
+  proDesignEnabled = true,
   onOpenBilling,
   onExportNow,
 }) => {
@@ -100,15 +104,21 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
     }));
   };
 
-  const isProLocked = draft.mode === 'pro' && !proDesignActive;
+  const isProLocked = draft.mode === 'pro' && (!proDesignEnabled || !proDesignActive);
 
   const handleUnlockClick = () => {
+    if (!proDesignEnabled) return;
     onClose();
     onOpenBilling?.();
   };
 
   const handleSave = () => {
     if (isProLocked) {
+      if (!proDesignEnabled) {
+        onSaveSettings({ ...draft, mode: 'standard' });
+        onClose();
+        return;
+      }
       handleUnlockClick();
       return;
     }
@@ -118,6 +128,13 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
 
   const handleExport = () => {
     if (isProLocked) {
+      if (!proDesignEnabled) {
+        const standardFallback: PdfDesignSettings = { ...draft, mode: 'standard' };
+        onSaveSettings(standardFallback);
+        onExportNow?.(standardFallback);
+        onClose();
+        return;
+      }
       handleUnlockClick();
       return;
     }
@@ -189,7 +206,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                   type="button"
                   onClick={() => setDraft((prev) => ({ ...prev, mode: 'standard' }))}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                    draft.mode === 'standard'
+                    !proDesignEnabled || draft.mode === 'standard'
                       ? 'bg-white text-[#1E293B] shadow-sm'
                       : 'text-[#526071]'
                   }`}
@@ -198,39 +215,47 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={!proDesignEnabled}
                   onClick={() => setDraft((prev) => ({ ...prev, mode: 'pro' }))}
-                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                    draft.mode === 'pro'
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                    proDesignEnabled && draft.mode === 'pro'
                       ? 'bg-[#1B4332] text-[#FAF8F4] shadow-sm'
                       : 'text-[#526071]'
                   }`}
                 >
                   <Sparkles className="w-3 h-3" />
-                  <span>Pro Design</span>
+                  <span>{proDesignEnabled ? 'Pro Design' : 'Pro (Unavailable)'}</span>
                 </button>
               </div>
             </div>
 
-            {isProLocked && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-amber-950">
-                    Pro Design Add-On Required
+            {!proDesignEnabled ? (
+              <FeatureUnavailableBanner
+                title="Pro PDF Design is Temporarily Unavailable"
+                message={`${getFeatureUnavailableMessage('proDesign')} Standard PDF exports continue to work normally.`}
+              />
+            ) : (
+              isProLocked && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-amber-950">
+                      Pro Design Add-On Required
+                    </div>
+                    <div className="text-[11px] text-amber-900 mt-0.5">
+                      You can preview custom palettes and layouts freely. Unlock Pro Design in Plan &amp; Billing to save or export Pro PDFs.
+                    </div>
                   </div>
-                  <div className="text-[11px] text-amber-900 mt-0.5">
-                    You can preview custom palettes and layouts freely. Unlock Pro Design in Plan &amp; Billing to save or export Pro PDFs.
-                  </div>
+                  {onOpenBilling && (
+                    <button
+                      type="button"
+                      onClick={handleUnlockClick}
+                      className="whitespace-nowrap shrink-0 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4]"
+                    >
+                      Unlock Pro Design
+                    </button>
+                  )}
                 </div>
-                {onOpenBilling && (
-                  <button
-                    type="button"
-                    onClick={handleUnlockClick}
-                    className="whitespace-nowrap shrink-0 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-[#FAF8F4]"
-                  >
-                    Unlock Pro Design
-                  </button>
-                )}
-              </div>
+              )
             )}
 
             {/* Multi-Color Palettes */}

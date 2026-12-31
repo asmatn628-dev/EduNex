@@ -22,6 +22,8 @@ import type {
 } from '../types/school';
 import { exportEmptyMarkSheetPdf, resolveInstituteLogoDataUrl } from '../services/pdfGenerator';
 import { usePdfDesign } from '../context/PdfDesignContext';
+import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
+import { getFeatureUnavailableMessage } from '../utils/billing';
 import type { ResolvedClassTest } from '../utils/classTests';
 import {
   buildBatchGradesFromDetectedReview,
@@ -63,6 +65,7 @@ interface MarkSheetsTabProps {
   onNotify?: (message: string) => void;
   onAiScanCreditsChange?: (remaining: number) => void;
   onOpenBilling?: () => void;
+  aiScanEnabled?: boolean;
 }
 
 const TERM_OPTIONS = ['Term 1', 'Term 2', 'Term 3', 'Final Term'] as const;
@@ -163,16 +166,25 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
   onNotify,
   onAiScanCreditsChange,
   onOpenBilling,
+  aiScanEnabled = true,
 }) => {
-  const { settings: pdfSettings, openPdfDesigner } = usePdfDesign();
+  const { settings: pdfSettings, proDesignEnabled, openPdfDesigner } = usePdfDesign();
   const [mode, setMode] = useState<'print' | 'scan'>('print');
   const [aiCreditsOverride, setAiCreditsOverride] = useState<number | null>(null);
+  const [aiServerUnavailable, setAiServerUnavailable] = useState(false);
+  const isAiScanAvailable = aiScanEnabled && !aiServerUnavailable;
   const aiScanCredits =
     aiCreditsOverride ?? Math.max(0, Math.floor(bundle.institute.subscription?.aiScanCredits ?? 0));
 
   React.useEffect(() => {
     setAiCreditsOverride(null);
   }, [bundle.institute.subscription?.aiScanCredits]);
+
+  React.useEffect(() => {
+    if (aiScanEnabled) {
+      setAiServerUnavailable(false);
+    }
+  }, [aiScanEnabled]);
 
   const { classOptions, sectionOptions } = useMemo(
     () => buildMarksheetScopeOptions(bundle.classes, bundle.institute.classCatalog),
@@ -505,6 +517,10 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
   };
 
   const handleDetectMarks = async () => {
+    if (!isAiScanAvailable) {
+      setDetectError(getFeatureUnavailableMessage('aiScan'));
+      return;
+    }
     if (!scope) {
       setDetectError('Select a class or section first.');
       return;
@@ -569,6 +585,9 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
       }
 
       if (!res.ok || !data.detected) {
+        if (res.status === 503 || data.code === 'FEATURE_TEMP_UNAVAILABLE') {
+          setAiServerUnavailable(true);
+        }
         if (res.status === 402 || data.code === 'NO_AI_SCAN_CREDITS') {
           setAiCreditsOverride(0);
           onAiScanCreditsChange?.(0);
@@ -814,6 +833,11 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
           >
             <ScanLine className="w-3.5 h-3.5" />
             <span>Scan &amp; Auto-Fill (AI)</span>
+            {!isAiScanAvailable && (
+              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                Unavailable
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -1609,12 +1633,12 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
             </button>
             <button
               type="button"
-              disabled={!scope || selectedSubjects.length === 0}
+              disabled={!scope || selectedSubjects.length === 0 || !proDesignEnabled}
               onClick={() => void runPdfExport('pro')}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-40 whitespace-nowrap"
             >
               <FileDown className="w-3.5 h-3.5" />
-              <span>Print Pro PDF</span>
+              <span>{proDesignEnabled ? 'Print Pro PDF' : 'Pro PDF (Unavailable)'}</span>
             </button>
             <button
               type="button"
@@ -1790,6 +1814,13 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
       {/* MODE 2: SCAN & AUTO-FILL MARKS (AI) */}
       {mode === 'scan' && (
         <div className="bg-white rounded-2xl border border-[#E5DFD3] p-5 space-y-5">
+          {!isAiScanAvailable && (
+            <FeatureUnavailableBanner
+              title="AI Mark-Sheet Scanning is Temporarily Unavailable"
+              message={`${getFeatureUnavailableMessage('aiScan')} Manual mark sheets and printed empty sheets remain available.`}
+            />
+          )}
+
           <div className="rounded-xl border border-[#1B4332]/20 bg-[#1B4332]/[0.05] px-4 py-3 flex items-start gap-2.5">
             <Sparkles className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
             <div className="text-xs text-[#1E293B] leading-relaxed">
@@ -1814,7 +1845,11 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
           />
 
           {!uploadBase64 ? (
-            <div className="rounded-2xl border-2 border-dashed border-[#E5DFD3] bg-[#FAF8F4] p-8 text-center space-y-4">
+            <div
+              className={`rounded-2xl border-2 border-dashed border-[#E5DFD3] bg-[#FAF8F4] p-8 text-center space-y-4 ${
+                isAiScanAvailable ? '' : 'opacity-55 pointer-events-none'
+              }`}
+            >
               <div className="mx-auto w-12 h-12 rounded-2xl bg-white border border-[#E5DFD3] flex items-center justify-center">
                 <Upload className="w-5 h-5 text-[#1B4332]" />
               </div>
@@ -1829,16 +1864,18 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
+                  disabled={!isAiScanAvailable}
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4]"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>Choose Photo / PDF</span>
                 </button>
                 <button
                   type="button"
+                  disabled={!isAiScanAvailable}
                   onClick={() => cameraInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B]"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-4 py-2.5 text-xs font-semibold text-[#1E293B] disabled:opacity-50"
                 >
                   <Camera className="w-3.5 h-3.5 text-[#1B4332]" />
                   <span>Take Photo</span>
@@ -1880,7 +1917,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                 <span className="font-mono text-[11px] font-semibold tabular-nums text-[#526071] px-2.5 py-2 rounded-lg border border-[#E5DFD3] bg-white">
                   {aiScanCredits} {aiScanCredits === 1 ? 'credit' : 'credits'} left
                 </span>
-                {aiScanCredits <= 0 && onOpenBilling ? (
+                {aiScanCredits <= 0 && onOpenBilling && isAiScanAvailable ? (
                   <button
                     type="button"
                     onClick={onOpenBilling}
@@ -1891,7 +1928,13 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={isDetecting || !scope || selectedSubjects.length === 0 || aiScanCredits <= 0}
+                    disabled={
+                      !isAiScanAvailable ||
+                      isDetecting ||
+                      !scope ||
+                      selectedSubjects.length === 0 ||
+                      aiScanCredits <= 0
+                    }
                     onClick={() => void handleDetectMarks()}
                     className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-4 py-2.5 text-xs font-semibold text-[#FAF8F4] disabled:opacity-50"
                   >
@@ -1903,7 +1946,9 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                     ) : (
                       <>
                         <ScanLine className="w-3.5 h-3.5" />
-                        <span>Detect Handwritten Marks</span>
+                        <span>
+                          {isAiScanAvailable ? 'Detect Handwritten Marks' : 'Temporarily Unavailable'}
+                        </span>
                       </>
                     )}
                   </button>
@@ -1921,7 +1966,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
             </div>
           )}
 
-          {aiScanCredits <= 0 && (
+          {isAiScanAvailable && aiScanCredits <= 0 && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
               <span>
                 <strong>0 AI Scan credits remaining.</strong> Manual mark sheets and printed templates stay free. Purchase an AI Scan Pack to scan handwritten sheets.

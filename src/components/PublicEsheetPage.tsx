@@ -18,6 +18,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { EduNexLogo } from './EduNexLogo';
+import { FeatureUnavailableCard } from './FeatureUnavailableBanner';
 import {
   EsheetPdfCanvasPreview,
   type EsheetPreviewSourceMode,
@@ -28,6 +29,7 @@ import { useAntiBot } from '../hooks/useAntiBot';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { Institute } from '../types/school';
 import type { PublicPageId } from '../utils/publicPages';
+import { getFeatureUnavailableMessage } from '../utils/billing';
 import {
   buildEsheetDownloadFilename,
   DEFAULT_ESHEET_COLORS,
@@ -50,6 +52,7 @@ interface PublicEsheetPageProps {
   isAuthenticated: boolean;
   activeInstitute?: Institute | null;
   authToken?: string | null;
+  esheetEnabled?: boolean;
   onGoToPortal: (mode?: 'login' | 'create') => void;
   onNavigate?: (page: PublicPageId) => void;
 }
@@ -189,11 +192,13 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   isAuthenticated,
   activeInstitute,
   authToken,
+  esheetEnabled = true,
   onGoToPortal,
   onNavigate,
 }) => {
   const isOnline = useOnlineStatus();
   const initialPrefs = useMemo(() => loadSavedPublicPrefs(activeInstitute), [activeInstitute?.id]);
+  const [serverUnavailable, setServerUnavailable] = useState(false);
 
   const [subject, setSubject] = useState<EsheetSubject>(initialPrefs.subject);
   const [previewSource, setPreviewSource] = useState<EsheetPreviewSourceMode>('branded');
@@ -226,6 +231,32 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const lastHydratedInstituteIdRef = useRef<string | null>(activeInstitute?.id ?? null);
+
+  useEffect(() => {
+    if (!esheetEnabled) {
+      setServerUnavailable(false);
+      return;
+    }
+    let cancelled = false;
+    void fetch('/api/esheet/public/status')
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 503) {
+          const data = (await res.json().catch(() => null)) as { code?: string } | null;
+          if (!data?.code || data.code === 'FEATURE_TEMP_UNAVAILABLE') {
+            setServerUnavailable(true);
+            return;
+          }
+        }
+        setServerUnavailable(false);
+      })
+      .catch(() => {
+        // ignore transient network check errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [esheetEnabled]);
 
   // Sync prefilled institute details whenever signed-in institute loads or switches
   useEffect(() => {
@@ -473,7 +504,13 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
       esheetAntiBot.resetAfterSubmit();
 
       if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        const errBody = (await res.json().catch(() => null)) as {
+          error?: string;
+          code?: string;
+        } | null;
+        if (res.status === 503 && errBody?.code === 'FEATURE_TEMP_UNAVAILABLE') {
+          setServerUnavailable(true);
+        }
         throw new Error(errBody?.error || 'Could not generate the E-Sheet PDF.');
       }
 
@@ -564,6 +601,15 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
       )}
 
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-10 space-y-12">
+        {(!esheetEnabled || serverUnavailable) ? (
+          <FeatureUnavailableCard
+            title="E-Sheets Library is Temporarily Unavailable"
+            description={getFeatureUnavailableMessage('esheets')}
+            actionLabel={isAuthenticated ? 'Back to Workspace' : 'Back to Sign In'}
+            onAction={() => onGoToPortal('login')}
+          />
+        ) : (
+        <>
         {/* Editorial Intro + Metadata */}
         <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E5DFD3] pb-6 no-print animate-subview-enter">
           <div className="max-w-2xl space-y-2.5">
@@ -1365,6 +1411,8 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
             </div>
           ))}
         </section>
+        </>
+        )}
       </main>
 
       {onNavigate && !isAuthenticated ? (

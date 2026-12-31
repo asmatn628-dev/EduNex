@@ -23,16 +23,20 @@ import {
   computeBillingQuote,
   cycleToMonths,
   DEFAULT_PLATFORM_BILLING_CONFIG,
+  findDisabledAddonInQuote,
   getEffectiveStudentLimit,
+  getFeatureLabel,
   getPaymentAccountDisplayLabel,
   getPaymentAccountId,
   getSubscriptionAccessState,
   isExpiredPaidPlan,
+  isFeatureEnabled,
   isPaidPlanActive,
   isPaymentAccountAutoVerifyEnabled,
   isPaymentAccountEnabled,
   isProDesignActive,
   MAX_BANK_ACCOUNTS,
+  normalizeDisabledFeatures,
   normalizePaymentAccounts,
   normalizeSubscription,
   sanitizeLast4Digits,
@@ -175,6 +179,7 @@ function sanitizeLoadedConfig(raw: PlatformBillingConfig): PlatformBillingConfig
       Array.isArray(raw.aiScanPacks) && raw.aiScanPacks.length > 0 ? raw.aiScanPacks : defaults.aiScanPacks,
     proDesign: raw.proDesign?.pricing ? raw.proDesign : defaults.proDesign,
     paymentAccounts: normalizePaymentAccounts(raw.paymentAccounts),
+    disabledFeatures: normalizeDisabledFeatures(raw.disabledFeatures),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : defaults.updatedAt,
     ...(typeof raw.updatedBy === 'string' && raw.updatedBy ? { updatedBy: raw.updatedBy } : {}),
   };
@@ -560,6 +565,10 @@ export async function updatePlatformBillingConfig(
       throw new Error('Keep at least one wallet or bank account enabled for payments.');
     }
 
+    const disabledFeatures = Array.isArray(patch.disabledFeatures)
+      ? normalizeDisabledFeatures(patch.disabledFeatures)
+      : normalizeDisabledFeatures(current.disabledFeatures);
+
     const nextConfig: PlatformBillingConfig = {
       currency: 'PKR',
       freeStudentLimit,
@@ -569,6 +578,7 @@ export async function updatePlatformBillingConfig(
       aiScanPacks,
       proDesign,
       paymentAccounts,
+      disabledFeatures,
       updatedAt: new Date().toISOString(),
       updatedBy: updatedByEmail,
     };
@@ -662,6 +672,10 @@ export async function createBillingRequest(params: {
 }): Promise<BillingPaymentRequest> {
   return withBillingLock(async () => {
     const state = await loadBillingState(true);
+    const disabledAddon = findDisabledAddonInQuote(state.config, params.quoteInput);
+    if (disabledAddon) {
+      throw new Error(`${getFeatureLabel(disabledAddon)} is temporarily unavailable.`);
+    }
     const quote = computeBillingQuote(state.config, params.quoteInput);
     if (quote.isEmpty || quote.totalAmountPkr <= 0) {
       throw new Error('Select a paid plan or at least one add-on before submitting a payment request.');
@@ -1065,6 +1079,9 @@ export async function consumeInstituteAiScanCredit(
   instituteId: string,
 ): Promise<{ remainingCredits: number }> {
   const config = await getPlatformBillingConfig();
+  if (!isFeatureEnabled(config, 'aiScan')) {
+    throw new Error('FEATURE_TEMP_UNAVAILABLE');
+  }
   return withInstituteLock(instituteId, async () => {
     const snap = await loadInstituteSnapshot(instituteId);
     if (!snap) {

@@ -183,8 +183,10 @@ import {
   addDaysIso,
   AUTO_VERIFY_PENDING_MESSAGE,
   getEffectiveStudentLimit,
+  getFeatureUnavailableMessage,
   getSubscriptionAccessState,
   isExpiredPaidPlan,
+  isFeatureEnabled,
   isProDesignActive,
   normalizeSubscription,
   VALID_PLAN_IDS,
@@ -3783,16 +3785,29 @@ export function createApiApp() {
   }
 
   // Public E-Sheet catalog & PDF generator (accessible to everyone without sign-in)
-  app.get('/api/esheet/public/status', (_req, res) => {
-    res.json({
-      sheets: (['science', 'maths'] as const).map((id) => ({
-        id,
-        title: ESHEET_META[id].title,
-        subtitle: ESHEET_META[id].subtitle,
-        pages: ESHEET_META[id].pages,
-        paperSize: ESHEET_META[id].paperSize,
-      })),
-    });
+  app.get('/api/esheet/public/status', async (_req, res) => {
+    try {
+      const cfg = await getPlatformBillingConfig();
+      if (!isFeatureEnabled(cfg, 'esheets')) {
+        res.status(503).json({
+          code: 'FEATURE_TEMP_UNAVAILABLE',
+          error: getFeatureUnavailableMessage('esheets'),
+          disabled: true,
+        });
+        return;
+      }
+      res.json({
+        sheets: (['science', 'maths'] as const).map((id) => ({
+          id,
+          title: ESHEET_META[id].title,
+          subtitle: ESHEET_META[id].subtitle,
+          pages: ESHEET_META[id].pages,
+          paperSize: ESHEET_META[id].paperSize,
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load E-Sheets status.' });
+    }
   });
 
   async function handlePublicEsheetRender(
@@ -3801,6 +3816,14 @@ export function createApiApp() {
     opts: { allowDefaultNameFallback: boolean; disposition: 'attachment' | 'inline' }
   ) {
     try {
+      const cfg = await getPlatformBillingConfig();
+      if (!isFeatureEnabled(cfg, 'esheets')) {
+        res.status(503).json({
+          code: 'FEATURE_TEMP_UNAVAILABLE',
+          error: getFeatureUnavailableMessage('esheets'),
+        });
+        return;
+      }
       const rawSubject = String(req.params.subject || '').trim().toLowerCase();
       if (rawSubject !== 'science' && rawSubject !== 'maths') {
         res.status(400).json({ error: 'Invalid E-Sheet subject. Choose science or maths.' });
@@ -3908,10 +3931,19 @@ export function createApiApp() {
   );
 
   // Admin E-Sheet PDF download endpoints (customizes clean B&W master stored in R2 /ESheet)
-  app.get('/api/esheet/status', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/esheet/status', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (user.role !== 'admin') {
       res.status(403).json({ error: 'Only institute administrators may access E-Sheets.' });
+      return;
+    }
+    const billingCfg = await getPlatformBillingConfig();
+    if (!isFeatureEnabled(billingCfg, 'esheets')) {
+      res.status(503).json({
+        code: 'FEATURE_TEMP_UNAVAILABLE',
+        error: getFeatureUnavailableMessage('esheets'),
+        disabled: true,
+      });
       return;
     }
     const cfg = getR2Config();
@@ -3935,6 +3967,14 @@ export function createApiApp() {
         const user = req.authUser!;
         if (user.role !== 'admin') {
           res.status(403).json({ error: 'Only institute administrators may download E-Sheets.' });
+          return;
+        }
+        const billingCfg = await getPlatformBillingConfig();
+        if (!isFeatureEnabled(billingCfg, 'esheets')) {
+          res.status(503).json({
+            code: 'FEATURE_TEMP_UNAVAILABLE',
+            error: getFeatureUnavailableMessage('esheets'),
+          });
           return;
         }
         const rawSubject = String(req.params.subject || '').trim().toLowerCase();
@@ -4062,6 +4102,14 @@ export function createApiApp() {
           });
           return;
         }
+        const billingCfg = await getPlatformBillingConfig();
+        if (!isFeatureEnabled(billingCfg, 'aiScan')) {
+          res.status(503).json({
+            code: 'FEATURE_TEMP_UNAVAILABLE',
+            error: getFeatureUnavailableMessage('aiScan'),
+          });
+          return;
+        }
         const body = (req.body || {}) as {
           imageBase64?: unknown;
           mimeType?: unknown;
@@ -4108,6 +4156,13 @@ export function createApiApp() {
           const reserved = await consumeInstituteAiScanCredit(user.instituteId);
           remainingAiScanCredits = reserved.remainingCredits;
         } catch (creditErr) {
+          if (creditErr instanceof Error && creditErr.message === 'FEATURE_TEMP_UNAVAILABLE') {
+            res.status(503).json({
+              code: 'FEATURE_TEMP_UNAVAILABLE',
+              error: getFeatureUnavailableMessage('aiScan'),
+            });
+            return;
+          }
           if (creditErr instanceof Error && creditErr.message === 'NO_AI_SCAN_CREDITS') {
             res.status(402).json({
               code: 'NO_AI_SCAN_CREDITS',

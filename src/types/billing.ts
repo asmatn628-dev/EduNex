@@ -75,6 +75,19 @@ export interface PaymentAccountConfig {
   logoUrl?: string;
 }
 
+export type PlatformFeatureKey =
+  | 'sms'
+  | 'aiScan'
+  | 'proDesign'
+  | 'attendance'
+  | 'fees'
+  | 'grades'
+  | 'calendar'
+  | 'analytics'
+  | 'studentCards'
+  | 'payroll'
+  | 'esheets';
+
 export interface PlatformBillingConfig {
   currency: 'PKR';
   /** Maximum active students allowed during the free trial. */
@@ -86,6 +99,8 @@ export interface PlatformBillingConfig {
   aiScanPacks: AiScanPackConfig[];
   proDesign: ProDesignPricing;
   paymentAccounts: PaymentAccountConfig[];
+  /** Globally disabled add-ons or modules that appear as "Temporarily Unavailable" across app & plans. */
+  disabledFeatures?: PlatformFeatureKey[];
   updatedAt: string;
   updatedBy?: string;
 }

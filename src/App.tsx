@@ -40,6 +40,7 @@ import { DashboardOverview } from './components/DashboardOverview';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
 import { NotificationCenterButton } from './components/NotificationCenterButton';
 import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
+import { FeatureUnavailableCard } from './components/FeatureUnavailableBanner';
 import { PdfDesignProvider } from './context/PdfDesignContext';
 import { EduNexLogo } from './components/EduNexLogo';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -76,12 +77,22 @@ import {
   reconcileServerSyncResponse,
 } from './utils/syncReconcile';
 import {
+  DEFAULT_PLATFORM_BILLING_CONFIG,
   getDaysRemaining,
+  getFeatureLabel,
+  getFeatureUnavailableMessage,
   getPlanConfig,
   getSubscriptionAccessState,
+  isFeatureEnabled,
   isProDesignActive,
   normalizeSubscription,
 } from './utils/billing';
+import {
+  packBillingConfig,
+  unpackBillingConfig,
+  type CompactBillingConfig,
+} from './utils/billingCompact';
+import type { PlatformBillingConfig, PlatformFeatureKey } from './types/billing';
 import { ESHEET_ROUTE_PATH, isEsheetPathname } from './utils/esheet';
 import {
   computeHeaderPopoverPosition,
@@ -338,6 +349,45 @@ export default function App() {
     return savedTab && VALID_TABS.includes(savedTab) ? savedTab : 'overview';
   });
   const [tabHistory, setTabHistory] = useState<NavTab[]>([]);
+  const [platformBillingConfig, setPlatformBillingConfig] = useState<PlatformBillingConfig>(() => {
+    try {
+      const raw = window.localStorage.getItem('edunex_platform_billing_config_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as CompactBillingConfig | PlatformBillingConfig;
+        return unpackBillingConfig(parsed);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_PLATFORM_BILLING_CONFIG;
+  });
+  const applyPlatformBillingConfig = useCallback((nextCfg: PlatformBillingConfig) => {
+    setPlatformBillingConfig(nextCfg);
+    try {
+      window.localStorage.setItem(
+        'edunex_platform_billing_config_v1',
+        JSON.stringify(packBillingConfig(nextCfg))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const refreshPlatformBillingConfig = useCallback(async () => {
+    try {
+      const res = await fetch('/api/billing/catalog?compact=1', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as {
+        c?: CompactBillingConfig;
+        config?: CompactBillingConfig | PlatformBillingConfig;
+      } | null;
+      const rawCfg = data?.c || data?.config;
+      if (rawCfg) {
+        applyPlatformBillingConfig(unpackBillingConfig(rawCfg));
+      }
+    } catch {
+      // ignore transient offline fetch failures
+    }
+  }, [applyPlatformBillingConfig]);
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -1468,6 +1518,25 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibilityOrResume);
     };
   }, [isOnline, hasAuthToken, user?.id, user?.instituteId, navigateToTab]);
+
+  useEffect(() => {
+    if (isOnline) {
+      void refreshPlatformBillingConfig();
+    }
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPlatformBillingConfig();
+      }
+    };
+    window.addEventListener('online', onFocusOrVisible);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('online', onFocusOrVisible);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [isOnline, refreshPlatformBillingConfig]);
 
   const syncPendingPopoverPosition = useCallback(() => {
     if (typeof window === 'undefined' || !pendingPopoverRef.current) return;
@@ -2832,6 +2901,7 @@ export default function App() {
             isAuthenticated={Boolean(token && user)}
             activeInstitute={bundle?.institute ?? null}
             authToken={token}
+            esheetEnabled={isFeatureEnabled(platformBillingConfig, 'esheets')}
             onNavigate={navigatePublicPage}
             onGoToPortal={(mode) => {
               if (token && user) {
@@ -2869,6 +2939,7 @@ export default function App() {
               onNavigate={navigatePublicPage}
               onOpenEsheets={openPublicEsheet}
               isOnline={isOnline}
+              initialConfig={platformBillingConfig}
             />
           </Suspense>
         </div>
@@ -2984,6 +3055,7 @@ export default function App() {
     icon: React.FC<{ className?: string }>;
     roles: UserRole[];
     count?: number;
+    featureKey?: PlatformFeatureKey;
   }> = [
     {
       id: 'overview',
@@ -3000,6 +3072,7 @@ export default function App() {
       group: 'Daily Workspace',
       icon: CheckSquare,
       roles: ['admin', 'teacher', 'parent', 'student'],
+      featureKey: 'attendance',
       count:
         effectiveRole === 'admin' || effectiveRole === 'teacher'
           ? (bundle.leaveRequests || []).filter(
@@ -3025,6 +3098,7 @@ export default function App() {
       group: 'Daily Workspace',
       icon: CalendarDays,
       roles: ['admin', 'teacher', 'parent', 'student'],
+      featureKey: 'calendar',
     },
     {
       id: 'grades',
@@ -3033,6 +3107,7 @@ export default function App() {
       group: 'Daily Workspace',
       icon: BookOpen,
       roles: ['admin', 'teacher', 'parent', 'student'],
+      featureKey: 'grades',
     },
     {
       id: 'fees',
@@ -3040,6 +3115,7 @@ export default function App() {
       mobileLabel: 'Fees',
       group: 'Records & Academics',
       icon: Wallet,
+      featureKey: 'fees',
       roles:
         effectiveRole === 'teacher' && !isClassIncharge
           ? []
@@ -3057,6 +3133,7 @@ export default function App() {
       group: 'Records & Academics',
       icon: BarChart3,
       roles: ['admin', 'teacher', 'parent', 'student'],
+      featureKey: 'analytics',
     },
     {
       id: 'cards',
@@ -3064,6 +3141,7 @@ export default function App() {
       group: 'Records & Academics',
       icon: CreditCard,
       roles: canAccessStudentCards ? ['admin', 'teacher', 'parent', 'student'] : [],
+      featureKey: 'studentCards',
     },
     {
       id: 'classes',
@@ -3085,6 +3163,7 @@ export default function App() {
       group: 'Administration',
       icon: Users,
       roles: ['admin'],
+      featureKey: 'payroll',
       count:
         effectiveRole === 'admin'
           ? (bundle.leaveRequests || []).filter(
@@ -3235,6 +3314,7 @@ export default function App() {
                   currentStudentCount={bundle.students.length}
                   initialSubscription={bundle.institute.subscription}
                   onSubscriptionSync={applySubscriptionToBundle}
+                  onConfigSync={applyPlatformBillingConfig}
                 />
               </Suspense>
             </div>
@@ -3287,11 +3367,17 @@ export default function App() {
   const isOverflowTabActive = !primaryMobileTabs.some((t) => t.id === activeTab);
   const currentTitle = visibleNav.find((n) => n.id === activeTab)?.label || 'Overview';
   const roleLabel = `${effectiveRole.charAt(0).toUpperCase()}${effectiveRole.slice(1)}`;
+  const activeNavFeatureKey = navItems.find((n) => n.id === activeTab)?.featureKey;
+  const isActiveModuleDisabled = Boolean(
+    activeNavFeatureKey && !isFeatureEnabled(platformBillingConfig, activeNavFeatureKey)
+  );
+  const esheetsEnabled = isFeatureEnabled(platformBillingConfig, 'esheets');
 
   return (
     <PdfDesignProvider
       instituteName={bundle.institute.name}
       proDesignActive={isProDesignActive(bundle.institute.subscription)}
+      proDesignEnabled={isFeatureEnabled(platformBillingConfig, 'proDesign')}
       onOpenBilling={effectiveRole === 'admin' ? openBillingSettings : undefined}
     >
     <div
@@ -3376,6 +3462,9 @@ export default function App() {
                 {items.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.id;
+                  const featureDisabled = Boolean(
+                    item.featureKey && !isFeatureEnabled(platformBillingConfig, item.featureKey)
+                  );
                   return (
                     <button
                       key={item.id}
@@ -3385,21 +3474,36 @@ export default function App() {
                       className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap min-h-[40px] ${
                         active
                           ? 'bg-[#1B4332] text-[#FAF8F4]'
-                          : 'text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1E293B]'
+                          : featureDisabled
+                            ? 'text-[#526071]/75 hover:bg-amber-50/70 hover:text-[#1E293B]'
+                            : 'text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1E293B]'
                       }`}
                     >
                       <span className="flex items-center gap-3 min-w-0">
                         <Icon className="w-4 h-4 shrink-0" />
                         <span className="truncate">{item.label}</span>
                       </span>
-                      {typeof item.count === 'number' && item.count > 0 && (
+                      {featureDisabled ? (
                         <span
-                          className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
-                            active ? 'text-[#FAF8F4]/90' : 'text-[#1B4332]'
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
+                            active
+                              ? 'bg-amber-200 text-amber-950'
+                              : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {item.count}
+                          Off
                         </span>
+                      ) : (
+                        typeof item.count === 'number' &&
+                        item.count > 0 && (
+                          <span
+                            className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                              active ? 'text-[#FAF8F4]/90' : 'text-[#1B4332]'
+                            }`}
+                          >
+                            {item.count}
+                          </span>
+                        )
                       )}
                     </button>
                   );
@@ -3408,12 +3512,21 @@ export default function App() {
                   <button
                     type="button"
                     onClick={openPublicEsheet}
-                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1E293B] transition-colors whitespace-nowrap min-h-[40px] cursor-pointer"
+                    className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap min-h-[40px] cursor-pointer ${
+                      esheetsEnabled
+                        ? 'text-[#526071] hover:bg-[#FAF8F4] hover:text-[#1E293B]'
+                        : 'text-[#526071]/75 hover:bg-amber-50/70 hover:text-[#1E293B]'
+                    }`}
                   >
                     <span className="flex items-center gap-3 min-w-0">
                       <FileText className="w-4 h-4 shrink-0" />
                       <span className="truncate">E-Sheets</span>
                     </span>
+                    {!esheetsEnabled && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 shrink-0">
+                        Off
+                      </span>
+                    )}
                   </button>
                 )}
               </div>
@@ -4012,6 +4125,15 @@ export default function App() {
                 />
               ))}
 
+            {isActiveModuleDisabled && activeNavFeatureKey ? (
+              <FeatureUnavailableCard
+                title={`${getFeatureLabel(activeNavFeatureKey)} is Temporarily Unavailable`}
+                description={getFeatureUnavailableMessage(activeNavFeatureKey)}
+                actionLabel="Back to Overview"
+                onAction={() => navigateToTab('overview', { resetHistory: true })}
+              />
+            ) : (
+            <>
             {activeTab === 'attendance' && (
               <AttendanceModule
                 bundle={
@@ -4059,6 +4181,7 @@ export default function App() {
                 effectiveRole={effectiveRole}
                 token={token}
                 focusedStudentId={focusedStudentId}
+                aiScanEnabled={isFeatureEnabled(platformBillingConfig, 'aiScan')}
                 onOpenBilling={effectiveRole === 'admin' ? openBillingSettings : undefined}
                 onAiScanCreditsChange={(remaining) => {
                   const baseSub = normalizeSubscription(bundle.institute.subscription);
@@ -4328,6 +4451,8 @@ export default function App() {
                 }
               />
             )}
+            </>
+            )}
 
             {activeTab === 'settings' && (
               <InstituteSettingsModule
@@ -4361,6 +4486,7 @@ export default function App() {
                 initialSection={settingsSection}
                 onSectionChange={updateSettingsSection}
                 onSubscriptionSync={applySubscriptionToBundle}
+                onBillingConfigSync={applyPlatformBillingConfig}
                 onOpenSuperAdmin={isSuperAdmin ? () => setActiveTab('super_admin') : undefined}
               />
             )}
@@ -4369,6 +4495,7 @@ export default function App() {
               <SuperAdminBillingPanel
                 token={token}
                 onSubscriptionChanged={() => flushSyncQueue(token, user, undefined, undefined, true)}
+                onConfigChanged={applyPlatformBillingConfig}
               />
             )}
 
@@ -4517,6 +4644,9 @@ export default function App() {
         {primaryMobileTabs.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
+          const featureDisabled = Boolean(
+            item.featureKey && !isFeatureEnabled(platformBillingConfig, item.featureKey)
+          );
           return (
             <button
               key={item.id}
@@ -4526,11 +4656,21 @@ export default function App() {
                 setMobileMenuOpen(false);
               }}
               className={`relative flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
-                active ? 'text-[#1B4332] font-semibold' : 'text-[#526071]'
+                active
+                  ? 'text-[#1B4332] font-semibold'
+                  : featureDisabled
+                    ? 'text-[#526071]/70'
+                    : 'text-[#526071]'
               }`}
             >
               {active && (
                 <span className="absolute top-0 w-7 h-0.5 rounded-full bg-[#1B4332] animate-nav-indicator" />
+              )}
+              {featureDisabled && (
+                <span
+                  aria-label="Temporarily unavailable"
+                  className="absolute top-2 right-4 w-2 h-2 rounded-full bg-amber-500"
+                />
               )}
               <Icon className="w-5 h-5" />
               <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">
@@ -4671,6 +4811,9 @@ export default function App() {
                   smsRemaining,
                   sub.totalSmsCreditsIssued ?? smsRemaining,
                 );
+                const aiScanEnabled = isFeatureEnabled(platformBillingConfig, 'aiScan');
+                const proDesignEnabled = isFeatureEnabled(platformBillingConfig, 'proDesign');
+                const smsEnabled = isFeatureEnabled(platformBillingConfig, 'sms');
                 const expiryLabel = subscriptionAccess.expiresAt
                   ? new Date(subscriptionAccess.expiresAt).toLocaleDateString('en-PK', {
                       day: 'numeric',
@@ -4736,7 +4879,13 @@ export default function App() {
                           <span>AI Mark Scans</span>
                         </div>
                         <div className="font-mono font-semibold tabular-nums text-[#1E293B] mt-0.5">
-                          {aiRemaining.toLocaleString('en-PK')} / {aiTotal.toLocaleString('en-PK')}
+                          {aiScanEnabled ? (
+                            `${aiRemaining.toLocaleString('en-PK')} / ${aiTotal.toLocaleString('en-PK')}`
+                          ) : (
+                            <span className="font-sans text-[10px] font-bold text-amber-800">
+                              Temp. Unavailable
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -4746,11 +4895,15 @@ export default function App() {
                           <span>Pro PDF Design</span>
                         </div>
                         <div className="font-semibold text-[#1E293B] mt-0.5 truncate">
-                          {proOn
-                            ? proDays !== null
-                              ? `Active · ${proDays}d`
-                              : 'Active'
-                            : 'Standard Only'}
+                          {!proDesignEnabled ? (
+                            <span className="text-[10px] font-bold text-amber-800">
+                              Temp. Unavailable
+                            </span>
+                          ) : proOn ? (
+                            proDays !== null ? `Active · ${proDays}d` : 'Active'
+                          ) : (
+                            'Standard Only'
+                          )}
                         </div>
                       </div>
 
@@ -4770,7 +4923,13 @@ export default function App() {
                           <span>SMS Credits</span>
                         </div>
                         <div className="font-mono font-semibold tabular-nums text-[#1E293B] mt-0.5">
-                          {smsRemaining.toLocaleString('en-PK')} / {smsTotal.toLocaleString('en-PK')}
+                          {smsEnabled ? (
+                            `${smsRemaining.toLocaleString('en-PK')} / ${smsTotal.toLocaleString('en-PK')}`
+                          ) : (
+                            <span className="font-sans text-[10px] font-bold text-amber-800">
+                              Temp. Unavailable
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -4786,6 +4945,9 @@ export default function App() {
             <div className="grid grid-cols-2 gap-2.5">
               {visibleNav.map((item) => {
                 const Icon = item.icon;
+                const featureDisabled = Boolean(
+                  item.featureKey && !isFeatureEnabled(platformBillingConfig, item.featureKey)
+                );
                 return (
                   <button
                     key={item.id}
@@ -4797,17 +4959,26 @@ export default function App() {
                     className={`flex items-center justify-between gap-2 rounded-xl border p-3.5 text-xs font-semibold min-h-[48px] ${
                       activeTab === item.id
                         ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
-                        : 'border-[#E5DFD3] bg-white text-[#1E293B]'
+                        : featureDisabled
+                          ? 'border-amber-200 bg-amber-50/50 text-[#526071]'
+                          : 'border-[#E5DFD3] bg-white text-[#1E293B]'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <Icon className="w-4 h-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {typeof item.count === 'number' && item.count > 0 && (
-                      <span className="font-mono text-[11px] tabular-nums shrink-0">
-                        {item.count}
+                    {featureDisabled ? (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 shrink-0">
+                        Unavailable
                       </span>
+                    ) : (
+                      typeof item.count === 'number' &&
+                      item.count > 0 && (
+                        <span className="font-mono text-[11px] tabular-nums shrink-0">
+                          {item.count}
+                        </span>
+                      )
                     )}
                   </button>
                 );
@@ -4819,12 +4990,21 @@ export default function App() {
                     setMobileMenuOpen(false);
                     openPublicEsheet();
                   }}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] p-3.5 text-xs font-semibold text-[#1E293B] min-h-[48px] cursor-pointer"
+                  className={`flex items-center justify-between gap-2 rounded-xl border p-3.5 text-xs font-semibold min-h-[48px] cursor-pointer ${
+                    esheetsEnabled
+                      ? 'border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] text-[#1E293B]'
+                      : 'border-amber-200 bg-amber-50/50 text-[#526071]'
+                  }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <FileText className="w-4 h-4 shrink-0 text-[#1B4332]" />
                     <span className="truncate">E-Sheets</span>
                   </span>
+                  {!esheetsEnabled && (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 shrink-0">
+                      Unavailable
+                    </span>
+                  )}
                 </button>
               )}
             </div>

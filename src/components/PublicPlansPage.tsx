@@ -17,13 +17,21 @@ import home3dHeroBg from '../assets/images/home_3d_hero_bg.jpg';
 import home3dAmbientTexture from '../assets/images/home_3d_ambient_texture.jpg';
 import home3dPortalsBg from '../assets/images/home_3d_portals_bg.jpg';
 import { DepthBevelIcon, Tilt3DCard } from './Home3DShowcase';
+import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
 import type { PublicPageId } from '../utils/publicPages';
-import type { BasePlanConfig, BillingCycle, PlatformBillingConfig } from '../types/billing';
+import type {
+  BasePlanConfig,
+  BillingCycle,
+  PlatformBillingConfig,
+  PlatformFeatureKey,
+} from '../types/billing';
 import {
   DEFAULT_PLATFORM_BILLING_CONFIG,
   cycleToMonths,
   formatPkr,
+  getFeatureUnavailableMessage,
+  isFeatureEnabled,
 } from '../utils/billing';
 import { unpackBillingConfig } from '../utils/billingCompact';
 
@@ -34,6 +42,7 @@ interface PublicPlansPageProps {
   ) => void;
   onOpenEsheets?: () => void;
   isOnline?: boolean;
+  initialConfig?: PlatformBillingConfig;
 }
 
 type TermCycle = Extract<BillingCycle, '3m' | '6m' | '12m'>;
@@ -87,12 +96,17 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
   onNavigate,
   onOpenEsheets,
   isOnline = true,
+  initialConfig,
 }) => {
   const [billingConfig, setBillingConfig] = useState<PlatformBillingConfig>(
-    DEFAULT_PLATFORM_BILLING_CONFIG,
+    () => initialConfig || DEFAULT_PLATFORM_BILLING_CONFIG,
   );
   const [billingCycle, setBillingCycle] = useState<TermCycle>('12m');
   const [selectedPlanId, setSelectedPlanId] = useState<string>('tier_350');
+
+  const proDesignEnabled = isFeatureEnabled(billingConfig, 'proDesign');
+  const smsEnabled = isFeatureEnabled(billingConfig, 'sms');
+  const aiScanEnabled = isFeatureEnabled(billingConfig, 'aiScan');
 
   useEffect(() => {
     let active = true;
@@ -522,10 +536,21 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
               {/* Pro PDF Design */}
               <Tilt3DCard
                 maxTilt={4.5}
-                className="rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 flex flex-col justify-between gap-5 depth-shadow-card"
+                className={`rounded-2xl border p-6 flex flex-col justify-between gap-5 depth-shadow-card ${
+                  proDesignEnabled
+                    ? 'border-[#E5DFD3] bg-[#FAF8F4]'
+                    : 'border-amber-200 bg-[#FAF8F4]/80'
+                }`}
               >
                 <div className="space-y-3">
-                  <DepthBevelIcon icon={Palette} tone="gold" />
+                  <div className="flex items-start justify-between gap-2">
+                    <DepthBevelIcon icon={Palette} tone="gold" />
+                    {!proDesignEnabled && (
+                      <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900">
+                        Temporarily Unavailable
+                      </span>
+                    )}
+                  </div>
                   <div>
                     <h3 className="font-display text-xl font-semibold text-[#1E293B]">
                       {billingConfig.proDesign.name}
@@ -534,13 +559,20 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                       {billingConfig.proDesign.tagline}
                     </p>
                   </div>
-                  <div className="font-display text-2xl font-semibold text-[#142E22] tabular-nums">
-                    {formatPkr(billingConfig.proDesign.pricing[billingCycle] || 0)}
-                    <span className="font-sans text-xs font-normal text-[#526071] ml-1.5">
-                      / {monthsCount} months
-                    </span>
-                  </div>
-                  <ul className="space-y-1.5 text-xs text-[#334155]">
+                  {!proDesignEnabled ? (
+                    <FeatureUnavailableBanner
+                      compact
+                      message={getFeatureUnavailableMessage('proDesign')}
+                    />
+                  ) : (
+                    <div className="font-display text-2xl font-semibold text-[#142E22] tabular-nums">
+                      {formatPkr(billingConfig.proDesign.pricing[billingCycle] || 0)}
+                      <span className="font-sans text-xs font-normal text-[#526071] ml-1.5">
+                        / {monthsCount} months
+                      </span>
+                    </div>
+                  )}
+                  <ul className={`space-y-1.5 text-xs ${proDesignEnabled ? 'text-[#334155]' : 'text-[#526071] opacity-75'}`}>
                     {billingConfig.proDesign.features.slice(0, 3).map((f) => (
                       <li key={f} className="flex items-start gap-2">
                         <Check className="w-3.5 h-3.5 text-[#1B4332] shrink-0 mt-0.5" />
@@ -554,9 +586,20 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
               {/* SMS Packs */}
               <Tilt3DCard
                 maxTilt={4.5}
-                className="rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 space-y-4 depth-shadow-card"
+                className={`rounded-2xl border p-6 space-y-4 depth-shadow-card ${
+                  smsEnabled
+                    ? 'border-[#E5DFD3] bg-[#FAF8F4]'
+                    : 'border-amber-200 bg-[#FAF8F4]/80'
+                }`}
               >
-                <DepthBevelIcon icon={MessageSquare} />
+                <div className="flex items-start justify-between gap-2">
+                  <DepthBevelIcon icon={MessageSquare} />
+                  {!smsEnabled && (
+                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900">
+                      Temporarily Unavailable
+                    </span>
+                  )}
+                </div>
                 <div>
                   <h3 className="font-display text-xl font-semibold text-[#1E293B]">
                     SMS Alert Packs
@@ -565,7 +608,13 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                     One-time prepaid packs that never expire.
                   </p>
                 </div>
-                <div className="divide-y divide-[#E5DFD3] text-xs">
+                {!smsEnabled && (
+                  <FeatureUnavailableBanner
+                    compact
+                    message={getFeatureUnavailableMessage('sms')}
+                  />
+                )}
+                <div className={`divide-y divide-[#E5DFD3] text-xs ${smsEnabled ? '' : 'opacity-55'}`}>
                   {billingConfig.smsPacks.map((pack) => (
                     <div
                       key={pack.id}
@@ -573,7 +622,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                     >
                       <span className="font-semibold text-[#1E293B]">{pack.label}</span>
                       <span className="font-mono font-semibold text-[#1B4332] tabular-nums">
-                        {formatPkr(pack.pricePkr)}
+                        {smsEnabled ? formatPkr(pack.pricePkr) : 'Unavailable'}
                       </span>
                     </div>
                   ))}
@@ -583,9 +632,20 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
               {/* AI Scan Packs */}
               <Tilt3DCard
                 maxTilt={4.5}
-                className="rounded-2xl border border-[#E5DFD3] bg-[#FAF8F4] p-6 space-y-4 depth-shadow-card"
+                className={`rounded-2xl border p-6 space-y-4 depth-shadow-card ${
+                  aiScanEnabled
+                    ? 'border-[#E5DFD3] bg-[#FAF8F4]'
+                    : 'border-amber-200 bg-[#FAF8F4]/80'
+                }`}
               >
-                <DepthBevelIcon icon={ScanLine} />
+                <div className="flex items-start justify-between gap-2">
+                  <DepthBevelIcon icon={ScanLine} />
+                  {!aiScanEnabled && (
+                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900">
+                      Temporarily Unavailable
+                    </span>
+                  )}
+                </div>
                 <div>
                   <h3 className="font-display text-xl font-semibold text-[#1E293B]">
                     Mark-Sheet Scan Packs
@@ -594,7 +654,13 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                     Digitize handwritten marksheets quickly. Credits never expire.
                   </p>
                 </div>
-                <div className="divide-y divide-[#E5DFD3] text-xs">
+                {!aiScanEnabled && (
+                  <FeatureUnavailableBanner
+                    compact
+                    message={getFeatureUnavailableMessage('aiScan')}
+                  />
+                )}
+                <div className={`divide-y divide-[#E5DFD3] text-xs ${aiScanEnabled ? '' : 'opacity-55'}`}>
                   {billingConfig.aiScanPacks.map((pack) => (
                     <div
                       key={pack.id}
@@ -602,7 +668,7 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                     >
                       <span className="font-semibold text-[#1E293B]">{pack.label}</span>
                       <span className="font-mono font-semibold text-[#1B4332] tabular-nums">
-                        {formatPkr(pack.pricePkr)}
+                        {aiScanEnabled ? formatPkr(pack.pricePkr) : 'Unavailable'}
                       </span>
                     </div>
                   ))}
@@ -675,30 +741,59 @@ export const PublicPlansPage: React.FC<PublicPlansPageProps> = ({
                     </td>
                   ))}
                 </tr>
-                {[
-                  'Daily Attendance & Leave Flow',
-                  'Family Fee Ledgers & Receipts',
-                  'Homework, Tests & Report Cards',
-                  'Faculty Payroll & Payslips',
-                  'Offline-First PWA & Push Sync',
-                  'Verified Principal Access & Audit Trail',
-                ].map((rowLabel) => (
-                  <tr key={rowLabel}>
-                    <td className="py-3 px-4 text-[#334155] sticky left-0 bg-white">
-                      {rowLabel}
-                    </td>
-                    {allComparisonPlans.map((plan) => (
-                      <td
-                        key={plan.id}
-                        className={`py-3 px-3 text-center ${
-                          plan.id === 'tier_350' ? 'bg-[#E8F1EC]/35' : ''
-                        }`}
-                      >
-                        <Check className="w-4 h-4 text-[#1B4332] mx-auto" />
+                {(
+                  [
+                    { label: 'Daily Attendance & Leave Flow', featureKey: 'attendance', isAddon: false },
+                    { label: 'Family Fee Ledgers & Receipts', featureKey: 'fees', isAddon: false },
+                    { label: 'Homework, Tests & Report Cards', featureKey: 'grades', isAddon: false },
+                    { label: 'Calendar & Weekly Timetable', featureKey: 'calendar', isAddon: false },
+                    { label: 'Campus Analytics & Insights', featureKey: 'analytics', isAddon: false },
+                    { label: 'Student ID Card Designer', featureKey: 'studentCards', isAddon: false },
+                    { label: 'Faculty Payroll & Payslips', featureKey: 'payroll', isAddon: false },
+                    { label: 'E-Sheets Library', featureKey: 'esheets', isAddon: false },
+                    { label: 'SMS Alert Packs (Prepaid)', featureKey: 'sms', isAddon: true },
+                    { label: 'AI Mark-Sheet Scans (Prepaid)', featureKey: 'aiScan', isAddon: true },
+                    { label: 'Pro PDF Design (Optional)', featureKey: 'proDesign', isAddon: true },
+                    { label: 'Offline-First PWA & Push Sync', featureKey: null, isAddon: false },
+                    { label: 'Verified Principal Access & Audit Trail', featureKey: null, isAddon: false },
+                  ] as Array<{ label: string; featureKey: PlatformFeatureKey | null; isAddon: boolean }>
+                ).map((row) => {
+                  const enabled = row.featureKey
+                    ? isFeatureEnabled(billingConfig, row.featureKey)
+                    : true;
+                  return (
+                    <tr key={row.label}>
+                      <td className="py-3 px-4 text-[#334155] sticky left-0 bg-white">
+                        <div className="flex items-center gap-2">
+                          <span>{row.label}</span>
+                          {!enabled && (
+                            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 whitespace-nowrap">
+                              Temp. Unavailable
+                            </span>
+                          )}
+                        </div>
                       </td>
-                    ))}
-                  </tr>
-                ))}
+                      {allComparisonPlans.map((plan) => (
+                        <td
+                          key={plan.id}
+                          className={`py-3 px-3 text-center ${
+                            plan.id === 'tier_350' ? 'bg-[#E8F1EC]/35' : ''
+                          }`}
+                        >
+                          {!enabled ? (
+                            <span className="text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+                              Temp. Unavailable
+                            </span>
+                          ) : row.isAddon ? (
+                            <span className="text-[11px] font-medium text-[#526071]">Add-On</span>
+                          ) : (
+                            <Check className="w-4 h-4 text-[#1B4332] mx-auto" />
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

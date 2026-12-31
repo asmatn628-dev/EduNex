@@ -16,6 +16,7 @@ interface PdfDesignContextValue {
   settings: PdfDesignSettings;
   isProEnabled: boolean;
   proDesignActive: boolean;
+  proDesignEnabled: boolean;
   openPdfDesigner: (options?: OpenDesignerOptions) => void;
   updateSettings: (next: PdfDesignSettings) => void;
 }
@@ -24,6 +25,7 @@ const PdfDesignContext = createContext<PdfDesignContextValue>({
   settings: loadPdfDesignSettings(),
   isProEnabled: false,
   proDesignActive: false,
+  proDesignEnabled: true,
   openPdfDesigner: () => {},
   updateSettings: () => {},
 });
@@ -31,9 +33,16 @@ const PdfDesignContext = createContext<PdfDesignContextValue>({
 export const PdfDesignProvider: React.FC<{
   instituteName?: string;
   proDesignActive?: boolean;
+  proDesignEnabled?: boolean;
   onOpenBilling?: () => void;
   children: React.ReactNode;
-}> = ({ instituteName, proDesignActive = false, onOpenBilling, children }) => {
+}> = ({
+  instituteName,
+  proDesignActive = false,
+  proDesignEnabled = true,
+  onOpenBilling,
+  children,
+}) => {
   const [settings, setSettings] = useState<PdfDesignSettings>(() => loadPdfDesignSettings());
   const [isOpen, setIsOpen] = useState(false);
   const [options, setOptions] = useState<OpenDesignerOptions>({});
@@ -52,8 +61,9 @@ export const PdfDesignProvider: React.FC<{
     <PdfDesignContext.Provider
       value={{
         settings,
-        isProEnabled: proDesignActive && settings.mode === 'pro',
+        isProEnabled: proDesignEnabled && proDesignActive && settings.mode === 'pro',
         proDesignActive,
+        proDesignEnabled,
         openPdfDesigner,
         updateSettings,
       }}
@@ -67,6 +77,7 @@ export const PdfDesignProvider: React.FC<{
         contextTitle={options.title}
         instituteName={options.instituteName || instituteName}
         proDesignActive={proDesignActive}
+        proDesignEnabled={proDesignEnabled}
         onOpenBilling={onOpenBilling}
         onExportNow={options.onExport}
       />
