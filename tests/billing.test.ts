@@ -1209,3 +1209,330 @@ test('legacy 4-plan configs with 50-student limit migrate to 10-student / 7-day 
   assert.equal(bucket.students.length, 0);
 });
 
+test('payment logo sanitization allows safe raster/https URLs and blocks dangerous schemes', async () => {
+  const { sanitizePaymentLogoUrl } = await import('../src/utils/billing.ts');
+
+  assert.equal(
+    sanitizePaymentLogoUrl('https://cdn.example.com/logos/meezan.png'),
+    'https://cdn.example.com/logos/meezan.png',
+  );
+  assert.equal(
+    sanitizePaymentLogoUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo=',
+  );
+  assert.equal(
+    sanitizePaymentLogoUrl('data:image/webp;base64,UklGRh4AAABXRUJQ'),
+    'data:image/webp;base64,UklGRh4AAABXRUJQ',
+  );
+
+  // Reject SVG data URLs, javascript:, protocol-relative, embedded credentials
+  assert.equal(sanitizePaymentLogoUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), undefined);
+  assert.equal(sanitizePaymentLogoUrl('javascript:alert(1)'), undefined);
+  assert.equal(sanitizePaymentLogoUrl('//evil.example/logo.png'), undefined);
+  assert.equal(sanitizePaymentLogoUrl('https://user:pass@example.com/logo.png'), undefined);
+  assert.equal(sanitizePaymentLogoUrl(''), undefined);
+});
+
+test('compact billing config and requests roundtrip multiple banks, disabled wallets, and logos', async () => {
+  const { getEnabledPaymentAccounts, getPaymentAccountDisplayLabel } = await import(
+    '../src/utils/billing.ts'
+  );
+  const { packBillingConfig, packBillingRequestsTable, unpackBillingRequestsTable } = await import(
+    '../src/utils/billingCompact.ts'
+  );
+
+  const logoPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const cfg = {
+    ...DEFAULT_PLATFORM_BILLING_CONFIG,
+    paymentAccounts: [
+      {
+        id: 'jazzcash',
+        method: 'jazzcash' as const,
+        label: 'JazzCash',
+        accountTitle: 'EduNex Tech',
+        accountNumber: '0300-1111111',
+        enabled: false,
+        logoUrl: logoPng,
+      },
+      {
+        id: 'easypaisa',
+        method: 'easypaisa' as const,
+        label: 'EasyPaisa',
+        accountTitle: 'EduNex Tech',
+        accountNumber: '0345-2222222',
+        enabled: true,
+        logoUrl: 'https://cdn.example.com/easypaisa.png',
+      },
+      {
+        id: 'bank_meezan',
+        method: 'bank' as const,
+        label: 'Meezan Bank',
+        bankName: 'Meezan Bank Limited',
+        accountTitle: 'EduNex Pvt Ltd',
+        accountNumber: '010203040506',
+        iban: 'PK00MEZN00010203040506',
+        enabled: true,
+        logoUrl: logoPng,
+      },
+      {
+        id: 'bank_hbl',
+        method: 'bank' as const,
+        label: 'HBL',
+        bankName: 'Habib Bank Limited',
+        accountTitle: 'EduNex Pvt Ltd',
+        accountNumber: '998877665544',
+        iban: 'PK00HABB00998877665544',
+        enabled: true,
+      },
+    ],
+  };
+
+  const packed = packBillingConfig(cfg);
+  const unpacked = unpackBillingConfig(packed);
+  assert.equal(unpacked.paymentAccounts.length, 4);
+  assert.equal(unpacked.paymentAccounts[0].enabled, false);
+  assert.equal(unpacked.paymentAccounts[0].logoUrl, logoPng);
+  assert.equal(unpacked.paymentAccounts[1].logoUrl, 'https://cdn.example.com/easypaisa.png');
+  assert.equal(unpacked.paymentAccounts[2].id, 'bank_meezan');
+  assert.equal(unpacked.paymentAccounts[3].id, 'bank_hbl');
+  assert.equal(getEnabledPaymentAccounts(unpacked).length, 3);
+  assert.equal(getPaymentAccountDisplayLabel(unpacked.paymentAccounts[2]), 'Meezan Bank');
+
+  // Legacy 4-slot compact row unpacks enabled=true with normalized id
+  const legacyPacked = {
+    ...packed,
+    pa: [
+      ['J', 'JazzCash', 'Title A', '0300-1'] as [
+        'J',
+        string,
+        string,
+        string,
+      ],
+      ['E', 'EasyPaisa', 'Title B', '0345-2'] as [
+        'E',
+        string,
+        string,
+        string,
+      ],
+      ['B', 'Bank Transfer', 'Title C', '123456'] as [
+        'B',
+        string,
+        string,
+        string,
+      ],
+    ],
+  };
+  const legacyUnpacked = unpackBillingConfig(legacyPacked);
+  assert.equal(legacyUnpacked.paymentAccounts.every((a) => a.enabled === true), true);
+  assert.equal(legacyUnpacked.paymentAccounts[0].id, 'jazzcash');
+  assert.equal(legacyUnpacked.paymentAccounts[2].id, 'bank');
+
+  // Request table roundtrips paymentAccountId and paymentAccountLabel
+  const reqTable = packBillingRequestsTable([
+    {
+      id: 'pay_bank_1',
+      instituteId: 'inst_1',
+      instituteName: 'Alpha School',
+      instituteCode: 'ALP-1',
+      submittedByUserId: 'u1',
+      submittedByName: 'Admin',
+      quote: computeBillingQuote(cfg, {
+        planId: 'tier_100',
+        billingCycle: '3m',
+        smsPackId: null,
+        includeProDesign: false,
+        aiScanPackId: null,
+      }),
+      paymentMethod: 'bank',
+      paymentAccountId: 'bank_meezan',
+      paymentAccountLabel: 'Meezan Bank',
+      transactionRef: 'FT12345678',
+      senderName: 'Alpha Admin',
+      status: 'pending',
+      createdAt: '2026-06-01T10:00:00.000Z',
+    },
+  ]);
+  const unpackedReqs = unpackBillingRequestsTable(reqTable, unpacked);
+  assert.equal(unpackedReqs[0].paymentAccountId, 'bank_meezan');
+  assert.equal(unpackedReqs[0].paymentAccountLabel, 'Meezan Bank');
+});
+
+test('billingStore enforces multi-bank config, logos, at-least-one-enabled, and rejects disabled accounts', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-billing-multi-'));
+  const prevStoreDir = process.env.STORE_DIR;
+  const prevR2Url = process.env.R2_WORKER_URL;
+  const prevR2Token = process.env.R2_SYNC_TOKEN;
+  process.env.STORE_DIR = tmpDir;
+  delete process.env.R2_WORKER_URL;
+  delete process.env.R2_SYNC_TOKEN;
+
+  try {
+    const billingStore = await import('../server/billingStore.ts');
+    billingStore.invalidateBillingCache();
+    const logoUrl = 'https://cdn.example.com/bank-logo.png';
+
+    // Reject disabling every payment account
+    await assert.rejects(
+      () =>
+        billingStore.updatePlatformBillingConfig(
+          {
+            paymentAccounts: [
+              { id: 'jazzcash', method: 'jazzcash', label: 'JazzCash', accountTitle: 'T', accountNumber: '1', enabled: false },
+              { id: 'easypaisa', method: 'easypaisa', label: 'EasyPaisa', accountTitle: 'T', accountNumber: '2', enabled: false },
+            ],
+          },
+          'owner@example.com',
+        ),
+      /at least one/i,
+    );
+
+    // Save disabled wallet + 2 banks with logo (and strip malicious SVG logo)
+    const saved = await billingStore.updatePlatformBillingConfig(
+      {
+        paymentAccounts: [
+          {
+            id: 'jazzcash',
+            method: 'jazzcash',
+            label: 'JazzCash',
+            accountTitle: 'EduNex',
+            accountNumber: '0300-0001',
+            enabled: false,
+            logoUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          },
+          {
+            id: 'easypaisa',
+            method: 'easypaisa',
+            label: 'EasyPaisa',
+            accountTitle: 'EduNex',
+            accountNumber: '0345-0002',
+            enabled: true,
+          },
+          {
+            id: 'bank_meezan',
+            method: 'bank',
+            label: 'Meezan Bank',
+            bankName: 'Meezan Bank Limited',
+            accountTitle: 'EduNex Pvt',
+            accountNumber: '010101',
+            iban: 'PK00MEZN010101',
+            enabled: true,
+            logoUrl,
+          },
+          {
+            id: 'bank_hbl',
+            method: 'bank',
+            label: 'HBL',
+            bankName: 'Habib Bank Limited',
+            accountTitle: 'EduNex Pvt',
+            accountNumber: '020202',
+            iban: 'PK00HABB020202',
+            enabled: false,
+          },
+        ],
+      },
+      'owner@example.com',
+    );
+    assert.equal(saved.paymentAccounts.length, 4);
+    assert.equal(saved.paymentAccounts[0].enabled, false);
+    assert.equal(saved.paymentAccounts[0].logoUrl, undefined);
+    assert.equal(saved.paymentAccounts[2].logoUrl, logoUrl);
+
+    // Reject payment request targeting disabled wallet or disabled bank
+    await assert.rejects(
+      () =>
+        billingStore.createBillingRequest({
+          instituteId: 'inst_multi',
+          instituteName: 'Test School',
+          instituteCode: 'TST-1',
+          submittedByUserId: 'usr_1',
+          submittedByName: 'Admin',
+          quoteInput: {
+            planId: 'tier_100',
+            billingCycle: '3m',
+            smsPackId: null,
+            includeProDesign: false,
+            aiScanPackId: null,
+          },
+          paymentMethod: 'jazzcash',
+          paymentAccountId: 'jazzcash',
+          transactionRef: 'TID-DIS-100',
+          senderName: 'Test Sender',
+        }),
+      /disabled/i,
+    );
+
+    await assert.rejects(
+      () =>
+        billingStore.createBillingRequest({
+          instituteId: 'inst_multi',
+          instituteName: 'Test School',
+          instituteCode: 'TST-1',
+          submittedByUserId: 'usr_1',
+          submittedByName: 'Admin',
+          quoteInput: {
+            planId: 'tier_100',
+            billingCycle: '3m',
+            smsPackId: null,
+            includeProDesign: false,
+            aiScanPackId: null,
+          },
+          paymentMethod: 'bank',
+          paymentAccountId: 'bank_hbl',
+          transactionRef: 'TID-DIS-200',
+          senderName: 'Test Sender',
+        }),
+      /disabled/i,
+    );
+
+    // Accept payment request targeting enabled bank and record account id/label
+    const created = await billingStore.createBillingRequest({
+      instituteId: 'inst_multi',
+      instituteName: 'Test School',
+      instituteCode: 'TST-1',
+      submittedByUserId: 'usr_1',
+      submittedByName: 'Admin',
+      quoteInput: {
+        planId: 'tier_100',
+        billingCycle: '3m',
+        smsPackId: null,
+        includeProDesign: false,
+        aiScanPackId: null,
+      },
+      paymentMethod: 'bank',
+      paymentAccountId: 'bank_meezan',
+      transactionRef: 'TID-OK-300',
+      senderName: 'Test Sender',
+    });
+    assert.equal(created.paymentAccountId, 'bank_meezan');
+    assert.equal(created.paymentAccountLabel, 'Meezan Bank');
+
+    // Clearing a logo persists cleanly
+    const cleared = await billingStore.updatePlatformBillingConfig(
+      {
+        paymentAccounts: saved.paymentAccounts.map((a) =>
+          a.id === 'bank_meezan' ? { ...a, logoUrl: undefined } : a,
+        ),
+      },
+      'owner@example.com',
+    );
+    assert.equal(
+      cleared.paymentAccounts.find((a) => a.id === 'bank_meezan')?.logoUrl,
+      undefined,
+    );
+  } finally {
+    const billingStore = await import('../server/billingStore.ts');
+    billingStore.invalidateBillingCache();
+    if (prevStoreDir === undefined) delete process.env.STORE_DIR;
+    else process.env.STORE_DIR = prevStoreDir;
+    if (prevR2Url === undefined) delete process.env.R2_WORKER_URL;
+    else process.env.R2_WORKER_URL = prevR2Url;
+    if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
+    else process.env.R2_SYNC_TOKEN = prevR2Token;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

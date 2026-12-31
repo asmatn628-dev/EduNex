@@ -14,6 +14,15 @@ export type PaymentMethod = 'jazzcash' | 'easypaisa' | 'bank';
 
 export type BillingRequestStatus = 'pending' | 'approved' | 'rejected';
 
+export type PaymentVerificationStatus =
+  | 'verified'
+  | 'pending'
+  | 'amount_mismatch'
+  | 'already_claimed'
+  | 'invalid'
+  | 'manual_review'
+  | 'error';
+
 export interface PlanPricing {
   '3m': number;
   '6m': number;
@@ -52,6 +61,7 @@ export interface ProDesignPricing {
 }
 
 export interface PaymentAccountConfig {
+  id?: string;
   method: PaymentMethod;
   label: string;
   accountTitle: string;
@@ -59,6 +69,8 @@ export interface PaymentAccountConfig {
   bankName?: string;
   iban?: string;
   instructions?: string;
+  enabled?: boolean;
+  logoUrl?: string;
 }
 
 export interface PlatformBillingConfig {
@@ -140,6 +152,8 @@ export interface BillingPaymentRequest {
   submittedByEmail?: string;
   quote: BillingQuoteSummary;
   paymentMethod: PaymentMethod;
+  paymentAccountId?: string;
+  paymentAccountLabel?: string;
   transactionRef: string;
   senderName: string;
   senderPhone?: string;
@@ -153,6 +167,10 @@ export interface BillingPaymentRequest {
   reviewedByEmail?: string;
   rejectionReason?: string;
   appliedSubscription?: InstituteSubscription;
+  verificationStatus?: PaymentVerificationStatus;
+  verificationReason?: string;
+  verifiedAt?: string;
+  verificationSource?: 'waflow' | 'manual';
 }
 
 export interface SubscriptionAccessState {

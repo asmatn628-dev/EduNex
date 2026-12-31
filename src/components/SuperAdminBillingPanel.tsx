@@ -7,20 +7,25 @@ import {
   Eye,
   Loader2,
   Mail,
+  Plus,
   RefreshCw,
   Save,
   Search,
   ShieldCheck,
+  Trash2,
+  Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import { OwnerEmailsPanel } from './OwnerEmailsPanel';
+import { PaymentAccountLogo } from './PaymentAccountLogo';
 import type {
   BillingInstituteSummary,
   BillingOverviewStats,
   BillingPaymentRequest,
   BillingRequestStatus,
   OwnerInstituteDetails,
+  PaymentAccountConfig,
   PlanId,
   PlatformBillingConfig,
 } from '../types/billing';
@@ -29,9 +34,14 @@ import {
   formatCycleLabel,
   formatPkr,
   getEffectiveStudentLimit,
+  getPaymentAccountDisplayLabel,
+  getPaymentAccountId,
   isExpiredPaidPlan,
   isPaidPlanActive,
+  isPaymentAccountEnabled,
   isProDesignActive,
+  MAX_BANK_ACCOUNTS,
+  MAX_PAYMENT_LOGO_URL_LENGTH,
 } from '../utils/billing';
 import {
   PLAN_TO_CODE,
@@ -471,8 +481,114 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
     }
   };
 
+  const handleAddBankAccount = () => {
+    setError(null);
+    setConfigDraft((prev) => {
+      const existingBanks = prev.paymentAccounts.filter((a) => a.method === 'bank');
+      if (existingBanks.length >= MAX_BANK_ACCOUNTS) {
+        setError(`You can add up to ${MAX_BANK_ACCOUNTS} bank accounts.`);
+        return prev;
+      }
+      const existingIds = new Set(prev.paymentAccounts.map((a, i) => getPaymentAccountId(a, i)));
+      let num = existingBanks.length + 1;
+      let newId = `bank_${num}`;
+      while (existingIds.has(newId)) {
+        num += 1;
+        newId = `bank_${num}`;
+      }
+      const newBank: PaymentAccountConfig = {
+        id: newId,
+        method: 'bank',
+        label: `Bank ${num}`,
+        bankName: '',
+        accountTitle: '',
+        accountNumber: '',
+        iban: '',
+        instructions: 'Use Raast or IBFT transfer and attach your screenshot or PDF receipt.',
+        enabled: true,
+      };
+      return {
+        ...prev,
+        paymentAccounts: [...prev.paymentAccounts, newBank],
+      };
+    });
+  };
+
+  const handleRemoveBankAccount = (idx: number) => {
+    setError(null);
+    setConfigDraft((prev) => ({
+      ...prev,
+      paymentAccounts: prev.paymentAccounts.filter((_, i) => i !== idx),
+    }));
+  };
+
+  const handleUploadAccountLogo = async (idx: number, file: File) => {
+    setError(null);
+    const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
+    if (!allowedTypes.has(file.type.toLowerCase())) {
+      setError('Upload a PNG, JPG, WebP, or GIF logo image (SVG is not supported for security).');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setError('Logo image must be under 4 MB.');
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Could not read logo file.'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('Selected file is not a valid image.'));
+          img.onload = () => {
+            const maxDim = 160;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+            const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('Canvas is not available in this browser.'));
+              return;
+            }
+            ctx.clearRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            let encoded = canvas.toDataURL('image/webp', 0.88);
+            if (!encoded.startsWith('data:image/webp;base64,')) {
+              encoded = canvas.toDataURL('image/png');
+            }
+            if (encoded.length > MAX_PAYMENT_LOGO_URL_LENGTH) {
+              encoded = canvas.toDataURL('image/jpeg', 0.82);
+            }
+            if (encoded.length > MAX_PAYMENT_LOGO_URL_LENGTH) {
+              reject(new Error('Logo is still too large after compression. Use a simpler icon image.'));
+              return;
+            }
+            resolve(encoded);
+          };
+          img.src = String(reader.result || '');
+        };
+        reader.readAsDataURL(file);
+      });
+      setConfigDraft((prev) => ({
+        ...prev,
+        paymentAccounts: prev.paymentAccounts.map((item, i) =>
+          i === idx ? { ...item, logoUrl: dataUrl } : item,
+        ),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not process logo image.');
+    }
+  };
+
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!configDraft.paymentAccounts.some((a) => isPaymentAccountEnabled(a))) {
+      setError('Keep at least one wallet or bank account enabled for payments.');
+      return;
+    }
     setSavingConfig(true);
     setError(null);
     setNotice(null);
@@ -757,6 +873,25 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                       <td className="px-4 py-3 text-[#1E293B]">
                         <div className="font-medium">{formatOrderLabel(req)}</div>
                         <div className="text-[11px] text-[#526071]">Sender: {req.senderName}</div>
+                        {req.verificationStatus === 'pending' && req.status === 'pending' && (
+                          <div className="text-[11px] text-amber-700 mt-0.5">
+                            WaFlow: Waiting for bank confirmation
+                          </div>
+                        )}
+                        {req.status === 'pending' &&
+                          req.verificationStatus &&
+                          req.verificationStatus !== 'pending' &&
+                          req.verificationStatus !== 'verified' && (
+                            <div className="text-[11px] text-amber-800 mt-0.5">
+                              WaFlow hold ({req.verificationStatus.replace('_', ' ')}):{' '}
+                              {req.verificationReason || 'Manual review required'}
+                            </div>
+                          )}
+                        {req.status === 'approved' && req.verificationSource === 'waflow' && (
+                          <div className="text-[10px] font-semibold text-[#1B4332] mt-0.5">
+                            Auto-verified via WaFlow
+                          </div>
+                        )}
                         {req.status === 'rejected' && req.rejectionReason && (
                           <div className="text-[11px] text-red-700 mt-0.5">
                             Rejected reason: {req.rejectionReason}
@@ -770,7 +905,9 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                         )}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="capitalize font-medium text-[#1E293B]">{req.paymentMethod}</div>
+                        <div className="font-medium text-[#1E293B]">
+                          {req.paymentAccountLabel || req.paymentMethod}
+                        </div>
                         <div className="font-mono tabular-nums text-[#526071]">{req.transactionRef}</div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap text-right font-mono font-bold tabular-nums text-[#1E293B]">
@@ -931,115 +1068,289 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
         <form onSubmit={(e) => void handleSaveConfig(e)} className="space-y-5">
           {/* Receiving Payment Accounts */}
           <div className="rounded-xl border border-[#E5DFD3] bg-white p-5 space-y-4">
-            <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#1B4332]" />
-              <h3 className="font-display text-base font-semibold text-[#1E293B]">
-                PKR Receiving Accounts
-              </h3>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#1B4332]" />
+                <div>
+                  <h3 className="font-display text-base font-semibold text-[#1E293B]">
+                    PKR Receiving Accounts
+                  </h3>
+                  <p className="text-[11px] text-[#526071]">
+                    Toggle wallets or banks on/off, add multiple banks, and upload logos shown to schools.{' '}
+                    <span className="font-semibold text-[#1B4332]">
+                      {configDraft.paymentAccounts.filter((a) => isPaymentAccountEnabled(a)).length} of{' '}
+                      {configDraft.paymentAccounts.length} enabled
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddBankAccount}
+                disabled={
+                  configDraft.paymentAccounts.filter((a) => a.method === 'bank').length >=
+                  MAX_BANK_ACCOUNTS
+                }
+                className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332]/25 bg-[#1B4332]/5 hover:bg-[#1B4332]/10 px-3 py-2 text-xs font-semibold text-[#1B4332] disabled:opacity-50 min-h-[38px]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Bank Account</span>
+              </button>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              {configDraft.paymentAccounts.map((acct, idx) => (
-                <div
-                  key={acct.method}
-                  className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-4 space-y-3"
-                >
-                  <div className="text-sm font-semibold text-[#1E293B]">{acct.label}</div>
-                  {acct.method === 'bank' && (
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#526071] mb-1">
-                        Bank Name
-                      </label>
+            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+              {configDraft.paymentAccounts.map((acct, idx) => {
+                const isEnabled = isPaymentAccountEnabled(acct);
+                const cardId = getPaymentAccountId(acct, idx);
+                const logoInputId = `payment-logo-input-${cardId}-${idx}`;
+                return (
+                  <div
+                    key={`${cardId}-${idx}`}
+                    className={`rounded-xl border p-4 space-y-3 transition-colors ${
+                      isEnabled
+                        ? 'border-[#E5DFD3] bg-[#FAF8F4]'
+                        : 'border-dashed border-slate-300 bg-slate-50/80 opacity-80'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <PaymentAccountLogo
+                          logoUrl={acct.logoUrl}
+                          label={getPaymentAccountDisplayLabel(acct)}
+                          method={acct.method}
+                          size="lg"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#1E293B] truncate">
+                            {getPaymentAccountDisplayLabel(acct)}
+                          </div>
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#526071]">
+                            {acct.method === 'bank' ? 'Bank Transfer' : 'Mobile Wallet'} ·{' '}
+                            <span className={isEnabled ? 'text-[#1B4332]' : 'text-slate-500'}>
+                              {isEnabled ? 'Enabled' : 'Disabled'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isEnabled}
+                          aria-label={`Toggle ${getPaymentAccountDisplayLabel(acct)}`}
+                          onClick={() =>
+                            setConfigDraft((prev) => ({
+                              ...prev,
+                              paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                                i === idx ? { ...item, enabled: !isPaymentAccountEnabled(item) } : item,
+                              ),
+                            }))
+                          }
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/40 ${
+                            isEnabled ? 'bg-[#1B4332]' : 'bg-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                              isEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                        {acct.method === 'bank' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveBankAccount(idx)}
+                            aria-label={`Remove ${getPaymentAccountDisplayLabel(acct)}`}
+                            title="Remove bank account"
+                            className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {!isEnabled && (
+                      <div className="text-[11px] text-slate-600 bg-white/80 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                        Hidden from schools until re-enabled.
+                      </div>
+                    )}
+
+                    {/* Logo Upload & URL */}
+                    <div className="rounded-lg border border-[#E5DFD3] bg-white p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#526071]">Logo</span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            id={logoInputId}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (file) void handleUploadAccountLogo(idx, file);
+                            }}
+                          />
+                          <label
+                            htmlFor={logoInputId}
+                            className="cursor-pointer inline-flex items-center gap-1 rounded-md border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-2 py-1 text-[11px] font-semibold text-[#1E293B]"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>{acct.logoUrl ? 'Change' : 'Upload'}</span>
+                          </label>
+                          {acct.logoUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfigDraft((prev) => ({
+                                  ...prev,
+                                  paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                                    i === idx ? { ...item, logoUrl: undefined } : item,
+                                  ),
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 px-2 py-1 text-[11px] font-semibold text-red-700"
+                            >
+                              <X className="w-3 h-3" />
+                              <span>Remove</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
                       <input
-                        type="text"
-                        value={acct.bankName || ''}
+                        type="url"
+                        placeholder="Or paste https:// logo URL"
+                        value={acct.logoUrl && !acct.logoUrl.startsWith('data:') ? acct.logoUrl : ''}
                         onChange={(e) =>
                           setConfigDraft((prev) => ({
                             ...prev,
                             paymentAccounts: prev.paymentAccounts.map((item, i) =>
-                              i === idx ? { ...item, bankName: e.target.value } : item,
+                              i === idx ? { ...item, logoUrl: e.target.value.trim() || undefined } : item,
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-md border border-[#E5DFD3] bg-[#FAF8F4] px-2.5 py-1.5 text-[11px] text-[#1E293B] placeholder:text-slate-400"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                        Display Label
+                      </label>
+                      <input
+                        type="text"
+                        value={acct.label}
+                        placeholder={acct.method === 'bank' ? 'e.g. Meezan Bank' : acct.method}
+                        onChange={(e) =>
+                          setConfigDraft((prev) => ({
+                            ...prev,
+                            paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                              i === idx ? { ...item, label: e.target.value } : item,
                             ),
                           }))
                         }
                         className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
                       />
                     </div>
-                  )}
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#526071] mb-1">
-                      Account Title
-                    </label>
-                    <input
-                      type="text"
-                      value={acct.accountTitle}
-                      onChange={(e) =>
-                        setConfigDraft((prev) => ({
-                          ...prev,
-                          paymentAccounts: prev.paymentAccounts.map((item, i) =>
-                            i === idx ? { ...item, accountTitle: e.target.value } : item,
-                          ),
-                        }))
-                      }
-                      className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#526071] mb-1">
-                      Account Number
-                    </label>
-                    <input
-                      type="text"
-                      value={acct.accountNumber}
-                      onChange={(e) =>
-                        setConfigDraft((prev) => ({
-                          ...prev,
-                          paymentAccounts: prev.paymentAccounts.map((item, i) =>
-                            i === idx ? { ...item, accountNumber: e.target.value } : item,
-                          ),
-                        }))
-                      }
-                      className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  {acct.method === 'bank' && (
+
+                    {acct.method === 'bank' && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                          Bank Name
+                        </label>
+                        <input
+                          type="text"
+                          value={acct.bankName || ''}
+                          placeholder="e.g. Meezan Bank Limited"
+                          onChange={(e) =>
+                            setConfigDraft((prev) => ({
+                              ...prev,
+                              paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                                i === idx ? { ...item, bankName: e.target.value } : item,
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                    )}
                     <div>
                       <label className="block text-[11px] font-semibold text-[#526071] mb-1">
-                        IBAN
+                        Account Title
                       </label>
                       <input
                         type="text"
-                        value={acct.iban || ''}
+                        value={acct.accountTitle}
                         onChange={(e) =>
                           setConfigDraft((prev) => ({
                             ...prev,
                             paymentAccounts: prev.paymentAccounts.map((item, i) =>
-                              i === idx ? { ...item, iban: e.target.value } : item,
+                              i === idx ? { ...item, accountTitle: e.target.value } : item,
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                        Account Number
+                      </label>
+                      <input
+                        type="text"
+                        value={acct.accountNumber}
+                        onChange={(e) =>
+                          setConfigDraft((prev) => ({
+                            ...prev,
+                            paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                              i === idx ? { ...item, accountNumber: e.target.value } : item,
                             ),
                           }))
                         }
                         className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-mono"
                       />
                     </div>
-                  )}
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#526071] mb-1">
-                      Instructions
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={acct.instructions || ''}
-                      onChange={(e) =>
-                        setConfigDraft((prev) => ({
-                          ...prev,
-                          paymentAccounts: prev.paymentAccounts.map((item, i) =>
-                            i === idx ? { ...item, instructions: e.target.value } : item,
-                          ),
-                        }))
-                      }
-                      className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
-                    />
+                    {acct.method === 'bank' && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                          IBAN
+                        </label>
+                        <input
+                          type="text"
+                          value={acct.iban || ''}
+                          onChange={(e) =>
+                            setConfigDraft((prev) => ({
+                              ...prev,
+                              paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                                i === idx ? { ...item, iban: e.target.value } : item,
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs font-mono"
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#526071] mb-1">
+                        Instructions
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={acct.instructions || ''}
+                        onChange={(e) =>
+                          setConfigDraft((prev) => ({
+                            ...prev,
+                            paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                              i === idx ? { ...item, instructions: e.target.value } : item,
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-lg border border-[#E5DFD3] bg-white px-3 py-2 text-xs"
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -1284,7 +1595,8 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                   {proofRequest.instituteName} · {formatPkr(proofRequest.quote.totalAmountPkr)}
                 </div>
                 <div className="text-xs font-mono text-[#526071] truncate">
-                  {proofRequest.paymentMethod.toUpperCase()} · TID {proofRequest.transactionRef}
+                  {(proofRequest.paymentAccountLabel || proofRequest.paymentMethod).toUpperCase()} · TID{' '}
+                  {proofRequest.transactionRef}
                 </div>
               </div>
               <button

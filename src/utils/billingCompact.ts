@@ -9,13 +9,17 @@ import type {
   InstituteSubscription,
   PaymentAccountConfig,
   PaymentMethod,
+  PaymentVerificationStatus,
   PlanId,
   PlatformBillingConfig,
 } from '../types/billing.ts';
 import {
   DEFAULT_PLATFORM_BILLING_CONFIG,
   cycleToMonths,
+  getPaymentAccountId,
+  normalizePaymentAccounts,
   normalizeSubscription,
+  sanitizePaymentLogoUrl,
 } from './billing.ts';
 
 export type PlanCode = 'F' | '1' | '2' | '3' | '4' | '5';
@@ -242,6 +246,19 @@ export function unpackQuote(
   };
 }
 
+export type CompactPaymentAccountTuple = [
+  MethodCode,
+  string,
+  string,
+  string,
+  (string | null)?,
+  (string | null)?,
+  (string | null)?,
+  (string | null)?,
+  (0 | 1 | null)?,
+  (string | null)?,
+];
+
 export interface CompactBillingConfig {
   fl: number;
   td?: number;
@@ -249,7 +266,7 @@ export interface CompactBillingConfig {
   sm: Array<[string, string, number, number]>;
   ai: Array<[string, string, number, number]>;
   pd: [string, string, [number, number, number], string[]];
-  pa: Array<[MethodCode, string, string, string, (string | null)?, (string | null)?, (string | null)?]>;
+  pa: CompactPaymentAccountTuple[];
   u: string;
   ub?: string;
 }
@@ -278,18 +295,33 @@ export function packBillingConfig(cfg: PlatformBillingConfig): CompactBillingCon
       ],
       cfg.proDesign.features,
     ],
-    pa: cfg.paymentAccounts.map((ac) => {
-      const row: [MethodCode, string, string, string, (string | null)?, (string | null)?, (string | null)?] = [
-        METHOD_TO_CODE[ac.method] || 'J',
-        ac.label,
-        ac.accountTitle,
-        ac.accountNumber,
-      ];
-      if (ac.instructions || ac.bankName || ac.iban) row.push(ac.instructions || null);
-      if (ac.bankName || ac.iban) row.push(ac.bankName || null);
-      if (ac.iban) row.push(ac.iban);
-      return row;
-    }),
+    pa: (() => {
+      let bankIdx = 0;
+      return cfg.paymentAccounts.map((ac) => {
+        const isBank = ac.method === 'bank';
+        const defaultId = isBank ? (bankIdx === 0 ? 'bank' : `bank_${bankIdx + 1}`) : ac.method;
+        const resolvedId = getPaymentAccountId(ac, bankIdx);
+        if (isBank) bankIdx += 1;
+        const safeLogo = sanitizePaymentLogoUrl(ac.logoUrl);
+        const disabled = ac.enabled === false;
+        const row: unknown[] = [
+          METHOD_TO_CODE[ac.method] || 'J',
+          ac.label,
+          ac.accountTitle,
+          ac.accountNumber,
+          ac.instructions || null,
+          ac.bankName || null,
+          ac.iban || null,
+          resolvedId !== defaultId ? resolvedId : null,
+          disabled ? 0 : null,
+          safeLogo || null,
+        ];
+        while (row.length > 4 && (row[row.length - 1] === null || row[row.length - 1] === undefined)) {
+          row.pop();
+        }
+        return row as CompactPaymentAccountTuple;
+      });
+    })(),
     u: cfg.updatedAt,
     ...(cfg.updatedBy ? { ub: cfg.updatedBy } : {}),
   };
@@ -316,10 +348,12 @@ export function unpackBillingConfig(
       },
       features: Array.isArray(row[5]) ? row[5].map(String) : [],
     }));
-    const paymentAccounts: PaymentAccountConfig[] = Array.isArray(c.pa)
+    const rawPaymentAccounts: PaymentAccountConfig[] = Array.isArray(c.pa)
       ? c.pa.map((row) => {
           const method = CODE_TO_METHOD[String(row[0] || 'J')] || 'jazzcash';
+          const logoUrl = sanitizePaymentLogoUrl(row[9]);
           return {
+            ...(typeof row[7] === 'string' && row[7].trim() ? { id: row[7].trim() } : {}),
             method,
             label: String(row[1] || method),
             accountTitle: String(row[2] || ''),
@@ -327,9 +361,12 @@ export function unpackBillingConfig(
             ...(row[4] ? { instructions: String(row[4]) } : {}),
             ...(row[5] ? { bankName: String(row[5]) } : {}),
             ...(row[6] ? { iban: String(row[6]) } : {}),
+            enabled: row[8] !== 0,
+            ...(logoUrl ? { logoUrl } : {}),
           };
         })
       : defaults.paymentAccounts;
+    const paymentAccounts = normalizePaymentAccounts(rawPaymentAccounts);
     const validExpectedIds = new Set<PlanId>(defaults.plans.map((pl) => pl.id));
     const hasCurrentCatalog =
       plans.length === defaults.plans.length &&
@@ -418,7 +455,7 @@ export function unpackBillingConfig(
     proDesign: legacy.proDesign?.pricing ? legacy.proDesign : defaults.proDesign,
     paymentAccounts:
       Array.isArray(legacy.paymentAccounts) && legacy.paymentAccounts.length > 0
-        ? legacy.paymentAccounts
+        ? normalizePaymentAccounts(legacy.paymentAccounts)
         : defaults.paymentAccounts,
     updatedAt: typeof legacy.updatedAt === 'string' ? legacy.updatedAt : defaults.updatedAt,
     ...(typeof legacy.updatedBy === 'string' && legacy.updatedBy
@@ -449,6 +486,12 @@ export interface CompactBillingRequest {
   ra?: string;
   rb?: string;
   rr?: string;
+  pa?: string;
+  pl?: string;
+  vs?: PaymentVerificationStatus;
+  vr?: string;
+  va?: string;
+  vf?: 'waflow' | 'manual';
 }
 
 const REQ_COLS = [
@@ -473,6 +516,12 @@ const REQ_COLS = [
   'ra',
   'rb',
   'rr',
+  'pa',
+  'pl',
+  'vs',
+  'vr',
+  'va',
+  'vf',
 ] as const;
 
 export function packBillingRequest(req: BillingPaymentRequest): CompactBillingRequest {
@@ -499,6 +548,12 @@ export function packBillingRequest(req: BillingPaymentRequest): CompactBillingRe
   if (req.reviewedAt) out.ra = req.reviewedAt;
   if (req.reviewedByEmail) out.rb = req.reviewedByEmail;
   if (req.rejectionReason) out.rr = req.rejectionReason;
+  if (req.paymentAccountId) out.pa = req.paymentAccountId;
+  if (req.paymentAccountLabel) out.pl = req.paymentAccountLabel;
+  if (req.verificationStatus) out.vs = req.verificationStatus;
+  if (req.verificationReason) out.vr = req.verificationReason;
+  if (req.verifiedAt) out.va = req.verifiedAt;
+  if (req.verificationSource) out.vf = req.verificationSource;
   return out;
 }
 
@@ -520,6 +575,8 @@ export function unpackBillingRequest(
     ...(r.se ? { submittedByEmail: r.se } : {}),
     quote: unpackQuote(r.q, config),
     paymentMethod: CODE_TO_METHOD[r.m] || 'jazzcash',
+    ...(r.pa ? { paymentAccountId: r.pa } : {}),
+    ...(r.pl ? { paymentAccountLabel: r.pl } : {}),
     transactionRef: r.t,
     senderName: r.rn,
     ...(r.rp ? { senderPhone: r.rp } : {}),
@@ -532,6 +589,10 @@ export function unpackBillingRequest(
     ...(r.ra ? { reviewedAt: r.ra } : {}),
     ...(r.rb ? { reviewedByEmail: r.rb } : {}),
     ...(r.rr ? { rejectionReason: r.rr } : {}),
+    ...(r.vs ? { verificationStatus: r.vs } : {}),
+    ...(r.vr ? { verificationReason: r.vr } : {}),
+    ...(r.va ? { verifiedAt: r.va } : {}),
+    ...(r.vf ? { verificationSource: r.vf } : {}),
   };
 }
 

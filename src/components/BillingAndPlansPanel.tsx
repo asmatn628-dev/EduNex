@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Building2,
   Check,
   CheckCircle2,
   Copy,
@@ -16,12 +15,12 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react';
+import { PaymentAccountLogo } from './PaymentAccountLogo';
 import type {
   BillingCycle,
   BillingPaymentRequest,
   BillingRequestStatus,
   InstituteSubscription,
-  PaymentMethod,
   PlanId,
   PlatformBillingConfig,
 } from '../types/billing';
@@ -31,6 +30,8 @@ import {
   formatCycleLabel,
   formatPkr,
   getDaysRemaining,
+  getPaymentAccountDisplayLabel,
+  getPaymentAccountId,
   getPlanConfig,
   getSubscriptionAccessState,
   isProDesignActive,
@@ -46,7 +47,9 @@ import {
   unpackSubscription,
   type CompactBillingMeResponse,
   type CompactBillingRequest,
+  type CompactSubTuple,
 } from '../utils/billingCompact';
+import { optimizePaymentScreenshot } from '../utils/paymentScreenshot';
 
 interface BillingAndPlansPanelProps {
   token: string | null;
@@ -114,7 +117,7 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   const [selectedAiPackId, setSelectedAiPackId] = useState<string | null>(null);
 
   // Manual payment form state
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('jazzcash');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('jazzcash');
   const [transactionRef, setTransactionRef] = useState('');
   const [senderName, setSenderName] = useState('');
   const [senderPhone, setSenderPhone] = useState('');
@@ -126,6 +129,8 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [formNoticeTone, setFormNoticeTone] = useState<'success' | 'warning'>('success');
+  const [checkingOrderId, setCheckingOrderId] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [historyFilter, setHistoryFilter] = useState<'all' | BillingRequestStatus>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -200,8 +205,27 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
   const effectiveLimit = accessState.effectiveStudentLimit;
   const planDaysLeft = accessState.daysRemaining;
   const proDaysLeft = getDaysRemaining(subscription.proDesignExpiresAt);
-  const activePaymentAccount =
-    config.paymentAccounts.find((a) => a.method === paymentMethod) || config.paymentAccounts[0];
+  const enabledPaymentAccounts = useMemo(() => {
+    let bankIdx = 0;
+    const withIds = config.paymentAccounts.map((acct) => {
+      const id = getPaymentAccountId(acct, acct.method === 'bank' ? bankIdx++ : 0);
+      return { acct, id };
+    });
+    return withIds.filter((entry) => entry.acct.enabled !== false);
+  }, [config]);
+
+  useEffect(() => {
+    if (enabledPaymentAccounts.length === 0) return;
+    if (!enabledPaymentAccounts.some((entry) => entry.id === selectedAccountId)) {
+      setSelectedAccountId(enabledPaymentAccounts[0].id);
+    }
+  }, [enabledPaymentAccounts, selectedAccountId]);
+
+  const activeAccountEntry =
+    enabledPaymentAccounts.find((entry) => entry.id === selectedAccountId) ||
+    enabledPaymentAccounts[0] ||
+    null;
+  const activePaymentAccount = activeAccountEntry?.acct || null;
 
   const studentUsagePct =
     effectiveLimit && effectiveLimit > 0
@@ -241,7 +265,12 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     setSelectedSmsPackId(req.quote.smsPackId);
     setIncludeProDesign(req.quote.includeProDesign);
     setSelectedAiPackId(req.quote.aiScanPackId);
-    setPaymentMethod(req.paymentMethod);
+    const matched =
+      (req.paymentAccountId &&
+        enabledPaymentAccounts.find((entry) => entry.id === req.paymentAccountId)) ||
+      enabledPaymentAccounts.find((entry) => entry.acct.method === req.paymentMethod) ||
+      enabledPaymentAccounts[0];
+    if (matched) setSelectedAccountId(matched.id);
     setTransactionRef(req.transactionRef);
     setSenderName(req.senderName);
     setSenderPhone(req.senderPhone || '');
@@ -267,9 +296,10 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
     setFormError(null);
     setUploadingProof(true);
     try {
+      const preparedFile = await optimizePaymentScreenshot(file);
       const formData = new FormData();
       formData.append('category', 'receipts');
-      formData.append('file', file);
+      formData.append('file', preparedFile);
       const res = await fetch('/api/storage/upload', {
         method: 'POST',
         headers: authHeaders,
@@ -284,12 +314,56 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
         throw new Error(data.error || 'Failed to upload receipt proof.');
       }
       setProofKey(data.key);
-      setProofMimeType(data.contentType || file.type || 'application/octet-stream');
-      setProofFileName(file.name);
+      setProofMimeType(data.contentType || preparedFile.type || 'application/octet-stream');
+      setProofFileName(preparedFile.name);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to upload receipt file.');
     } finally {
       setUploadingProof(false);
+    }
+  };
+
+  const handleCheckVerificationStatus = async (orderId: string) => {
+    setCheckingOrderId(orderId);
+    setFormError(null);
+    setFormSuccess(null);
+    try {
+      const res = await fetch(
+        `/api/billing/requests/${encodeURIComponent(orderId)}/verification-status?compact=1`,
+        { headers: authHeaders },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        r?: CompactBillingRequest;
+        s?: CompactSubTuple;
+        vm?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to check payment verification status.');
+      }
+      if (data.r) {
+        const updated = unpackBillingRequest(data.r, config);
+        setRequests((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+        if (updated.status === 'approved') {
+          setFormNoticeTone('success');
+          setFormSuccess('Payment verified automatically! Your plan and add-ons are now active.');
+        } else if (updated.verificationStatus === 'pending') {
+          setFormNoticeTone('warning');
+          setFormSuccess('Waiting for bank confirmation');
+        } else if (data.vm || updated.verificationReason) {
+          setFormNoticeTone('warning');
+          setFormSuccess(`Held for manual review: ${data.vm || updated.verificationReason}`);
+        }
+      }
+      if (data.s) {
+        const nextSub = unpackSubscription(data.s, config);
+        setSubscription(nextSub);
+        onSubscriptionSyncRef.current?.(nextSub);
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to check payment verification status.');
+    } finally {
+      setCheckingOrderId(null);
     }
   };
 
@@ -311,12 +385,18 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       return;
     }
 
+    if (!activeAccountEntry) {
+      setFormError('No active payment account is available right now. Please contact support.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const cycleToSend = selectedPlan || includeProDesign ? selectedCycle : 'none';
       const compactBody: Record<string, unknown> = {
         cy: CYCLE_TO_CODE[cycleToSend],
-        m: METHOD_TO_CODE[paymentMethod],
+        m: METHOD_TO_CODE[activeAccountEntry.acct.method],
+        pa: activeAccountEntry.id,
         t: transactionRef.trim(),
         rn: senderName.trim(),
       };
@@ -340,16 +420,24 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       });
       const data = (await res.json().catch(() => ({}))) as {
         r?: CompactBillingRequest;
+        s?: CompactSubTuple;
+        vm?: string;
         error?: string;
       };
       if (!res.ok) {
         throw new Error(data.error || 'Could not submit payment request.');
       }
+      let createdReq: BillingPaymentRequest | null = null;
       if (data.r) {
-        const created = unpackBillingRequest(data.r, config);
-        setRequests((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+        createdReq = unpackBillingRequest(data.r, config);
+        setRequests((prev) => [createdReq!, ...prev.filter((item) => item.id !== createdReq!.id)]);
       } else {
         await fetchBillingState();
+      }
+      if (data.s) {
+        const nextSub = unpackSubscription(data.s, config);
+        setSubscription(nextSub);
+        onSubscriptionSyncRef.current?.(nextSub);
       }
       setTransactionRef('');
       setSenderName('');
@@ -358,9 +446,33 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
       setProofKey('');
       setProofFileName('');
       setProofMimeType('');
-      setFormSuccess(
-        'Payment proof submitted for review. Your plan and add-ons will activate as soon as Super Admin approves the transfer.',
-      );
+
+      if (createdReq?.status === 'approved') {
+        setFormNoticeTone('success');
+        setFormSuccess('Payment verified automatically! Your plan and add-ons are now active.');
+      } else if (createdReq?.verificationStatus === 'pending') {
+        setFormNoticeTone('warning');
+        setFormSuccess('Waiting for bank confirmation');
+      } else if (
+        createdReq?.verificationStatus === 'amount_mismatch' ||
+        createdReq?.verificationStatus === 'already_claimed' ||
+        createdReq?.verificationStatus === 'invalid'
+      ) {
+        setFormNoticeTone('warning');
+        setFormSuccess(
+          `Held for manual review: ${
+            data.vm || createdReq.verificationReason || 'Please wait for Super Admin review.'
+          }`,
+        );
+      } else if (data.vm) {
+        setFormNoticeTone('warning');
+        setFormSuccess(data.vm);
+      } else {
+        setFormNoticeTone('success');
+        setFormSuccess(
+          'Payment proof submitted for review. Your plan and add-ons will activate as soon as Super Admin approves the transfer.',
+        );
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to submit payment request.');
     } finally {
@@ -881,28 +993,51 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
           {/* Payment Account Details */}
           <div className="pt-3 border-t border-[#E5DFD3] space-y-3">
             <div className="text-xs font-semibold text-[#1E293B]">Transfer Instructions</div>
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#F3EFE6] p-1">
-              {config.paymentAccounts.map((acct) => (
-                <button
-                  key={acct.method}
-                  type="button"
-                  onClick={() => setPaymentMethod(acct.method)}
-                  className={`rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[38px] ${
-                    paymentMethod === acct.method
-                      ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
-                      : 'text-[#526071] hover:text-[#1E293B]'
-                  }`}
-                >
-                  {acct.label}
-                </button>
-              ))}
-            </div>
+            {enabledPaymentAccounts.length === 0 ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900">
+                No wallets or bank accounts are currently enabled. Please contact support before sending payment.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 rounded-xl bg-[#F3EFE6] p-1">
+                {enabledPaymentAccounts.map(({ acct, id }) => {
+                  const isActive = activeAccountEntry?.id === id;
+                  const displayLabel = getPaymentAccountDisplayLabel(acct);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSelectedAccountId(id)}
+                      className={`rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[42px] flex items-center justify-center gap-1.5 ${
+                        isActive
+                          ? 'bg-white text-[#1E293B] border border-[#E5DFD3] shadow-sm'
+                          : 'text-[#526071] hover:text-[#1E293B]'
+                      }`}
+                    >
+                      <PaymentAccountLogo
+                        logoUrl={acct.logoUrl}
+                        label={displayLabel}
+                        method={acct.method}
+                        size="sm"
+                      />
+                      <span className="truncate">{displayLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {activePaymentAccount && (
               <div className="rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] p-3.5 space-y-2 text-xs">
-                <div className="flex items-center gap-2 font-semibold text-[#1E293B]">
-                  <Building2 className="w-3.5 h-3.5 text-[#1B4332]" />
-                  <span>{activePaymentAccount.bankName || activePaymentAccount.label}</span>
+                <div className="flex items-center gap-2.5 font-semibold text-[#1E293B]">
+                  <PaymentAccountLogo
+                    logoUrl={activePaymentAccount.logoUrl}
+                    label={getPaymentAccountDisplayLabel(activePaymentAccount)}
+                    method={activePaymentAccount.method}
+                    size="md"
+                  />
+                  <span className="truncate">
+                    {activePaymentAccount.bankName || getPaymentAccountDisplayLabel(activePaymentAccount)}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#526071]">Account Title</span>
@@ -974,8 +1109,18 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
             </div>
           )}
           {formSuccess && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${
+                formNoticeTone === 'warning'
+                  ? 'border-amber-200 bg-amber-50 text-amber-950'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+              }`}
+            >
+              {formNoticeTone === 'warning' ? (
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+              )}
               <span>{formSuccess}</span>
             </div>
           )}
@@ -1076,11 +1221,11 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <span className="text-xs text-[#526071] font-mono tabular-nums">
               Submitting {formatPkr(quote.totalAmountPkr)} via{' '}
-              {activePaymentAccount?.label || paymentMethod}
+              {activePaymentAccount ? getPaymentAccountDisplayLabel(activePaymentAccount) : '—'}
             </span>
             <button
               type="submit"
-              disabled={submitting || uploadingProof || quote.isEmpty}
+              disabled={submitting || uploadingProof || quote.isEmpty || !activePaymentAccount}
               className="whitespace-nowrap shrink-0 inline-flex items-center gap-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] px-5 py-2.5 text-sm font-semibold text-[#FAF8F4] disabled:opacity-50 min-h-[44px]"
             >
               {submitting ? (
@@ -1161,6 +1306,24 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                     </td>
                     <td className="px-4 py-3 text-[#1E293B]">
                       <div className="font-medium">{formatOrderSummary(req)}</div>
+                      {req.status === 'pending' && req.verificationStatus === 'pending' && (
+                        <div className="text-[11px] text-amber-700 mt-0.5">
+                          Waiting for bank confirmation
+                        </div>
+                      )}
+                      {req.status === 'pending' &&
+                        req.verificationStatus &&
+                        req.verificationStatus !== 'pending' &&
+                        req.verificationStatus !== 'verified' && (
+                          <div className="text-[11px] text-amber-800 mt-0.5">
+                            Manual review: {req.verificationReason || req.verificationStatus.replace('_', ' ')}
+                          </div>
+                        )}
+                      {req.status === 'approved' && req.verificationSource === 'waflow' && (
+                        <div className="text-[10px] text-[#1B4332] font-medium mt-0.5">
+                          Auto-verified via WaFlow
+                        </div>
+                      )}
                       {req.status === 'rejected' && req.rejectionReason && (
                         <div className="text-[11px] text-red-700 mt-0.5">
                           Reason: {req.rejectionReason}
@@ -1173,8 +1336,8 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                       )}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
-                      <span className="capitalize font-medium text-[#1E293B]">
-                        {req.paymentMethod}
+                      <span className="font-medium text-[#1E293B]">
+                        {req.paymentAccountLabel || req.paymentMethod}
                       </span>{' '}
                       <span className="font-mono tabular-nums text-[#526071]">
                         {req.transactionRef}
@@ -1204,6 +1367,18 @@ export const BillingAndPlansPanel: React.FC<BillingAndPlansPanelProps> = ({
                           className="rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 px-2.5 py-1 text-[11px] font-semibold text-red-700"
                         >
                           Resubmit
+                        </button>
+                      ) : req.status === 'pending' && req.proofKey ? (
+                        <button
+                          type="button"
+                          disabled={checkingOrderId === req.id}
+                          onClick={() => void handleCheckVerificationStatus(req.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-2.5 py-1 text-[11px] font-semibold text-[#1E293B] disabled:opacity-50"
+                        >
+                          {checkingOrderId === req.id && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          <span>Check Status</span>
                         </button>
                       ) : (
                         <span className="text-[#94A3B8]">—</span>

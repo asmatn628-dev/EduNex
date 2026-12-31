@@ -146,6 +146,7 @@ import {
   getTeacherInchargeClassIds,
 } from './src/utils/teacherScope.ts';
 import {
+  applyWaFlowVerificationResult,
   approveBillingRequest,
   buildSuperAdminBillingOverview,
   consumeInstituteAiScanCredit,
@@ -162,6 +163,14 @@ import {
   rejectBillingRequest,
   updatePlatformBillingConfig,
 } from './server/billingStore.ts';
+import {
+  checkPaymentStatusWithWaFlow,
+  classifyWaFlowResponse,
+  getWaFlowConfig,
+  resolveWaFlowCallbackUrl,
+  verifyPaymentScreenshotWithWaFlow,
+  verifyWaFlowSignature,
+} from './server/waflow.ts';
 import {
   addDaysIso,
   getEffectiveStudentLimit,
@@ -913,7 +922,8 @@ export function createApiApp() {
     if (
       req.path === '/api/marks/detect-sheet' ||
       req.path.startsWith('/api/esheet/') ||
-      req.path === '/api/webhooks/resend'
+      req.path === '/api/webhooks/resend' ||
+      req.path === '/api/payments/waflow-callback'
     ) {
       next();
       return;
@@ -4172,6 +4182,7 @@ export function createApiApp() {
         proofKey = candidate;
       }
 
+      const paRaw = body.pa ?? body.paymentAccountId;
       const smsRaw = body.sm ?? body.smsPackId;
       const aiRaw = body.ai ?? body.aiScanPackId;
       const pdRaw = body.pd ?? body.includeProDesign;
@@ -4197,6 +4208,7 @@ export function createApiApp() {
           aiScanPackId: typeof aiRaw === 'string' && aiRaw.trim() ? aiRaw.trim() : null,
         },
         paymentMethod: methodRaw as PaymentMethod,
+        paymentAccountId: typeof paRaw === 'string' && paRaw.trim() ? paRaw.trim() : undefined,
         transactionRef: typeof txRaw === 'string' ? txRaw : '',
         senderName: typeof rnRaw === 'string' ? rnRaw : '',
         senderPhone: typeof rpRaw === 'string' ? rpRaw : undefined,
@@ -4206,14 +4218,73 @@ export function createApiApp() {
         proofFileName: typeof pfRaw === 'string' ? pfRaw : undefined,
       });
 
+      let finalRequest = request;
+      let activatedSubscription = null;
+      let verificationMessage: string | undefined;
+
+      const mimeCandidate = (request.proofMimeType || '').toLowerCase();
+      const isImageProof =
+        Boolean(request.proofKey) &&
+        (mimeCandidate === 'image/webp' ||
+          mimeCandidate === 'image/jpeg' ||
+          mimeCandidate === 'image/jpg' ||
+          mimeCandidate === 'image/png');
+
+      if (isImageProof && request.proofKey && getWaFlowConfig().configured) {
+        try {
+          const proofObj = await fetchInstituteObject({
+            instituteId: user.instituteId,
+            userRole: 'admin',
+            key: request.proofKey,
+          });
+          if (proofObj && proofObj.buffer.length > 0) {
+            const wf = await verifyPaymentScreenshotWithWaFlow({
+              orderId: request.id,
+              expectedAmount: request.quote.totalAmountPkr,
+              imageBase64: proofObj.buffer.toString('base64'),
+              mimeType: proofObj.mimeType || request.proofMimeType || 'image/webp',
+              phone: request.senderPhone || user.phone || '',
+              callbackUrl: resolveWaFlowCallbackUrl(req),
+            });
+            const applied = await applyWaFlowVerificationResult({
+              orderId: request.id,
+              action: wf.result.action,
+              verificationStatus: wf.result.verificationStatus,
+              message: wf.result.message,
+            });
+            finalRequest = applied.request;
+            activatedSubscription = applied.subscription;
+            verificationMessage = wf.result.message;
+          }
+        } catch (wfErr) {
+          const fallbackMsg =
+            wfErr instanceof Error
+              ? wfErr.message
+              : 'Automatic verification unavailable; held for manual review.';
+          const applied = await applyWaFlowVerificationResult({
+            orderId: request.id,
+            action: 'manual_review',
+            verificationStatus: 'error',
+            message: fallbackMsg,
+          }).catch(() => null);
+          if (applied) finalRequest = applied.request;
+          verificationMessage = fallbackMsg;
+        }
+      }
+
       if (compactMode) {
-        // Return only the newly created record (0 extra reads, minimal payload)
-        res.status(201).json({ r: packBillingRequest(request) });
+        res.status(201).json({
+          r: packBillingRequest(finalRequest),
+          ...(activatedSubscription ? { s: packSubscription(activatedSubscription) } : {}),
+          ...(verificationMessage ? { vm: verificationMessage } : {}),
+        });
         return;
       }
 
       res.status(201).json({
-        request,
+        request: finalRequest,
+        ...(activatedSubscription ? { subscription: activatedSubscription } : {}),
+        ...(verificationMessage ? { verificationMessage } : {}),
         requests: await listBillingRequests({ instituteId: user.instituteId }),
       });
     } catch (err) {
@@ -4222,6 +4293,177 @@ export function createApiApp() {
       });
     }
   });
+
+  const waflowStatusLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 30,
+    message: 'Too many verification status checks. Please wait a moment and try again.',
+    keyFn: (req) => `waflow-status:${(req as AuthedRequest).authUser?.id || getClientIp(req)}`,
+  });
+
+  app.get(
+    '/api/billing/requests/:orderId/verification-status',
+    requireAuth,
+    waflowStatusLimiter,
+    async (req: AuthedRequest, res) => {
+      try {
+        const user = req.authUser!;
+        const orderId = String(req.params.orderId || '').trim();
+        if (!orderId) {
+          res.status(400).json({ error: 'Order ID is required.' });
+          return;
+        }
+        const existing = await getBillingRequestById(orderId);
+        if (!existing) {
+          res.status(404).json({ error: 'Payment request not found.' });
+          return;
+        }
+        const owner = isSuperAdminEmail(user.email);
+        if (!owner && existing.instituteId !== user.instituteId) {
+          res.status(403).json({ error: 'You do not have access to this payment request.' });
+          return;
+        }
+
+        if (existing.status === 'approved') {
+          const message = existing.verificationReason || 'Payment verified and activated.';
+          if (req.query.compact === '1') {
+            res.json({ r: packBillingRequest(existing), vm: message });
+            return;
+          }
+          res.json({ request: existing, message, status: existing.status, verificationStatus: existing.verificationStatus || 'verified' });
+          return;
+        }
+
+        if (existing.status === 'rejected') {
+          const message = existing.rejectionReason || 'Payment request was rejected.';
+          if (req.query.compact === '1') {
+            res.json({ r: packBillingRequest(existing), vm: message });
+            return;
+          }
+          res.json({ request: existing, message, status: existing.status });
+          return;
+        }
+
+        const wfCfg = getWaFlowConfig();
+        if (!wfCfg.configured) {
+          res.status(503).json({
+            error: 'Automatic payment verification is not configured on the server.',
+            code: 'WAFLOW_NOT_CONFIGURED',
+          });
+          return;
+        }
+
+        const check = await checkPaymentStatusWithWaFlow(orderId);
+        if (!check.ok) {
+          res.status(502).json({ error: check.error });
+          return;
+        }
+
+        const applied = await applyWaFlowVerificationResult({
+          orderId,
+          action: check.result.action,
+          verificationStatus: check.result.verificationStatus,
+          message: check.result.message,
+        });
+
+        if (req.query.compact === '1') {
+          res.json({
+            r: packBillingRequest(applied.request),
+            ...(applied.subscription ? { s: packSubscription(applied.subscription) } : {}),
+            vm: check.result.message,
+          });
+          return;
+        }
+        res.json({
+          request: applied.request,
+          ...(applied.subscription ? { subscription: applied.subscription } : {}),
+          status: applied.request.status,
+          verificationStatus: applied.request.verificationStatus,
+          message: check.result.message,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to check payment verification status.',
+        });
+      }
+    },
+  );
+
+  const waflowCallbackLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 120,
+    message: 'Too many WaFlow callbacks.',
+    keyFn: (req) => `waflow-cb:${getClientIp(req)}`,
+  });
+
+  app.post(
+    '/api/payments/waflow-callback',
+    waflowCallbackLimiter,
+    express.raw({ type: ['application/json', 'application/*+json'], limit: '1mb' }),
+    async (req: Request, res: Response) => {
+      const secret = (process.env.PAYMENT_RECEIPT_SECRET || '').trim();
+      if (!secret) {
+        res.status(503).json({
+          error: 'PAYMENT_RECEIPT_SECRET is not configured on the server.',
+          code: 'WAFLOW_SECRET_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).json({ error: 'Expected raw JSON request body.' });
+        return;
+      }
+      if (!verifyWaFlowSignature(req.body, req.headers['x-waflow-signature'], secret)) {
+        res.status(401).json({ error: 'Invalid X-WaFlow-Signature header.' });
+        return;
+      }
+
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(req.body.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: 'Invalid JSON payload.' });
+        return;
+      }
+
+      const source = typeof payload.source === 'string' ? payload.source.trim().toLowerCase() : 'edunex';
+      if (source && source !== 'edunex') {
+        res.status(400).json({ error: 'Unsupported payment source.' });
+        return;
+      }
+
+      const orderId = typeof payload.orderId === 'string' ? payload.orderId.trim() : '';
+      if (!orderId) {
+        res.status(400).json({ error: 'orderId is required.' });
+        return;
+      }
+
+      const classified = classifyWaFlowResponse(payload, { requireVerifiedFlag: false });
+      try {
+        const applied = await applyWaFlowVerificationResult({
+          orderId,
+          action: classified.action,
+          verificationStatus: classified.verificationStatus,
+          message: classified.message,
+        });
+        res.json({
+          ok: true,
+          orderId,
+          status: applied.request.status,
+          verificationStatus: applied.request.verificationStatus,
+          activated: Boolean(applied.newlyApproved),
+          alreadyApproved: Boolean(applied.alreadyApproved),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to process callback.';
+        if (/not found/i.test(msg)) {
+          res.status(404).json({ error: msg });
+          return;
+        }
+        res.status(500).json({ error: msg });
+      }
+    },
+  );
 
   app.get('/api/super-admin/billing/overview', requireSuperAdmin, async (req: AuthedRequest, res) => {
     try {

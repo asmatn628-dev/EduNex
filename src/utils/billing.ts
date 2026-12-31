@@ -4,6 +4,8 @@ import type {
   BillingQuoteInput,
   BillingQuoteSummary,
   InstituteSubscription,
+  PaymentAccountConfig,
+  PaymentMethod,
   PlanId,
   PlatformBillingConfig,
   StudentLimitCheck,
@@ -142,20 +144,25 @@ export const DEFAULT_PLATFORM_BILLING_CONFIG: PlatformBillingConfig = {
   },
   paymentAccounts: [
     {
+      id: 'jazzcash',
       method: 'jazzcash',
       label: 'JazzCash',
       accountTitle: 'Update in Super Admin Settings',
       accountNumber: '0300-0000000',
       instructions: 'Send exact PKR total and copy the 11–12 digit TID from the SMS receipt.',
+      enabled: true,
     },
     {
+      id: 'easypaisa',
       method: 'easypaisa',
       label: 'EasyPaisa',
       accountTitle: 'Update in Super Admin Settings',
       accountNumber: '0345-0000000',
       instructions: 'Transfer via EasyPaisa app and enter the transaction ID (TID) below.',
+      enabled: true,
     },
     {
+      id: 'bank',
       method: 'bank',
       label: 'Bank Transfer',
       bankName: 'Update Bank Name in Super Admin Settings',
@@ -163,10 +170,163 @@ export const DEFAULT_PLATFORM_BILLING_CONFIG: PlatformBillingConfig = {
       accountNumber: '00000000000000',
       iban: 'PK00XXXX0000000000000000',
       instructions: 'Use Raast or IBFT transfer and attach your screenshot or PDF receipt.',
+      enabled: true,
     },
   ],
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
+
+export const MAX_BANK_ACCOUNTS = 10;
+export const MAX_PAYMENT_LOGO_URL_LENGTH = 140_000;
+
+const SAFE_PAYMENT_LOGO_DATA_URI_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+const WALLET_METHODS: PaymentMethod[] = ['jazzcash', 'easypaisa'];
+
+/**
+ * Validates wallet/bank logo URLs so dangerous schemes (SVG data URIs,
+ * javascript:, vbscript:, protocol-relative //, credentials) cannot be stored.
+ */
+export function sanitizePaymentLogoUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_PAYMENT_LOGO_URL_LENGTH) return undefined;
+
+  if (SAFE_PAYMENT_LOGO_DATA_URI_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      if (parsed.username || parsed.password) return undefined;
+      return parsed.toString().slice(0, 1024);
+    }
+  } catch {
+    return undefined;
+  }
+
+  return undefined;
+}
+
+export function sanitizePaymentAccountId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 48);
+}
+
+export function getPaymentAccountId(
+  acct: Pick<PaymentAccountConfig, 'id' | 'method'>,
+  bankIndex: number = 0,
+): string {
+  const cleaned = sanitizePaymentAccountId(acct.id);
+  if (cleaned) return cleaned;
+  if (acct.method === 'jazzcash') return 'jazzcash';
+  if (acct.method === 'easypaisa') return 'easypaisa';
+  return bankIndex <= 0 ? 'bank' : `bank_${bankIndex + 1}`;
+}
+
+export function isPaymentAccountEnabled(
+  acct: Pick<PaymentAccountConfig, 'enabled'> | null | undefined,
+): boolean {
+  return Boolean(acct && acct.enabled !== false);
+}
+
+export function getEnabledPaymentAccounts(
+  config: Pick<PlatformBillingConfig, 'paymentAccounts'>,
+): PaymentAccountConfig[] {
+  if (!Array.isArray(config.paymentAccounts)) return [];
+  return config.paymentAccounts.filter(isPaymentAccountEnabled);
+}
+
+export function getPaymentAccountDisplayLabel(acct: PaymentAccountConfig): string {
+  if (acct.method === 'bank') {
+    const label = acct.label?.trim();
+    const bankName = acct.bankName?.trim();
+    if (label && label.toLowerCase() !== 'bank transfer') return label;
+    if (bankName && !bankName.toLowerCase().startsWith('update bank name')) return bankName;
+    return label || bankName || 'Bank Transfer';
+  }
+  return acct.label?.trim() || (acct.method === 'jazzcash' ? 'JazzCash' : 'EasyPaisa');
+}
+
+export function normalizePaymentAccounts(raw: unknown): PaymentAccountConfig[] {
+  const defaults = DEFAULT_PLATFORM_BILLING_CONFIG.paymentAccounts;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return defaults.map((d) => ({ ...d }));
+  }
+
+  const out: PaymentAccountConfig[] = [];
+  for (const method of WALLET_METHODS) {
+    const fallback = defaults.find((d) => d.method === method)!;
+    const found = raw.find(
+      (item): item is Partial<PaymentAccountConfig> =>
+        Boolean(item && typeof item === 'object' && (item as PaymentAccountConfig).method === method),
+    );
+    if (!found) {
+      out.push({ ...fallback });
+      continue;
+    }
+    const logoUrl = sanitizePaymentLogoUrl(found.logoUrl);
+    out.push({
+      id: method,
+      method,
+      label: typeof found.label === 'string' && found.label.trim() ? found.label.trim() : fallback.label,
+      accountTitle: typeof found.accountTitle === 'string' ? found.accountTitle.trim() : fallback.accountTitle,
+      accountNumber: typeof found.accountNumber === 'string' ? found.accountNumber.trim() : fallback.accountNumber,
+      instructions:
+        typeof found.instructions === 'string'
+          ? found.instructions.trim()
+          : fallback.instructions || '',
+      enabled: found.enabled !== false,
+      ...(logoUrl ? { logoUrl } : {}),
+    });
+  }
+
+  const seenBankIds = new Set<string>(['jazzcash', 'easypaisa']);
+  const incomingBanks = raw.filter(
+    (item): item is Partial<PaymentAccountConfig> =>
+      Boolean(item && typeof item === 'object' && (item as PaymentAccountConfig).method === 'bank'),
+  );
+  incomingBanks.slice(0, MAX_BANK_ACCOUNTS).forEach((bank, idx) => {
+    let id = sanitizePaymentAccountId(bank.id);
+    if (!id || seenBankIds.has(id)) {
+      id = idx === 0 && !seenBankIds.has('bank') ? 'bank' : `bank_${idx + 1}`;
+      let suffix = 2;
+      while (seenBankIds.has(id)) {
+        id = `bank_${idx + 1}_${suffix}`;
+        suffix += 1;
+      }
+    }
+    seenBankIds.add(id);
+    const logoUrl = sanitizePaymentLogoUrl(bank.logoUrl);
+    out.push({
+      id,
+      method: 'bank',
+      label:
+        typeof bank.label === 'string' && bank.label.trim()
+          ? bank.label.trim()
+          : typeof bank.bankName === 'string' && bank.bankName.trim()
+            ? bank.bankName.trim()
+            : 'Bank Transfer',
+      bankName: typeof bank.bankName === 'string' ? bank.bankName.trim() : '',
+      accountTitle: typeof bank.accountTitle === 'string' ? bank.accountTitle.trim() : '',
+      accountNumber: typeof bank.accountNumber === 'string' ? bank.accountNumber.trim() : '',
+      iban: typeof bank.iban === 'string' ? bank.iban.trim() : '',
+      instructions: typeof bank.instructions === 'string' ? bank.instructions.trim() : '',
+      enabled: bank.enabled !== false,
+      ...(logoUrl ? { logoUrl } : {}),
+    });
+  });
+
+  return out;
+}
 
 export function cycleToMonths(cycle: BillingCycle): number {
   if (cycle === '3m') return 3;

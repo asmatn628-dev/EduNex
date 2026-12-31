@@ -14,6 +14,7 @@ import type {
   OwnerInstituteDetails,
   PaymentAccountConfig,
   PaymentMethod,
+  PaymentVerificationStatus,
   PlanId,
   PlatformBillingConfig,
 } from '../src/types/billing.ts';
@@ -23,11 +24,18 @@ import {
   cycleToMonths,
   DEFAULT_PLATFORM_BILLING_CONFIG,
   getEffectiveStudentLimit,
+  getPaymentAccountDisplayLabel,
+  getPaymentAccountId,
   getSubscriptionAccessState,
   isExpiredPaidPlan,
   isPaidPlanActive,
+  isPaymentAccountEnabled,
   isProDesignActive,
+  MAX_BANK_ACCOUNTS,
+  normalizePaymentAccounts,
   normalizeSubscription,
+  sanitizePaymentAccountId,
+  sanitizePaymentLogoUrl,
   VALID_PLAN_IDS,
 } from '../src/utils/billing.ts';
 import {
@@ -163,10 +171,7 @@ function sanitizeLoadedConfig(raw: PlatformBillingConfig): PlatformBillingConfig
     aiScanPacks:
       Array.isArray(raw.aiScanPacks) && raw.aiScanPacks.length > 0 ? raw.aiScanPacks : defaults.aiScanPacks,
     proDesign: raw.proDesign?.pricing ? raw.proDesign : defaults.proDesign,
-    paymentAccounts:
-      Array.isArray(raw.paymentAccounts) && raw.paymentAccounts.length > 0
-        ? raw.paymentAccounts
-        : defaults.paymentAccounts,
+    paymentAccounts: normalizePaymentAccounts(raw.paymentAccounts),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : defaults.updatedAt,
     ...(typeof raw.updatedBy === 'string' && raw.updatedBy ? { updatedBy: raw.updatedBy } : {}),
   };
@@ -472,29 +477,83 @@ export async function updatePlatformBillingConfig(
         }
       : current.proDesign;
 
-    const allowedMethods: PaymentMethod[] = ['jazzcash', 'easypaisa', 'bank'];
-    const paymentAccounts: PaymentAccountConfig[] = allowedMethods.map((method) => {
-      const existing =
-        current.paymentAccounts.find((a) => a.method === method) ||
-        DEFAULT_PLATFORM_BILLING_CONFIG.paymentAccounts.find((a) => a.method === method)!;
-      const incoming = Array.isArray(patch.paymentAccounts)
-        ? patch.paymentAccounts.find((a) => a && a.method === method)
-        : undefined;
-      if (!incoming) return existing;
-      return {
-        method,
-        label: sanitizeShortText(incoming.label, 40) || existing.label,
-        accountTitle: sanitizeShortText(incoming.accountTitle, 100) || existing.accountTitle,
-        accountNumber: sanitizeShortText(incoming.accountNumber, 60) || existing.accountNumber,
-        ...(method === 'bank'
-          ? {
-              bankName: sanitizeShortText(incoming.bankName, 80) || existing.bankName || '',
-              iban: sanitizeShortText(incoming.iban, 60) || existing.iban || '',
-            }
-          : {}),
-        instructions: sanitizeShortText(incoming.instructions, 240) || existing.instructions || '',
-      };
-    });
+    let paymentAccounts: PaymentAccountConfig[];
+    if (Array.isArray(patch.paymentAccounts)) {
+      const walletMethods: PaymentMethod[] = ['jazzcash', 'easypaisa'];
+      const nextAccounts: PaymentAccountConfig[] = [];
+
+      for (const method of walletMethods) {
+        const existing =
+          current.paymentAccounts.find((a) => a.method === method) ||
+          DEFAULT_PLATFORM_BILLING_CONFIG.paymentAccounts.find((a) => a.method === method)!;
+        const incoming = patch.paymentAccounts.find((a) => a && a.method === method);
+        if (!incoming) {
+          nextAccounts.push({ ...existing, id: method, enabled: isPaymentAccountEnabled(existing) });
+          continue;
+        }
+        const safeLogo = sanitizePaymentLogoUrl(incoming.logoUrl);
+        nextAccounts.push({
+          id: method,
+          method,
+          label: sanitizeShortText(incoming.label, 40) || existing.label,
+          accountTitle:
+            typeof incoming.accountTitle === 'string'
+              ? sanitizeShortText(incoming.accountTitle, 100)
+              : existing.accountTitle,
+          accountNumber:
+            typeof incoming.accountNumber === 'string'
+              ? sanitizeShortText(incoming.accountNumber, 60)
+              : existing.accountNumber,
+          instructions:
+            typeof incoming.instructions === 'string'
+              ? sanitizeShortText(incoming.instructions, 240)
+              : existing.instructions || '',
+          enabled: incoming.enabled !== false,
+          ...(safeLogo ? { logoUrl: safeLogo } : {}),
+        });
+      }
+
+      const incomingBanks = patch.paymentAccounts.filter((a) => a && a.method === 'bank');
+      if (incomingBanks.length > MAX_BANK_ACCOUNTS) {
+        throw new Error(`You can configure up to ${MAX_BANK_ACCOUNTS} bank accounts.`);
+      }
+      const seenIds = new Set<string>(['jazzcash', 'easypaisa']);
+      incomingBanks.forEach((bank, idx) => {
+        let id = sanitizePaymentAccountId(bank.id);
+        if (!id || seenIds.has(id)) {
+          id = idx === 0 && !seenIds.has('bank') ? 'bank' : `bank_${idx + 1}`;
+          let suffix = 2;
+          while (seenIds.has(id)) {
+            id = `bank_${idx + 1}_${suffix}`;
+            suffix += 1;
+          }
+        }
+        seenIds.add(id);
+        const safeLogo = sanitizePaymentLogoUrl(bank.logoUrl);
+        const bankName = sanitizeShortText(bank.bankName, 80);
+        const label = sanitizeShortText(bank.label, 40) || bankName || 'Bank Transfer';
+        nextAccounts.push({
+          id,
+          method: 'bank',
+          label,
+          bankName,
+          accountTitle: sanitizeShortText(bank.accountTitle, 100),
+          accountNumber: sanitizeShortText(bank.accountNumber, 60),
+          iban: sanitizeShortText(bank.iban, 60),
+          instructions: sanitizeShortText(bank.instructions, 240),
+          enabled: bank.enabled !== false,
+          ...(safeLogo ? { logoUrl: safeLogo } : {}),
+        });
+      });
+
+      paymentAccounts = nextAccounts;
+    } else {
+      paymentAccounts = normalizePaymentAccounts(current.paymentAccounts);
+    }
+
+    if (!paymentAccounts.some((a) => isPaymentAccountEnabled(a))) {
+      throw new Error('Keep at least one wallet or bank account enabled for payments.');
+    }
 
     const nextConfig: PlatformBillingConfig = {
       currency: 'PKR',
@@ -565,6 +624,7 @@ export async function createBillingRequest(params: {
   submittedByEmail?: string;
   quoteInput: BillingQuoteInput;
   paymentMethod: PaymentMethod;
+  paymentAccountId?: string;
   transactionRef: string;
   senderName: string;
   senderPhone?: string;
@@ -578,6 +638,27 @@ export async function createBillingRequest(params: {
     const quote = computeBillingQuote(state.config, params.quoteInput);
     if (quote.isEmpty || quote.totalAmountPkr <= 0) {
       throw new Error('Select a paid plan or at least one add-on before submitting a payment request.');
+    }
+
+    const accounts = normalizePaymentAccounts(state.config.paymentAccounts);
+    const requestedAccountId = sanitizePaymentAccountId(params.paymentAccountId);
+    let bankCursor = 0;
+    const indexedAccounts = accounts.map((acct) => {
+      const id = getPaymentAccountId(acct, acct.method === 'bank' ? bankCursor++ : 0);
+      return { acct, id };
+    });
+
+    const matched = requestedAccountId
+      ? indexedAccounts.find((entry) => entry.id === requestedAccountId)
+      : indexedAccounts.find(
+          (entry) => entry.acct.method === params.paymentMethod && isPaymentAccountEnabled(entry.acct),
+        ) || indexedAccounts.find((entry) => entry.acct.method === params.paymentMethod);
+
+    if (!matched || matched.acct.method !== params.paymentMethod) {
+      throw new Error('Selected payment account was not found. Refresh the page and try again.');
+    }
+    if (!isPaymentAccountEnabled(matched.acct)) {
+      throw new Error('This payment method is currently disabled. Please choose an active wallet or bank account.');
     }
 
     const txRef = sanitizeShortText(params.transactionRef, 80);
@@ -613,6 +694,8 @@ export async function createBillingRequest(params: {
       ...(params.submittedByEmail ? { submittedByEmail: sanitizeShortText(params.submittedByEmail, 120) } : {}),
       quote,
       paymentMethod: params.paymentMethod,
+      paymentAccountId: matched.id,
+      paymentAccountLabel: sanitizeShortText(getPaymentAccountDisplayLabel(matched.acct), 60),
       transactionRef: txRef,
       senderName,
       ...(params.senderPhone ? { senderPhone: sanitizeShortText(params.senderPhone, 40) } : {}),
@@ -627,6 +710,48 @@ export async function createBillingRequest(params: {
     state.requests.unshift(request);
     await saveBillingState(state);
     return request;
+  });
+}
+
+async function activateInstituteSubscriptionForRequest(params: {
+  request: BillingPaymentRequest;
+  config: PlatformBillingConfig;
+  reviewedByEmail: string;
+  reviewedByUserId: string;
+  actorRole: 'super_admin' | 'system';
+  summaryPrefix: string;
+}): Promise<InstituteSubscription> {
+  const { request, config, reviewedByEmail, reviewedByUserId, actorRole, summaryPrefix } = params;
+  return withInstituteLock(request.instituteId, async () => {
+    const snap = await loadInstituteSnapshot(request.instituteId);
+    if (!snap) {
+      throw new Error('Target institute workspace could not be found.');
+    }
+    const prevBucket = structuredClone(snap.bucket);
+    const nextSub = applyApprovedQuoteToSubscription(
+      snap.bucket.institute.subscription,
+      request.quote,
+      config,
+      reviewedByEmail,
+    );
+    snap.bucket.institute.subscription = nextSub;
+    await saveInstituteSnapshot({
+      instituteId: request.instituteId,
+      prevBucket,
+      nextBucket: snap.bucket,
+      prevUsers: snap.users,
+      nextUsers: snap.users,
+      changedShards: ['roster'],
+      auditEvent: {
+        action: 'DATA_UPDATED',
+        actorId: reviewedByUserId,
+        actorName: reviewedByEmail,
+        actorRole,
+        category: 'billing',
+        summary: `${summaryPrefix} payment ${request.transactionRef} (${request.quote.totalAmountPkr.toLocaleString('en-PK')} PKR)`,
+      },
+    });
+    return nextSub;
   });
 }
 
@@ -645,44 +770,88 @@ export async function approveBillingRequest(
       throw new Error(`Request has already been ${request.status}.`);
     }
 
-    const appliedSub = await withInstituteLock(request.instituteId, async () => {
-      const snap = await loadInstituteSnapshot(request.instituteId);
-      if (!snap) {
-        throw new Error('Target institute workspace could not be found.');
-      }
-      const prevBucket = structuredClone(snap.bucket);
-      const nextSub = applyApprovedQuoteToSubscription(
-        snap.bucket.institute.subscription,
-        request.quote,
-        state.config,
-        reviewedByEmail,
-      );
-      snap.bucket.institute.subscription = nextSub;
-      await saveInstituteSnapshot({
-        instituteId: request.instituteId,
-        prevBucket,
-        nextBucket: snap.bucket,
-        prevUsers: snap.users,
-        nextUsers: snap.users,
-        changedShards: ['roster'],
-        auditEvent: {
-          action: 'DATA_UPDATED',
-          actorId: reviewedByUserId,
-          actorName: reviewedByEmail,
-          actorRole: 'super_admin',
-          category: 'billing',
-          summary: `Approved payment ${request.transactionRef} (${request.quote.totalAmountPkr.toLocaleString('en-PK')} PKR)`,
-        },
-      });
-      return nextSub;
+    const appliedSub = await activateInstituteSubscriptionForRequest({
+      request,
+      config: state.config,
+      reviewedByEmail,
+      reviewedByUserId,
+      actorRole: 'super_admin',
+      summaryPrefix: 'Approved',
     });
 
+    const nowIso = new Date().toISOString();
     request.status = 'approved';
-    request.reviewedAt = new Date().toISOString();
+    request.reviewedAt = nowIso;
     request.reviewedByEmail = reviewedByEmail;
+    if (!request.verificationSource) {
+      request.verificationSource = 'manual';
+    }
+    if (!request.verifiedAt) {
+      request.verifiedAt = nowIso;
+    }
     await saveBillingState(state);
 
     return { request, subscription: appliedSub };
+  });
+}
+
+export async function applyWaFlowVerificationResult(params: {
+  orderId: string;
+  action: 'approve' | 'pending' | 'manual_review';
+  verificationStatus: PaymentVerificationStatus;
+  message: string;
+}): Promise<{
+  request: BillingPaymentRequest;
+  subscription: InstituteSubscription | null;
+  alreadyApproved?: boolean;
+  alreadyRejected?: boolean;
+  newlyApproved?: boolean;
+}> {
+  return withBillingLock(async () => {
+    const state = await loadBillingState(true);
+    const request = state.requests.find((r) => r.id === params.orderId);
+    if (!request) {
+      throw new Error('Payment request not found.');
+    }
+    if (request.status === 'approved') {
+      return { request, subscription: null, alreadyApproved: true };
+    }
+    if (request.status === 'rejected') {
+      return { request, subscription: null, alreadyRejected: true };
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanMsg = sanitizeShortText(params.message, 300);
+
+    if (params.action === 'approve' && params.verificationStatus === 'verified') {
+      const appliedSub = await activateInstituteSubscriptionForRequest({
+        request,
+        config: state.config,
+        reviewedByEmail: 'waflow-auto-verify',
+        reviewedByUserId: 'system:waflow',
+        actorRole: 'system',
+        summaryPrefix: 'Auto-verified via WaFlow',
+      });
+      request.status = 'approved';
+      request.reviewedAt = nowIso;
+      request.reviewedByEmail = 'waflow-auto-verify';
+      request.verificationStatus = 'verified';
+      request.verificationReason = cleanMsg || 'Payment verified automatically.';
+      request.verifiedAt = nowIso;
+      request.verificationSource = 'waflow';
+      await saveBillingState(state);
+      return { request, subscription: appliedSub, newlyApproved: true };
+    }
+
+    request.verificationStatus = params.verificationStatus;
+    request.verificationReason =
+      cleanMsg ||
+      (params.action === 'pending'
+        ? 'Waiting for bank confirmation'
+        : 'Held for manual review by Super Admin.');
+    request.verificationSource = 'waflow';
+    await saveBillingState(state);
+    return { request, subscription: null };
   });
 }
 
