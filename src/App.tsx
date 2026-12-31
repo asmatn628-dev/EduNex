@@ -19,7 +19,10 @@ import {
   LogOut,
   Mail,
   Menu,
+  MessageSquare,
+  Palette,
   RefreshCw,
+  ScanLine,
   Search,
   Settings,
   ShieldCheck,
@@ -73,6 +76,8 @@ import {
   reconcileServerSyncResponse,
 } from './utils/syncReconcile';
 import {
+  getDaysRemaining,
+  getPlanConfig,
   getSubscriptionAccessState,
   isProDesignActive,
   normalizeSubscription,
@@ -304,7 +309,26 @@ export default function App() {
     }).bundle;
   });
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<'general' | 'billing'>('general');
+  const [settingsSection, setSettingsSection] = useState<'general' | 'billing'>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return window.sessionStorage.getItem('edunex_settings_section_v1') === 'billing'
+          ? 'billing'
+          : 'general';
+      } catch {
+        return 'general';
+      }
+    }
+    return 'general';
+  });
+  const updateSettingsSection = useCallback((section: 'general' | 'billing') => {
+    setSettingsSection(section);
+    try {
+      window.sessionStorage.setItem('edunex_settings_section_v1', section);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     if (typeof window !== 'undefined') {
       const urlTab = new URLSearchParams(window.location.search).get('tab') as NavTab | null;
@@ -3103,7 +3127,7 @@ export default function App() {
   ];
 
   const openBillingSettings = () => {
-    setSettingsSection('billing');
+    updateSettingsSection('billing');
     setActiveTab('settings');
   };
 
@@ -4335,6 +4359,7 @@ export default function App() {
                 }}
                 onForceSync={() => flushSyncQueue(token, user, undefined, undefined, true)}
                 initialSection={settingsSection}
+                onSectionChange={updateSettingsSection}
                 onSubscriptionSync={applySubscriptionToBundle}
                 onOpenSuperAdmin={isSuperAdmin ? () => setActiveTab('super_admin') : undefined}
               />
@@ -4628,6 +4653,135 @@ export default function App() {
                 </div>
               </div>
             )}
+
+            {user.role === 'admin' &&
+              !isOwnerOnlySession &&
+              (() => {
+                const sub = normalizeSubscription(bundle.institute.subscription);
+                const planCfg = getPlanConfig(sub.planId);
+                const proOn = isProDesignActive(sub);
+                const proDays = getDaysRemaining(sub.proDesignExpiresAt);
+                const aiRemaining = sub.aiScanCredits;
+                const aiTotal = Math.max(
+                  aiRemaining,
+                  sub.totalAiScanCreditsIssued ?? aiRemaining,
+                );
+                const smsRemaining = sub.smsCredits;
+                const smsTotal = Math.max(
+                  smsRemaining,
+                  sub.totalSmsCreditsIssued ?? smsRemaining,
+                );
+                const expiryLabel = subscriptionAccess.expiresAt
+                  ? new Date(subscriptionAccess.expiresAt).toLocaleDateString('en-PK', {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                    })
+                  : 'No expiry';
+                const statusLabel = subscriptionAccess.accessBlocked
+                  ? 'Expired'
+                  : subscriptionAccess.isTrial
+                    ? 'Trial'
+                    : 'Active';
+                const statusTone = subscriptionAccess.accessBlocked
+                  ? 'bg-red-50 text-red-700 border-red-200'
+                  : subscriptionAccess.isTrial
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-emerald-50 text-[#1B4332] border-emerald-200';
+                const studentLimitLabel =
+                  subscriptionAccess.effectiveStudentLimit === null
+                    ? 'Unlimited'
+                    : subscriptionAccess.effectiveStudentLimit.toLocaleString('en-PK');
+                return (
+                  <button
+                    type="button"
+                    data-testid="more-current-plan-card"
+                    onClick={() => {
+                      openBillingSettings();
+                      setMobileMenuOpen(false);
+                    }}
+                    className="w-full text-left rounded-xl border border-[#E5DFD3] bg-white hover:border-[#1B4332]/50 hover:bg-[#FAF8F4] p-3.5 space-y-2.5 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#526071]">
+                          <CreditCard className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+                          <span>Current Plan</span>
+                        </div>
+                        <div className="font-display text-sm font-semibold text-[#1E293B] mt-0.5 truncate">
+                          {planCfg.name}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${statusTone}`}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-[#526071] border-t border-[#E5DFD3] pt-2">
+                      <span>Expiry</span>
+                      <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
+                        {expiryLabel}
+                        {subscriptionAccess.daysRemaining !== null
+                          ? ` · ${subscriptionAccess.daysRemaining}d left`
+                          : ''}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="rounded-lg bg-[#FAF8F4] border border-[#E5DFD3] px-2.5 py-1.5">
+                        <div className="flex items-center gap-1 text-[10px] text-[#526071]">
+                          <ScanLine className="w-3 h-3 text-[#1B4332] shrink-0" />
+                          <span>AI Mark Scans</span>
+                        </div>
+                        <div className="font-mono font-semibold tabular-nums text-[#1E293B] mt-0.5">
+                          {aiRemaining.toLocaleString('en-PK')} / {aiTotal.toLocaleString('en-PK')}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg bg-[#FAF8F4] border border-[#E5DFD3] px-2.5 py-1.5">
+                        <div className="flex items-center gap-1 text-[10px] text-[#526071]">
+                          <Palette className="w-3 h-3 text-[#1B4332] shrink-0" />
+                          <span>Pro PDF Design</span>
+                        </div>
+                        <div className="font-semibold text-[#1E293B] mt-0.5 truncate">
+                          {proOn
+                            ? proDays !== null
+                              ? `Active · ${proDays}d`
+                              : 'Active'
+                            : 'Standard Only'}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg bg-[#FAF8F4] border border-[#E5DFD3] px-2.5 py-1.5">
+                        <div className="flex items-center gap-1 text-[10px] text-[#526071]">
+                          <Users className="w-3 h-3 text-[#1B4332] shrink-0" />
+                          <span>Students</span>
+                        </div>
+                        <div className="font-mono font-semibold tabular-nums text-[#1E293B] mt-0.5">
+                          {bundle.students.length.toLocaleString('en-PK')} / {studentLimitLabel}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg bg-[#FAF8F4] border border-[#E5DFD3] px-2.5 py-1.5">
+                        <div className="flex items-center gap-1 text-[10px] text-[#526071]">
+                          <MessageSquare className="w-3 h-3 text-[#1B4332] shrink-0" />
+                          <span>SMS Credits</span>
+                        </div>
+                        <div className="font-mono font-semibold tabular-nums text-[#1E293B] mt-0.5">
+                          {smsRemaining.toLocaleString('en-PK')} / {smsTotal.toLocaleString('en-PK')}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] font-semibold text-[#1B4332] flex items-center justify-between pt-0.5">
+                      <span>Manage plan, add-ons &amp; billing</span>
+                      <span aria-hidden="true">&rarr;</span>
+                    </div>
+                  </button>
+                );
+              })()}
 
             <div className="grid grid-cols-2 gap-2.5">
               {visibleNav.map((item) => {

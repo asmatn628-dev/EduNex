@@ -23,6 +23,8 @@ import {
   type EsheetPreviewSourceMode,
 } from './EsheetPdfCanvasPreview';
 import { PublicSiteFooter, PublicSiteHeader } from './PublicInfoPages';
+import { AntiBotFields } from './AntiBotFields';
+import { useAntiBot } from '../hooks/useAntiBot';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { Institute } from '../types/school';
 import type { PublicPageId } from '../utils/publicPages';
@@ -219,6 +221,7 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
   const [nameError, setNameError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<EsheetSubject | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const esheetAntiBot = useAntiBot('esheet', true);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -464,8 +467,10 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
           secondaryColor: safeSecondary,
           accentColor: safeAccent,
           ...(sendLogoBinary && logoDataUrl ? { logoDataUrl } : {}),
+          ...esheetAntiBot.getPayload(),
         }),
       });
+      esheetAntiBot.resetAfterSubmit();
 
       if (!res.ok) {
         const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -1047,6 +1052,13 @@ export const PublicEsheetPage: React.FC<PublicEsheetPageProps> = ({
 
             {/* Download Actions */}
             <div className="border-t border-[#E5DFD3] pt-4 space-y-2.5">
+              <AntiBotFields
+                fieldId="esheet-website-hp"
+                honeypot={esheetAntiBot.honeypot}
+                onHoneypotChange={esheetAntiBot.setHoneypot}
+                onTurnstileToken={esheetAntiBot.setTurnstileToken}
+                resetNonce={esheetAntiBot.turnstileResetNonce}
+              />
               <button
                 type="button"
                 disabled={downloading !== null || !isOnline}

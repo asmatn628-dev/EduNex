@@ -257,6 +257,7 @@ export type CompactPaymentAccountTuple = [
   (string | null)?,
   (0 | 1 | null)?,
   (string | null)?,
+  (0 | 1 | null)?,
 ];
 
 export interface CompactBillingConfig {
@@ -315,6 +316,7 @@ export function packBillingConfig(cfg: PlatformBillingConfig): CompactBillingCon
           resolvedId !== defaultId ? resolvedId : null,
           disabled ? 0 : null,
           safeLogo || null,
+          ac.autoVerify === true ? 1 : null,
         ];
         while (row.length > 4 && (row[row.length - 1] === null || row[row.length - 1] === undefined)) {
           row.pop();
@@ -362,6 +364,7 @@ export function unpackBillingConfig(
             ...(row[5] ? { bankName: String(row[5]) } : {}),
             ...(row[6] ? { iban: String(row[6]) } : {}),
             enabled: row[8] !== 0,
+            autoVerify: row[10] === 1,
             ...(logoUrl ? { logoUrl } : {}),
           };
         })
@@ -492,6 +495,9 @@ export interface CompactBillingRequest {
   vr?: string;
   va?: string;
   vf?: 'waflow' | 'manual';
+  l4?: string;
+  sbk?: string;
+  ta?: string;
 }
 
 const REQ_COLS = [
@@ -522,6 +528,9 @@ const REQ_COLS = [
   'vr',
   'va',
   'vf',
+  'l4',
+  'sbk',
+  'ta',
 ] as const;
 
 export function packBillingRequest(req: BillingPaymentRequest): CompactBillingRequest {
@@ -554,6 +563,9 @@ export function packBillingRequest(req: BillingPaymentRequest): CompactBillingRe
   if (req.verificationReason) out.vr = req.verificationReason;
   if (req.verifiedAt) out.va = req.verifiedAt;
   if (req.verificationSource) out.vf = req.verificationSource;
+  if (req.senderAccountLast4) out.l4 = req.senderAccountLast4;
+  if (req.senderBank) out.sbk = req.senderBank;
+  if (req.transactionAt) out.ta = req.transactionAt;
   return out;
 }
 
@@ -593,6 +605,9 @@ export function unpackBillingRequest(
     ...(r.vr ? { verificationReason: r.vr } : {}),
     ...(r.va ? { verifiedAt: r.va } : {}),
     ...(r.vf ? { verificationSource: r.vf } : {}),
+    ...(r.l4 ? { senderAccountLast4: r.l4 } : {}),
+    ...(r.sbk ? { senderBank: r.sbk } : {}),
+    ...(r.ta ? { transactionAt: r.ta } : {}),
   };
 }
 

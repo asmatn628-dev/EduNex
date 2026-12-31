@@ -29,13 +29,16 @@ import {
   getSubscriptionAccessState,
   isExpiredPaidPlan,
   isPaidPlanActive,
+  isPaymentAccountAutoVerifyEnabled,
   isPaymentAccountEnabled,
   isProDesignActive,
   MAX_BANK_ACCOUNTS,
   normalizePaymentAccounts,
   normalizeSubscription,
+  sanitizeLast4Digits,
   sanitizePaymentAccountId,
   sanitizePaymentLogoUrl,
+  validatePaymentSubmissionInput,
   VALID_PLAN_IDS,
 } from '../src/utils/billing.ts';
 import {
@@ -509,6 +512,7 @@ export async function updatePlatformBillingConfig(
               ? sanitizeShortText(incoming.instructions, 240)
               : existing.instructions || '',
           enabled: incoming.enabled !== false,
+          autoVerify: incoming.autoVerify === true,
           ...(safeLogo ? { logoUrl: safeLogo } : {}),
         });
       }
@@ -542,6 +546,7 @@ export async function updatePlatformBillingConfig(
           iban: sanitizeShortText(bank.iban, 60),
           instructions: sanitizeShortText(bank.instructions, 240),
           enabled: bank.enabled !== false,
+          autoVerify: bank.autoVerify === true,
           ...(safeLogo ? { logoUrl: safeLogo } : {}),
         });
       });
@@ -615,6 +620,25 @@ export async function getBillingRequestById(
   return state.requests.find((r) => r.id === requestId) || null;
 }
 
+export function isAccountAutoVerifyEnabled(
+  config: Pick<PlatformBillingConfig, 'paymentAccounts'>,
+  paymentMethod: PaymentMethod,
+  paymentAccountId?: string,
+): boolean {
+  const accounts = normalizePaymentAccounts(config.paymentAccounts);
+  const requestedId = sanitizePaymentAccountId(paymentAccountId);
+  let bankCursor = 0;
+  const indexed = accounts.map((acct) => {
+    const id = getPaymentAccountId(acct, acct.method === 'bank' ? bankCursor++ : 0);
+    return { acct, id };
+  });
+  const matched = requestedId
+    ? indexed.find((entry) => entry.id === requestedId)
+    : indexed.find((entry) => entry.acct.method === paymentMethod && isPaymentAccountEnabled(entry.acct)) ||
+      indexed.find((entry) => entry.acct.method === paymentMethod);
+  return isPaymentAccountAutoVerifyEnabled(matched?.acct);
+}
+
 export async function createBillingRequest(params: {
   instituteId: string;
   instituteName: string;
@@ -628,6 +652,9 @@ export async function createBillingRequest(params: {
   transactionRef: string;
   senderName: string;
   senderPhone?: string;
+  senderAccountLast4?: string;
+  senderBank?: string;
+  transactionAt?: string;
   note?: string;
   proofKey?: string;
   proofMimeType?: string;
@@ -661,27 +688,39 @@ export async function createBillingRequest(params: {
       throw new Error('This payment method is currently disabled. Please choose an active wallet or bank account.');
     }
 
+    const submissionCheck = validatePaymentSubmissionInput({
+      proofKey: params.proofKey,
+      transactionRef: params.transactionRef,
+      senderName: params.senderName,
+      senderAccountLast4: params.senderAccountLast4,
+    });
+    if (!submissionCheck.ok) {
+      throw new Error(submissionCheck.error);
+    }
+
     const txRef = sanitizeShortText(params.transactionRef, 80);
-    if (txRef.length < 4) {
-      throw new Error('Enter a valid transaction reference / TID (at least 4 characters).');
-    }
-
     const senderName = sanitizeShortText(params.senderName, 100);
-    if (senderName.length < 2) {
-      throw new Error('Enter the sender account name.');
-    }
+    const senderAccountLast4 = sanitizeLast4Digits(params.senderAccountLast4);
+    const senderBank = sanitizeShortText(params.senderBank, 80);
+    const rawTxAt = typeof params.transactionAt === 'string' ? params.transactionAt.trim() : '';
+    const transactionAt =
+      rawTxAt && !Number.isNaN(Date.parse(rawTxAt))
+        ? new Date(rawTxAt).toISOString()
+        : undefined;
 
-    const txRefLower = txRef.toLowerCase();
-    const duplicate = state.requests.find(
-      (r) =>
-        r.status !== 'rejected' &&
-        r.paymentMethod === params.paymentMethod &&
-        r.transactionRef.trim().toLowerCase() === txRefLower,
-    );
-    if (duplicate) {
-      throw new Error(
-        `Transaction ID "${txRef}" has already been submitted (${duplicate.status}). Contact support if this is a separate transfer.`,
+    if (txRef.length >= 4) {
+      const txRefLower = txRef.toLowerCase();
+      const duplicate = state.requests.find(
+        (r) =>
+          r.status !== 'rejected' &&
+          r.paymentMethod === params.paymentMethod &&
+          r.transactionRef.trim().toLowerCase() === txRefLower,
       );
+      if (duplicate) {
+        throw new Error(
+          `Transaction ID "${txRef}" has already been submitted (${duplicate.status}). Contact support if this is a separate transfer.`,
+        );
+      }
     }
 
     const request: BillingPaymentRequest = {
@@ -699,6 +738,9 @@ export async function createBillingRequest(params: {
       transactionRef: txRef,
       senderName,
       ...(params.senderPhone ? { senderPhone: sanitizeShortText(params.senderPhone, 40) } : {}),
+      ...(senderAccountLast4 ? { senderAccountLast4 } : {}),
+      ...(senderBank ? { senderBank } : {}),
+      ...(transactionAt ? { transactionAt } : {}),
       ...(params.note ? { note: sanitizeShortText(params.note, 400) } : {}),
       ...(params.proofKey ? { proofKey: sanitizeShortText(params.proofKey, 240) } : {}),
       ...(params.proofMimeType ? { proofMimeType: sanitizeShortText(params.proofMimeType, 80) } : {}),

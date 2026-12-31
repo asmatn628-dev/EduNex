@@ -34,6 +34,39 @@ let inFlightCheck: Promise<VersionCheckResult> | null = null;
 let lastCheckedAt = 0;
 let initialApiBaseline: AppVersionMeta | null = null;
 let refreshingNow = false;
+const activeSuspendReasons = new Map<string, number>();
+
+export function isVersionAutoRefreshSuspended(): boolean {
+  return activeSuspendReasons.size > 0;
+}
+
+/**
+ * Temporarily prevents automatic page reloads (e.g. while an OS file picker,
+ * receipt upload, or payment proof modal is open). Returns an idempotent
+ * release function with an optional grace delay after returning from a picker.
+ */
+export function suspendVersionAutoRefresh(reason: string): (graceMs?: number) => void {
+  const key = reason.trim() || 'default';
+  activeSuspendReasons.set(key, (activeSuspendReasons.get(key) || 0) + 1);
+  let released = false;
+  return (graceMs = 0) => {
+    if (released) return;
+    released = true;
+    const decrement = () => {
+      const next = (activeSuspendReasons.get(key) || 1) - 1;
+      if (next <= 0) {
+        activeSuspendReasons.delete(key);
+      } else {
+        activeSuspendReasons.set(key, next);
+      }
+    };
+    if (graceMs > 0 && typeof window !== 'undefined') {
+      window.setTimeout(decrement, graceMs);
+    } else {
+      decrement();
+    }
+  };
+}
 
 function buildVersionKey(meta: Partial<AppVersionMeta> | null | undefined): string {
   if (!meta) return '';
@@ -238,7 +271,7 @@ export async function checkForNewDeployment(options?: {
 
     if (apiVersion && hasVersionMismatch(apiVersion, 'api')) {
       const targetKey = buildVersionKey(apiVersion);
-      if (autoRefresh) {
+      if (autoRefresh && !isVersionAutoRefreshSuspended()) {
         await performHardRefresh(targetKey);
       }
       return {
@@ -251,7 +284,7 @@ export async function checkForNewDeployment(options?: {
 
     if (staticVersion && hasVersionMismatch(staticVersion, 'static')) {
       const targetKey = buildVersionKey(staticVersion);
-      if (autoRefresh) {
+      if (autoRefresh && !isVersionAutoRefreshSuspended()) {
         await performHardRefresh(targetKey);
       }
       return {

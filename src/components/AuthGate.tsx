@@ -18,8 +18,10 @@ import {
 } from 'lucide-react';
 import { signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
+import { useAntiBot } from '../hooks/useAntiBot';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useSystemBack } from '../hooks/useSystemBack';
+import { AntiBotFields } from './AntiBotFields';
 import type {
   Institute,
   ParentFamilyInstituteSummary,
@@ -263,6 +265,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [password, setPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginSuccessBanner, setLoginSuccessBanner] = useState<string | null>(null);
+  const loginAntiBot = useAntiBot('login', mode === 'login');
+  const forgotAntiBot = useAntiBot('forgot_password', mode === 'login');
+  const regOtpAntiBot = useAntiBot('register_otp', mode === 'create');
+  const registerAntiBot = useAntiBot('register', mode === 'create');
 
   // Forgot password state (available for both email and phone login)
   const [forgotOpen, setForgotOpen] = useState(false);
@@ -484,6 +490,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           identifier: cleaned,
           password,
           role: loginRole,
+          ...loginAntiBot.getPayload(),
         }),
       });
       const data = await res.json();
@@ -499,6 +506,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
+      loginAntiBot.resetAfterSubmit();
       setLoading(false);
     }
   };
@@ -518,7 +526,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleaned, role: loginRole }),
+        body: JSON.stringify({
+          email: cleaned,
+          role: loginRole,
+          ...forgotAntiBot.getPayload(),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -537,6 +549,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     } catch (err) {
       setForgotError(err instanceof Error ? err.message : 'Failed to send reset OTP.');
     } finally {
+      forgotAntiBot.resetAfterSubmit();
       setForgotSending(false);
     }
   };
@@ -830,6 +843,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           email: cleaned,
           adminName: newAdminName.trim() || undefined,
           instituteName: newInstName.trim() || undefined,
+          ...regOtpAntiBot.getPayload(),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -850,6 +864,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     } catch (err) {
       setRegOtpError(err instanceof Error ? err.message : 'Failed to send verification code.');
     } finally {
+      regOtpAntiBot.resetAfterSubmit();
       setRegOtpSending(false);
     }
   };
@@ -953,11 +968,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             email: cleanedEmail,
             password: newAdminPassword,
             firebaseIdToken,
+            ...registerAntiBot.getPayload(),
             ...(!googleProfile && regEmailVerificationToken
               ? { emailVerificationToken: regEmailVerificationToken }
               : {}),
           }),
         });
+        registerAntiBot.resetAfterSubmit();
         const data = await res.json().catch(() => ({}));
         return { res, data };
       };
@@ -1403,6 +1420,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
                     {forgotStage === 'email' && (
                       <form onSubmit={handleSendForgotOtp} className="space-y-4">
+                        <AntiBotFields
+                          fieldId="forgot-website-hp"
+                          honeypot={forgotAntiBot.honeypot}
+                          onHoneypotChange={forgotAntiBot.setHoneypot}
+                          onTurnstileToken={forgotAntiBot.setTurnstileToken}
+                          resetNonce={forgotAntiBot.turnstileResetNonce}
+                        />
                         <div>
                           <label
                             htmlFor="forgot-email"
@@ -1648,6 +1672,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 ) : (
                   /* Email or Phone + Password Credentials Form */
                   <form onSubmit={handlePasswordLogin} className="space-y-4">
+                    <AntiBotFields
+                      fieldId="login-website-hp"
+                      honeypot={loginAntiBot.honeypot}
+                      onHoneypotChange={loginAntiBot.setHoneypot}
+                      onTurnstileToken={loginAntiBot.setTurnstileToken}
+                      resetNonce={loginAntiBot.turnstileResetNonce}
+                    />
                     {loginSuccessBanner && (
                       <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 flex items-start gap-2.5 animate-popup-in">
                         <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
@@ -1782,6 +1813,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 onSubmit={handleCreateInstitute}
                 className="space-y-6 edunex-tab-enter"
               >
+                <AntiBotFields
+                  fieldId="register-website-hp"
+                  honeypot={registerAntiBot.honeypot}
+                  onHoneypotChange={(val) => {
+                    registerAntiBot.setHoneypot(val);
+                    regOtpAntiBot.setHoneypot(val);
+                  }}
+                  onTurnstileToken={(tok) => {
+                    registerAntiBot.setTurnstileToken(tok);
+                    regOtpAntiBot.setTurnstileToken(tok);
+                  }}
+                  resetNonce={registerAntiBot.turnstileResetNonce}
+                />
                 <div className="border-b border-[#E5DFD3] pb-4 flex flex-wrap items-end justify-between gap-4">
                   <div>
                     <p className="text-xs font-semibold text-[#1B4332]">

@@ -238,6 +238,70 @@ export function isPaymentAccountEnabled(
   return Boolean(acct && acct.enabled !== false);
 }
 
+export function isPaymentAccountAutoVerifyEnabled(
+  acct: Pick<PaymentAccountConfig, 'enabled' | 'autoVerify'> | null | undefined,
+): boolean {
+  return Boolean(acct && acct.enabled !== false && acct.autoVerify === true);
+}
+
+export const COMMON_SENDER_BANKS: readonly string[] = [
+  'JazzCash',
+  'EasyPaisa',
+  'SadaPay',
+  'NayaPay',
+  'Meezan Bank',
+  'HBL',
+  'UBL',
+  'MCB',
+  'Allied Bank',
+  'Bank Alfalah',
+  'Faysal Bank',
+  'Askari Bank',
+  'Bank of Punjab',
+  'Standard Chartered',
+  'HabibMetro',
+  'Raast',
+];
+
+export const AUTO_VERIFY_PENDING_MESSAGE =
+  'Auto-verifying within 2 minutes after submission. If it cannot be verified automatically, it will stay saved for Super Admin approval.';
+
+export function sanitizeLast4Digits(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\D/g, '').slice(-4);
+}
+
+export function validatePaymentSubmissionInput(input: {
+  proofKey?: string | null;
+  transactionRef?: string | null;
+  senderName?: string | null;
+  senderAccountLast4?: string | null;
+}): { ok: true; hasProof: boolean; hasDetails: boolean } | { ok: false; error: string } {
+  const hasProof = Boolean(input.proofKey && input.proofKey.trim());
+  const txRef = (input.transactionRef || '').trim();
+  const senderName = (input.senderName || '').trim();
+  const last4Raw = (input.senderAccountLast4 || '').trim();
+  const hasDetails = txRef.length >= 4 && senderName.length >= 2;
+
+  if (last4Raw && sanitizeLast4Digits(last4Raw).length !== 4) {
+    return { ok: false, error: 'Enter exactly the last 4 digits of the sender account number.' };
+  }
+  if (!hasProof && !hasDetails) {
+    return {
+      ok: false,
+      error:
+        'Attach a payment screenshot/PDF OR enter your Transaction ID (TID) and Sender Account Name.',
+    };
+  }
+  if (txRef.length > 0 && txRef.length < 4) {
+    return { ok: false, error: 'Transaction ID (TID) must be at least 4 characters.' };
+  }
+  if (senderName.length > 0 && senderName.length < 2) {
+    return { ok: false, error: 'Sender account name must be at least 2 characters.' };
+  }
+  return { ok: true, hasProof, hasDetails };
+}
+
 export function getEnabledPaymentAccounts(
   config: Pick<PlatformBillingConfig, 'paymentAccounts'>,
 ): PaymentAccountConfig[] {
@@ -285,6 +349,7 @@ export function normalizePaymentAccounts(raw: unknown): PaymentAccountConfig[] {
           ? found.instructions.trim()
           : fallback.instructions || '',
       enabled: found.enabled !== false,
+      autoVerify: found.autoVerify === true,
       ...(logoUrl ? { logoUrl } : {}),
     });
   }
@@ -321,6 +386,7 @@ export function normalizePaymentAccounts(raw: unknown): PaymentAccountConfig[] {
       iban: typeof bank.iban === 'string' ? bank.iban.trim() : '',
       instructions: typeof bank.instructions === 'string' ? bank.instructions.trim() : '',
       enabled: bank.enabled !== false,
+      autoVerify: bank.autoVerify === true,
       ...(logoUrl ? { logoUrl } : {}),
     });
   });

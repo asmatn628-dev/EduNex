@@ -70,6 +70,8 @@ export interface PaymentAccountConfig {
   iban?: string;
   instructions?: string;
   enabled?: boolean;
+  /** When enabled alongside server-side WaFlow configuration, screenshot proofs auto-verify within ~2 minutes. */
+  autoVerify?: boolean;
   logoUrl?: string;
 }
 
@@ -157,6 +159,12 @@ export interface BillingPaymentRequest {
   transactionRef: string;
   senderName: string;
   senderPhone?: string;
+  /** Last 4 digits of sender wallet/bank account number. */
+  senderAccountLast4?: string;
+  /** Sender bank or mobile wallet name. */
+  senderBank?: string;
+  /** Date and time when the sender made the transfer. */
+  transactionAt?: string;
   note?: string;
   proofKey?: string;
   proofMimeType?: string;

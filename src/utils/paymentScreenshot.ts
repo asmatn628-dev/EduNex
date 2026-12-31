@@ -126,12 +126,25 @@ export async function optimizePaymentScreenshot(file: File): Promise<File> {
   }
 
   return new Promise<File>((resolve) => {
-    const reader = new FileReader();
-    reader.onerror = () => resolve(file);
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => resolve(file);
-      img.onload = async () => {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      resolve(file);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    const cleanup = () => {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // Ignore revoke errors
+      }
+    };
+    img.onerror = () => {
+      cleanup();
+      resolve(file);
+    };
+    img.onload = async () => {
+      try {
         const { canvas, resized } = drawSourceToCanvas(
           img,
           img.naturalWidth || img.width,
@@ -146,9 +159,12 @@ export async function optimizePaymentScreenshot(file: File): Promise<File> {
           return;
         }
         resolve(await encodeCanvasToReceiptFile(canvas, file, resized, lowerType));
-      };
-      img.src = String(reader.result || '');
+      } catch {
+        resolve(file);
+      } finally {
+        cleanup();
+      }
     };
-    reader.readAsDataURL(file);
+    img.src = objectUrl;
   });
 }

@@ -65,6 +65,7 @@ interface InstituteSettingsModuleProps {
   onUserUpdated?: (updatedUser: SessionUser, newToken?: string) => void;
   onForceSync: () => void;
   initialSection?: 'general' | 'billing';
+  onSectionChange?: (section: 'general' | 'billing') => void;
   onSubscriptionSync?: (subscription: NonNullable<Institute['subscription']>) => void;
   onOpenSuperAdmin?: () => void;
 }
@@ -83,6 +84,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   onUserUpdated,
   onForceSync,
   initialSection = 'general',
+  onSectionChange,
   onSubscriptionSync,
   onOpenSuperAdmin,
 }) => {
@@ -90,6 +92,10 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   useEffect(() => {
     setSettingsSection(initialSection);
   }, [initialSection]);
+  const selectSettingsSection = (section: 'general' | 'billing') => {
+    setSettingsSection(section);
+    onSectionChange?.(section);
+  };
   const [showEditModal, setShowEditModal] = useState(false);
   const [name, setName] = useState(bundle.institute.name);
   const [instituteType, setInstituteType] = useState(bundle.institute.instituteType || 'School');
@@ -407,7 +413,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
           <div className="inline-flex rounded-xl bg-[#F3EFE6] p-1">
             <button
               type="button"
-              onClick={() => setSettingsSection('general')}
+              onClick={() => selectSettingsSection('general')}
               className={`whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
                 settingsSection === 'general'
                   ? 'bg-white text-[#1E293B] border border-[#E5DFD3]'
@@ -418,7 +424,7 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
             </button>
             <button
               type="button"
-              onClick={() => setSettingsSection('billing')}
+              onClick={() => selectSettingsSection('billing')}
               className={`whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] ${
                 settingsSection === 'billing'
                   ? 'bg-[#1B4332] text-[#FAF8F4]'

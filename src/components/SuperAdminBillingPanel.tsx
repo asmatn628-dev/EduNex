@@ -16,6 +16,7 @@ import {
   Upload,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { OwnerEmailsPanel } from './OwnerEmailsPanel';
 import { PaymentAccountLogo } from './PaymentAccountLogo';
@@ -38,6 +39,7 @@ import {
   getPaymentAccountId,
   isExpiredPaidPlan,
   isPaidPlanActive,
+  isPaymentAccountAutoVerifyEnabled,
   isPaymentAccountEnabled,
   isProDesignActive,
   MAX_BANK_ACCOUNTS,
@@ -73,6 +75,19 @@ function formatDateTime(iso: string | null | undefined): string {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+  });
+}
+
+function formatDateTimeWithClock(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-PK', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
   });
 }
 
@@ -935,10 +950,21 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                       </td>
                       <td className="px-4 py-3 text-[#1E293B]">
                         <div className="font-medium">{formatOrderLabel(req)}</div>
-                        <div className="text-[11px] text-[#526071]">Sender: {req.senderName}</div>
+                        {(req.senderName || req.senderBank || req.senderAccountLast4) && (
+                          <div className="text-[11px] text-[#526071]">
+                            {req.senderName ? `Sender: ${req.senderName}` : 'Sender'}
+                            {req.senderBank ? ` · ${req.senderBank}` : ''}
+                            {req.senderAccountLast4 ? ` · ••••${req.senderAccountLast4}` : ''}
+                          </div>
+                        )}
+                        {req.transactionAt && (
+                          <div className="text-[10px] font-mono text-[#526071] mt-0.5">
+                            Paid: {formatDateTimeWithClock(req.transactionAt)}
+                          </div>
+                        )}
                         {req.verificationStatus === 'pending' && req.status === 'pending' && (
                           <div className="text-[11px] text-amber-700 mt-0.5">
-                            WaFlow: Waiting for bank confirmation
+                            Auto-verifying (2-min window) · Saved for approval if delayed
                           </div>
                         )}
                         {req.status === 'pending' &&
@@ -971,7 +997,15 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                         <div className="font-medium text-[#1E293B]">
                           {req.paymentAccountLabel || req.paymentMethod}
                         </div>
-                        <div className="font-mono tabular-nums text-[#526071]">{req.transactionRef}</div>
+                        <div className="font-mono tabular-nums text-[#526071]">
+                          {req.transactionRef ? (
+                            req.transactionRef
+                          ) : (
+                            <span className="font-sans italic text-[11px] text-[#64748B]">
+                              Screenshot only
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap text-right font-mono font-bold tabular-nums text-[#1E293B]">
                         {formatPkr(req.quote.totalAmountPkr)}
@@ -1248,6 +1282,63 @@ export const SuperAdminBillingPanel: React.FC<SuperAdminBillingPanelProps> = ({
                         Hidden from schools until re-enabled.
                       </div>
                     )}
+
+                    {/* Auto-Verify Toggle */}
+                    {(() => {
+                      const autoVerifyOn = isPaymentAccountAutoVerifyEnabled(acct);
+                      return (
+                        <div
+                          className={`rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 ${
+                            autoVerifyOn
+                              ? 'border-[#1B4332]/25 bg-[#1B4332]/[0.05]'
+                              : 'border-[#E5DFD3] bg-white'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1E293B]">
+                              <Zap
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  autoVerifyOn ? 'text-[#1B4332]' : 'text-[#94A3B8]'
+                                }`}
+                              />
+                              <span>
+                                Auto-Verify:{' '}
+                                <span className={autoVerifyOn ? 'text-[#1B4332]' : 'text-[#526071]'}>
+                                  {autoVerifyOn ? 'On (~2 min)' : 'Off (Manual)'}
+                                </span>
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-[#526071] leading-snug mt-0.5">
+                              Automatically verifies screenshot payments within 2 minutes; otherwise keeps for Super Admin approval.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={acct.autoVerify === true}
+                            aria-label={`Toggle auto-verify for ${getPaymentAccountDisplayLabel(acct)}`}
+                            disabled={!isEnabled}
+                            onClick={() =>
+                              setConfigDraft((prev) => ({
+                                ...prev,
+                                paymentAccounts: prev.paymentAccounts.map((item, i) =>
+                                  i === idx ? { ...item, autoVerify: !(item.autoVerify === true) } : item,
+                                ),
+                              }))
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/40 disabled:cursor-not-allowed disabled:opacity-50 ${
+                              autoVerifyOn ? 'bg-[#1B4332]' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                autoVerifyOn ? 'translate-x-4' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      );
+                    })()}
 
                     {/* Logo Upload & URL */}
                     <div className="rounded-lg border border-[#E5DFD3] bg-white p-2.5 space-y-2">

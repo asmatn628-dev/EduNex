@@ -155,6 +155,7 @@ import {
   getBillingStateSnapshot,
   getOwnerInstituteDetails,
   getPlatformBillingConfig,
+  isAccountAutoVerifyEnabled,
   isSuperAdminEmail,
   listBillingRequests,
   overrideInstituteSubscription,
@@ -172,7 +173,15 @@ import {
   verifyWaFlowSignature,
 } from './server/waflow.ts';
 import {
+  type AntiBotAction,
+  createAntiBotChallengeToken,
+  getAntiBotPublicConfig,
+  isValidAntiBotAction,
+  verifyAntiBotRequest,
+} from './server/antibot.ts';
+import {
   addDaysIso,
+  AUTO_VERIFY_PENDING_MESSAGE,
   getEffectiveStudentLimit,
   getSubscriptionAccessState,
   isExpiredPaidPlan,
@@ -733,11 +742,13 @@ function createRateLimiter(options: {
   max: number;
   message: string;
   keyFn?: (req: AuthedRequest) => string;
+  maxEntries?: number;
 }) {
   const buckets = new Map<string, RateBucket>();
+  const maxEntries = options.maxEntries ?? 10_000;
   return (req: AuthedRequest, res: Response, next: NextFunction) => {
     const now = Date.now();
-    if (buckets.size > 2000) {
+    if (buckets.size >= 2000) {
       for (const [k, v] of buckets) {
         if (v.resetAt <= now) buckets.delete(k);
       }
@@ -745,6 +756,15 @@ function createRateLimiter(options: {
     const key = options.keyFn ? options.keyFn(req) : getClientIp(req);
     const existing = buckets.get(key);
     if (!existing || existing.resetAt <= now) {
+      if (!existing && buckets.size >= maxEntries) {
+        const overflow = buckets.size - maxEntries + 1;
+        let removed = 0;
+        for (const k of buckets.keys()) {
+          buckets.delete(k);
+          removed += 1;
+          if (removed >= overflow) break;
+        }
+      }
       buckets.set(key, { count: 1, resetAt: now + options.windowMs });
       next();
       return;
@@ -770,6 +790,11 @@ export function createApiApp() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    }
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
     if (process.env.NODE_ENV === 'production' && isHttps) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -777,6 +802,9 @@ export function createApiApp() {
     if (
       req.path.startsWith('/api/institute') ||
       req.path.startsWith('/api/auth') ||
+      req.path.startsWith('/api/billing') ||
+      req.path.startsWith('/api/super-admin') ||
+      req.path.startsWith('/api/antibot') ||
       req.path === '/api/attendance'
     ) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -911,11 +939,66 @@ export function createApiApp() {
     message: 'Too many password reset attempts. Please wait a few minutes and try again.',
     keyFn: (req) => `forgot-reset:${getClientIp(req)}`,
   });
+  const healthLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 60,
+    message: 'Too many health checks. Please slow down.',
+    keyFn: (req) => `health:${getClientIp(req)}`,
+  });
+  const publicInstitutesLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 60,
+    message: 'Too many directory requests. Please wait a moment and try again.',
+    keyFn: (req) => `pub-inst:${getClientIp(req)}`,
+  });
+  const billingCatalogLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 90,
+    message: 'Too many pricing catalog requests. Please wait a moment and try again.',
+    keyFn: (req) => `bill-cat:${getClientIp(req)}`,
+  });
+  const billingRequestLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    message: 'Too many payment submissions. Please wait a few minutes before trying again.',
+    keyFn: (req) => `bill-req:${(req as AuthedRequest).authUser?.id || getClientIp(req)}`,
+  });
+  const storageUploadLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 40,
+    message: 'Too many file uploads. Please wait a few minutes before uploading again.',
+    keyFn: (req) => `upload:${(req as AuthedRequest).authUser?.id || getClientIp(req)}`,
+  });
+  const antibotChallengeLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 40,
+    message: 'Too many verification token requests. Please wait a moment.',
+    keyFn: (req) => `ab-ch:${getClientIp(req)}`,
+  });
   const otpChallengeStore: OtpChallengeStore = {
     get: getOtpChallengeRecord,
     set: saveOtpChallengeRecord,
     delete: deleteOtpChallengeRecord,
   };
+
+  async function enforceAntiBot(
+    req: express.Request,
+    res: Response,
+    action: AntiBotAction,
+  ): Promise<boolean> {
+    const check = await verifyAntiBotRequest({
+      action,
+      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+      userAgent: req.headers['user-agent'],
+      remoteIp: getClientIp(req),
+      secrets: VERIFY_SESSION_SECRETS,
+    });
+    if (!check.ok) {
+      res.status(check.status).json({ error: check.error, code: check.code });
+      return false;
+    }
+    return true;
+  }
 
   const defaultJsonParser = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
@@ -937,6 +1020,22 @@ export function createApiApp() {
     limits: { fileSize: getR2Config().maxFileSizeBytes },
   });
 
+  app.get('/api/antibot/challenge', antibotChallengeLimiter, (req, res) => {
+    const rawAction = String(req.query.action || 'login').trim();
+    if (!isValidAntiBotAction(rawAction)) {
+      res.status(400).json({ error: 'Invalid anti-bot action.' });
+      return;
+    }
+    const token = createAntiBotChallengeToken({
+      action: rawAction,
+      secret: SESSION_SECRET,
+    });
+    res.json({
+      token,
+      ...getAntiBotPublicConfig(),
+    });
+  });
+
   app.get('/api/version', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
@@ -946,13 +1045,12 @@ export function createApiApp() {
     res.json(info);
   });
 
-  app.get('/api/health', async (_req, res) => {
+  app.get('/api/health', healthLimiter, async (_req, res) => {
     const status = await getCloudStorageStatus();
     res.json({
       ok: true,
       r2Configured: status.r2Configured,
       r2Reachable: status.r2Reachable,
-      ...(status.r2Error ? { r2Error: status.r2Error } : {}),
       r2Mode: status.r2Reachable ? 'r2-worker' : status.r2Configured ? 'r2-error' : 'local-fallback',
       persistenceMode: status.persistenceMode,
       firestoreReachable: status.firestoreReachable,
@@ -960,8 +1058,8 @@ export function createApiApp() {
     });
   });
 
-  // Public institute directory (capped query, names & join codes only, zero PII)
-  app.get('/api/auth/institutes', async (_req, res) => {
+  // Public institute directory (rate-limited, capped query, names & join codes only, zero PII)
+  app.get('/api/auth/institutes', publicInstitutesLimiter, async (_req, res) => {
     const list = await listPublicInstitutes(25);
     res.json({
       institutes: list.map((b) => ({
@@ -1024,6 +1122,7 @@ export function createApiApp() {
 
   // Campus Registration Email OTP: Step 1 — send 6-digit verification code via Resend
   app.post('/api/auth/register-otp/send', registerOtpSendLimiter, async (req, res) => {
+    if (!(await enforceAntiBot(req, res, 'register_otp'))) return;
     const email = normalizeEmail(req.body?.email);
     const recipientName =
       typeof req.body?.adminName === 'string' ? req.body.adminName.trim().slice(0, 80) : undefined;
@@ -1153,6 +1252,7 @@ export function createApiApp() {
 
   // Register a brand-new school / academy / institute + founding Principal / Admin
   app.post('/api/auth/register-institute', registerLimiter, async (req, res) => {
+    if (!(await enforceAntiBot(req, res, 'register'))) return;
     const {
       instituteName,
       instituteType,
@@ -1368,6 +1468,7 @@ export function createApiApp() {
 
   // O(1) Email or Phone + Password login
   app.post('/api/auth/login', loginLimiter, async (req, res) => {
+    if (!(await enforceAntiBot(req, res, 'login'))) return;
     const { instituteId, identifier, email, password, role } = req.body || {};
     const rawIdentifier = String(identifier ?? email ?? '').trim();
     if (!rawIdentifier || typeof password !== 'string' || !password) {
@@ -1485,6 +1586,7 @@ export function createApiApp() {
 
   // Forgot Password: Step 1 — verify email exists and send 6-digit OTP via Resend
   app.post('/api/auth/forgot-password/send', forgotPasswordSendLimiter, async (req, res) => {
+    if (!(await enforceAntiBot(req, res, 'forgot_password'))) return;
     const email = normalizeEmail(req.body?.email);
     const rawRole = req.body?.role;
     const scopeByRole =
@@ -3302,6 +3404,7 @@ export function createApiApp() {
 
   // Web Push Notifications Status & Device Subscription Endpoints
   const resolvePushScope = (
+    req: AuthedRequest,
     user: StoredUser,
     requestedScope: unknown
   ): { ok: true; isOwnerScope: boolean } | { ok: false; status: number; error: string } => {
@@ -3310,8 +3413,8 @@ export function createApiApp() {
     }
     const raw = typeof requestedScope === 'string' ? requestedScope.trim().toLowerCase() : '';
     if (raw === 'owner') {
-      if (!isSuperAdminEmail(user.email)) {
-        return { ok: false, status: 403, error: 'Super admin privileges required for owner alert scope.' };
+      if (!isVerifiedSuperAdminRequest(user, req.authTokenPayload)) {
+        return { ok: false, status: 403, error: 'Verified Super admin sign-in required for owner alert scope.' };
       }
       return { ok: true, isOwnerScope: true };
     }
@@ -3320,7 +3423,7 @@ export function createApiApp() {
 
   app.get('/api/notifications/status', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const scopeRes = resolvePushScope(user, req.query.scope);
+    const scopeRes = resolvePushScope(req, user, req.query.scope);
     if (!scopeRes.ok) {
       res.status(scopeRes.status).json({ error: scopeRes.error });
       return;
@@ -3345,7 +3448,7 @@ export function createApiApp() {
 
   app.post('/api/notifications/subscribe', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const scopeRes = resolvePushScope(user, req.body?.scope);
+    const scopeRes = resolvePushScope(req, user, req.body?.scope);
     if (!scopeRes.ok) {
       res.status(scopeRes.status).json({ error: scopeRes.error });
       return;
@@ -3413,7 +3516,7 @@ export function createApiApp() {
 
   app.post('/api/notifications/unsubscribe', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const scopeRes = resolvePushScope(user, req.body?.scope);
+    const scopeRes = resolvePushScope(req, user, req.body?.scope);
     if (!scopeRes.ok) {
       res.status(scopeRes.status).json({ error: scopeRes.error });
       return;
@@ -3440,7 +3543,7 @@ export function createApiApp() {
     testPushLimiter,
     async (req: AuthedRequest, res) => {
       const user = req.authUser!;
-      const scopeRes = resolvePushScope(user, req.body?.scope);
+      const scopeRes = resolvePushScope(req, user, req.body?.scope);
       if (!scopeRes.ok) {
         res.status(scopeRes.status).json({ error: scopeRes.error });
         return;
@@ -3511,7 +3614,7 @@ export function createApiApp() {
     });
   });
 
-  app.post('/api/storage/upload', requireAuth, upload.single('file'), async (req: AuthedRequest, res) => {
+  app.post('/api/storage/upload', requireAuth, storageUploadLimiter, upload.single('file'), async (req: AuthedRequest, res) => {
     try {
       const user = req.authUser!;
       if (user.role !== 'admin' && user.role !== 'teacher') {
@@ -3791,7 +3894,10 @@ export function createApiApp() {
     '/api/esheet/public/:subject/download',
     publicEsheetLimiter,
     express.json({ limit: '4mb' }),
-    (req, res) => void handlePublicEsheetRender(req, res, { allowDefaultNameFallback: false, disposition: 'attachment' })
+    async (req, res) => {
+      if (!(await enforceAntiBot(req, res, 'esheet'))) return;
+      await handlePublicEsheetRender(req, res, { allowDefaultNameFallback: false, disposition: 'attachment' });
+    }
   );
 
   app.post(
@@ -4045,14 +4151,15 @@ export function createApiApp() {
   );
 
   // ── Subscription Plans, Add-Ons & Manual PKR Billing ────────────────────────
-  app.get('/api/billing/catalog', async (req, res) => {
+  app.get('/api/billing/catalog', billingCatalogLimiter, async (req, res) => {
     try {
       const config = await getPlatformBillingConfig();
+      const { updatedBy: _omitOwnerEmail, ...publicConfig } = config;
       if (req.query.compact === '1') {
-        res.json({ c: packBillingConfig(config) });
+        res.json({ c: packBillingConfig(publicConfig) });
         return;
       }
-      res.json({ config });
+      res.json({ config: publicConfig });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to load billing catalog.',
@@ -4127,7 +4234,7 @@ export function createApiApp() {
     }
   });
 
-  app.post('/api/billing/requests', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/billing/requests', requireAuth, billingRequestLimiter, async (req: AuthedRequest, res) => {
     try {
       const user = req.authUser!;
       if (user.role !== 'admin') {
@@ -4190,6 +4297,9 @@ export function createApiApp() {
       const txRaw = body.t ?? body.transactionRef;
       const rnRaw = body.rn ?? body.senderName;
       const rpRaw = body.rp ?? body.senderPhone;
+      const l4Raw = body.l4 ?? body.senderAccountLast4;
+      const sbkRaw = body.sbk ?? body.senderBank;
+      const taRaw = body.ta ?? body.transactionAt;
       const nRaw = body.n ?? body.note;
       const pmRaw = body.pm ?? body.proofMimeType;
       const pfRaw = body.pf ?? body.proofFileName;
@@ -4213,11 +4323,21 @@ export function createApiApp() {
         transactionRef: typeof txRaw === 'string' ? txRaw : '',
         senderName: typeof rnRaw === 'string' ? rnRaw : '',
         senderPhone: typeof rpRaw === 'string' ? rpRaw : undefined,
+        senderAccountLast4: typeof l4Raw === 'string' ? l4Raw : undefined,
+        senderBank: typeof sbkRaw === 'string' ? sbkRaw : undefined,
+        transactionAt: typeof taRaw === 'string' ? taRaw : undefined,
         note: typeof nRaw === 'string' ? nRaw : undefined,
         proofKey,
         proofMimeType: typeof pmRaw === 'string' ? pmRaw : undefined,
         proofFileName: typeof pfRaw === 'string' ? pfRaw : undefined,
       });
+
+      const billingCfg = await getPlatformBillingConfig();
+      const autoVerifyEnabled = isAccountAutoVerifyEnabled(
+        billingCfg,
+        request.paymentMethod,
+        request.paymentAccountId,
+      );
 
       let finalRequest = request;
       let activatedSubscription = null;
@@ -4231,7 +4351,7 @@ export function createApiApp() {
           mimeCandidate === 'image/jpg' ||
           mimeCandidate === 'image/png');
 
-      if (isImageProof && request.proofKey && getWaFlowConfig().configured) {
+      if (autoVerifyEnabled && isImageProof && request.proofKey && getWaFlowConfig().configured) {
         try {
           const proofObj = await fetchInstituteObject({
             instituteId: user.instituteId,
@@ -4250,22 +4370,26 @@ export function createApiApp() {
               phone: (request.senderPhone || user.phone || '').trim(),
               callbackUrl: resolveWaFlowCallbackUrl(req),
             });
+            const resolvedMessage =
+              wf.result.action === 'pending'
+                ? AUTO_VERIFY_PENDING_MESSAGE
+                : wf.result.message;
             const applied = await applyWaFlowVerificationResult({
               orderId: request.id,
               action: wf.result.action,
               verificationStatus: wf.result.verificationStatus,
-              message: wf.result.message,
+              message: resolvedMessage,
               reportedAmount: wf.result.reportedAmount,
             });
             finalRequest = applied.request;
             activatedSubscription = applied.subscription;
-            verificationMessage = applied.request.verificationReason || wf.result.message;
+            verificationMessage = applied.request.verificationReason || resolvedMessage;
           }
         } catch (wfErr) {
           const fallbackMsg =
             wfErr instanceof Error
-              ? wfErr.message
-              : 'Automatic verification unavailable; held for manual review.';
+              ? `${wfErr.message} Saved for Super Admin approval.`
+              : 'Automatic verification unavailable; saved for Super Admin approval.';
           const applied = await applyWaFlowVerificationResult({
             orderId: request.id,
             action: 'manual_review',
@@ -4275,11 +4399,21 @@ export function createApiApp() {
           if (applied) finalRequest = applied.request;
           verificationMessage = fallbackMsg;
         }
+      } else if (autoVerifyEnabled) {
+        const applied = await applyWaFlowVerificationResult({
+          orderId: request.id,
+          action: 'pending',
+          verificationStatus: 'pending',
+          message: AUTO_VERIFY_PENDING_MESSAGE,
+        }).catch(() => null);
+        if (applied) finalRequest = applied.request;
+        verificationMessage = AUTO_VERIFY_PENDING_MESSAGE;
       }
 
       if (compactMode) {
         res.status(201).json({
           r: packBillingRequest(finalRequest),
+          av: autoVerifyEnabled ? 1 : 0,
           ...(activatedSubscription ? { s: packSubscription(activatedSubscription) } : {}),
           ...(verificationMessage ? { vm: verificationMessage } : {}),
         });
@@ -4288,6 +4422,7 @@ export function createApiApp() {
 
       res.status(201).json({
         request: finalRequest,
+        autoVerifyEnabled,
         ...(activatedSubscription ? { subscription: activatedSubscription } : {}),
         ...(verificationMessage ? { verificationMessage } : {}),
         requests: await listBillingRequests({ instituteId: user.instituteId }),
@@ -4323,7 +4458,7 @@ export function createApiApp() {
           res.status(404).json({ error: 'Payment request not found.' });
           return;
         }
-        const owner = isSuperAdminEmail(user.email);
+        const owner = isVerifiedSuperAdminRequest(user, req.authTokenPayload);
         if (!owner && (user.role !== 'admin' || existing.instituteId !== user.instituteId)) {
           res.status(403).json({ error: 'Only institute admins or platform owners can check payment status.' });
           return;
