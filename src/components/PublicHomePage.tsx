@@ -236,10 +236,10 @@ const PORTAL_ROLES: Array<{
   {
     id: 'admin',
     title: 'Admin & Principal',
-    subtitle: 'Full campus oversight across one or multiple institutes.',
+    subtitle: 'Full campus oversight to institute.',
     icon: ShieldCheck,
     points: [
-      'Secure administrator access with multi-campus oversight',
+      'Secure administrator access for campus oversight',
       'Configure classes, sections, default fees, and PDF templates',
       'Monitor audit logs, billing plans, and staff permissions',
     ],

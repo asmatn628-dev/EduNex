@@ -357,7 +357,7 @@ interface PublicFooterProps {
 }
 
 export const PublicSiteFooter: React.FC<PublicFooterProps> = ({ onNavigate, onOpenEsheets }) => {
-  const year = new Date().getFullYear();
+  const year = Math.max(2027, new Date().getFullYear());
   return (
     <footer className="border-t border-[#E5DFD3] bg-[#FFFFFF] text-[#526071]">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-12 grid grid-cols-1 md:grid-cols-12 gap-8">
@@ -468,7 +468,6 @@ export const PublicSiteFooter: React.FC<PublicFooterProps> = ({ onNavigate, onOp
       <div className="border-t border-[#E5DFD3] bg-[#FAF8F4]">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#526071]">
           <span>&copy; {year} EduNex. All rights reserved.</span>
-          <span>Isolated multi-institute workspaces · Role-scoped security</span>
         </div>
       </div>
     </footer>
@@ -482,7 +481,7 @@ interface PublicInfoPageProps {
   isOnline?: boolean;
 }
 
-const LAST_UPDATED = 'December 2026';
+const LAST_UPDATED = 'January 2027';
 
 interface InfoSection {
   heading: string;

@@ -2339,8 +2339,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             )}
           </div>
 
-          <div className="mt-8 pt-4 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3 text-xs text-[#526071]">
-            <span>Isolated multi-institute workspaces · Offline Sync</span>
+          <div className="mt-8 pt-4 border-t border-[#E5DFD3] flex flex-wrap items-center justify-end gap-3 text-xs text-[#526071]">
             <WhatsAppSupportButton
               variant="subtle"
               size="sm"
