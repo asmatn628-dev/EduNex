@@ -1276,6 +1276,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
       const summary = computeStudentGpaSummary(stuGrades);
       return {
         student: stu,
+        rollNo: stu.rollNo || '',
         admissionNo: stu.admissionNo,
         studentName: stu.fullName,
         assessmentsCount: stuGrades.length,
@@ -1583,6 +1584,7 @@ export const GradesAndHomeworkModule: React.FC<GradesAndHomeworkModuleProps> = (
                     const stu = bundle.students.find((s) => s.id === g.studentId);
                     const cls = bundle.classes.find((c) => c.id === g.classId);
                     return {
+                      rollNo: stu?.rollNo || '',
                       studentName: stu?.fullName || 'Student',
                       classLabel: cls?.name || stu?.section || '—',
                       subject: g.subject,

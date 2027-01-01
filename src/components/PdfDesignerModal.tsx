@@ -14,6 +14,7 @@ import {
   applyPaletteToSettings,
   normalizeHex,
 } from '../types/pdfTheme';
+import { PDF_STUDENT_SORT_OPTIONS, getPdfSortLabel, sortPdfRows } from '../utils/pdfSorting';
 import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
 import { getFeatureUnavailableMessage } from '../utils/billing';
 import { useAnimatedPresence, useBodyScrollLock } from '../hooks/useAnimatedPresence';
@@ -83,6 +84,23 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
             showHeaderDate: draft.showHeaderDate,
             showPageNumbers: draft.showPageNumbers,
             showSignatures: draft.showSignatures,
+            studentSortBy: draft.studentSortBy,
+            showHeaderSubtitle: draft.showHeaderSubtitle,
+            showHeaderMeta: draft.showHeaderMeta,
+            showSummaryCards: draft.showSummaryCards,
+            showFooterText: draft.showFooterText,
+            showStudentPhoto: draft.showStudentPhoto,
+            showRollColumn: draft.showRollColumn,
+            showAdmissionNoColumn: draft.showAdmissionNoColumn,
+            showClassColumn: draft.showClassColumn,
+            showGuardianColumn: draft.showGuardianColumn,
+            showPhoneColumn: draft.showPhoneColumn,
+            showBloodGroupColumn: draft.showBloodGroupColumn,
+            showSubjectScores: draft.showSubjectScores,
+            showGradeColumn: draft.showGradeColumn,
+            showGpaColumn: draft.showGpaColumn,
+            showStandingColumn: draft.showStandingColumn,
+            showRemarksColumn: draft.showRemarksColumn,
             density: 'comfortable',
             multiColorRibbon: false,
             showCornerShapes: false,
@@ -95,6 +113,20 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
           },
     [draft]
   );
+
+  const previewReportRows = useMemo(() => {
+    const sample = [
+      { pos: '1st', roll: '04', name: 'Zainab Noor', score: 94, pct: '94%', grade: 'A+', status: 'PASS', fail: false },
+      { pos: '2nd', roll: '01', name: 'Ayaan Tariq', score: 88, pct: '88%', grade: 'A', status: 'PASS', fail: false },
+      { pos: '3rd', roll: '03', name: 'Hamza Ali', score: 78, pct: '78%', grade: 'B+', status: 'PASS', fail: false },
+      { pos: '4th', roll: '02', name: 'Sara Siddiqui', score: 42, pct: '42%', grade: 'F', status: 'FAIL', fail: true },
+    ];
+    return sortPdfRows(sample, effective.studentSortBy, {
+      getRoll: (r) => r.roll,
+      getScore: (r) => r.score,
+      getName: (r) => r.name,
+    });
+  }, [effective.studentSortBy]);
 
   const initials = useMemo(() => {
     const parts = (instituteName || 'EN').split(/\s+/).filter(Boolean).slice(0, 2);
@@ -403,6 +435,199 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
               )}
             </div>
 
+            {/* Customize Sorting & Content (works in BOTH Standard & Pro modes) */}
+            <div className="rounded-xl border border-[#E5DFD3] bg-white p-3.5 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[#1E293B]">
+                    Sort Order &amp; What to Include
+                  </div>
+                  <div className="text-[11px] text-[#526071]">
+                    Works in Standard &amp; Pro PDFs · Choose exactly which sections and columns appear
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        showHeaderSubtitle: true,
+                        showHeaderMeta: true,
+                        showSummaryCards: true,
+                        showHeaderDate: true,
+                        showSignatures: true,
+                        showFooterText: true,
+                        showPageNumbers: true,
+                        showStudentPhoto: true,
+                        showRollColumn: true,
+                        showAdmissionNoColumn: true,
+                        showClassColumn: true,
+                        showGuardianColumn: true,
+                        showPhoneColumn: true,
+                        showBloodGroupColumn: true,
+                        showSubjectScores: true,
+                        showGradeColumn: true,
+                        showGpaColumn: true,
+                        showStandingColumn: true,
+                        showRemarksColumn: true,
+                      }))
+                    }
+                    className="text-[#1B4332] hover:underline whitespace-nowrap cursor-pointer"
+                  >
+                    Show All
+                  </button>
+                  <span className="text-[#CBD5E1]">·</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        showHeaderSubtitle: false,
+                        showHeaderMeta: false,
+                        showSummaryCards: false,
+                        showHeaderDate: true,
+                        showSignatures: false,
+                        showFooterText: false,
+                        showPageNumbers: true,
+                        showStudentPhoto: false,
+                        showRollColumn: true,
+                        showAdmissionNoColumn: false,
+                        showClassColumn: false,
+                        showGuardianColumn: false,
+                        showPhoneColumn: false,
+                        showBloodGroupColumn: false,
+                        showSubjectScores: true,
+                        showGradeColumn: true,
+                        showGpaColumn: false,
+                        showStandingColumn: false,
+                        showRemarksColumn: false,
+                      }))
+                    }
+                    className="text-[#526071] hover:text-[#1E293B] hover:underline whitespace-nowrap cursor-pointer"
+                  >
+                    Minimal
+                  </button>
+                </div>
+              </div>
+
+              {/* Student Row Sorting */}
+              <div className="space-y-1.5">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#526071]">
+                  Sort Students By
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {PDF_STUDENT_SORT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDraft((prev) => ({ ...prev, studentSortBy: opt.id }))}
+                      className={`rounded-lg border px-2 py-2 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                        draft.studentSortBy === opt.id
+                          ? 'border-[#1B4332] bg-[#1B4332] text-[#FAF8F4]'
+                          : 'border-[#E5DFD3] bg-[#FAF8F4] text-[#1E293B] hover:border-[#1B4332]/50'
+                      }`}
+                      title={opt.description}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10.5px] text-[#526071]">
+                  {PDF_STUDENT_SORT_OPTIONS.find((o) => o.id === draft.studentSortBy)?.description}
+                </p>
+              </div>
+
+              {/* Header, Summary & Footer */}
+              <div className="space-y-1.5 pt-2 border-t border-[#F0EAE0]">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#526071]">
+                  Header, Summary &amp; Footer
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+                  {(
+                    [
+                      { key: 'showHeaderSubtitle', label: 'Subtitle' },
+                      { key: 'showHeaderMeta', label: 'Meta Line' },
+                      { key: 'showSummaryCards', label: 'Summary Box' },
+                      { key: 'showHeaderDate', label: 'Issue Date' },
+                      { key: 'showSignatures', label: 'Signatures' },
+                      { key: 'showFooterText', label: 'Footer Text' },
+                      { key: 'showPageNumbers', label: 'Page Numbers' },
+                      { key: 'showStudentPhoto', label: 'Student Photo' },
+                    ] as const
+                  ).map((item) => (
+                    <label
+                      key={item.key}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 cursor-pointer transition-colors ${
+                        draft[item.key]
+                          ? 'border-[#1B4332]/40 bg-[#FAF8F4] text-[#1E293B]'
+                          : 'border-[#E5DFD3] bg-white text-[#64748B]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draft[item.key]}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            [item.key]: e.target.checked,
+                          }))
+                        }
+                        className="accent-[#1B4332]"
+                      />
+                      <span className="font-medium truncate">{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Table Columns & Fields */}
+              <div className="space-y-1.5 pt-2 border-t border-[#F0EAE0]">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#526071]">
+                  Table Columns &amp; Student Fields
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
+                  {(
+                    [
+                      { key: 'showRollColumn', label: 'Roll No' },
+                      { key: 'showAdmissionNoColumn', label: 'Admission No' },
+                      { key: 'showClassColumn', label: 'Class / Section' },
+                      { key: 'showGuardianColumn', label: 'Parent / Guardian' },
+                      { key: 'showPhoneColumn', label: 'Phone Numbers' },
+                      { key: 'showBloodGroupColumn', label: 'Blood Group' },
+                      { key: 'showSubjectScores', label: 'Subject Scores' },
+                      { key: 'showGradeColumn', label: 'Letter Grade' },
+                      { key: 'showGpaColumn', label: 'GPA' },
+                      { key: 'showStandingColumn', label: 'Standing / Status' },
+                      { key: 'showRemarksColumn', label: 'Remarks / Notes' },
+                    ] as const
+                  ).map((item) => (
+                    <label
+                      key={item.key}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 cursor-pointer transition-colors ${
+                        draft[item.key]
+                          ? 'border-[#1B4332]/40 bg-[#FAF8F4] text-[#1E293B]'
+                          : 'border-[#E5DFD3] bg-white text-[#64748B]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draft[item.key]}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            [item.key]: e.target.checked,
+                          }))
+                        }
+                        className="accent-[#1B4332]"
+                      />
+                      <span className="font-medium truncate">{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {/* Multi-Color Palettes */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
@@ -688,38 +913,38 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
               </div>
             </div>
 
-            {/* Toggles */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-              {(
-                [
-                  { key: 'multiColorRibbon', label: 'Multi-Color Ribbon' },
-                  { key: 'showCornerShapes', label: 'Accent Shapes' },
-                  { key: 'stripedRows', label: 'Striped Table Rows' },
-                  { key: 'showSignatures', label: 'Signature Lines' },
-                  { key: 'showHeaderDate', label: 'Issue Date' },
-                  { key: 'showPageNumbers', label: 'Page Numbers' },
-                  { key: 'showWatermark', label: 'Watermark' },
-                ] as const
-              ).map((item) => (
-                <label
-                  key={item.key}
-                  className="flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={draft[item.key]}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        mode: 'pro',
-                        [item.key]: e.target.checked,
-                      }))
-                    }
-                    className="accent-[#1B4332]"
-                  />
-                  <span className="font-medium text-[#1E293B] truncate">{item.label}</span>
-                </label>
-              ))}
+            {/* Pro Styling Effects */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#526071]">Pro Visual Effects</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                {(
+                  [
+                    { key: 'multiColorRibbon', label: 'Color Ribbon' },
+                    { key: 'showCornerShapes', label: 'Accent Shapes' },
+                    { key: 'stripedRows', label: 'Striped Rows' },
+                    { key: 'showWatermark', label: 'Watermark' },
+                  ] as const
+                ).map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={draft[item.key]}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          mode: 'pro',
+                          [item.key]: e.target.checked,
+                        }))
+                      }
+                      className="accent-[#1B4332]"
+                    />
+                    <span className="font-medium text-[#1E293B] truncate">{item.label}</span>
+                  </label>
+                ))}
+              </div>
             </div>
 
             {draft.showWatermark && draft.mode === 'pro' && (
@@ -746,7 +971,7 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#1E293B]">Live PDF Preview</span>
               <span className="text-[11px] font-medium text-[#526071]">
-                {draft.mode === 'pro' ? 'Pro Design Active' : 'Ink-Friendly Standard'}
+                {draft.mode === 'pro' ? 'Pro Design' : 'Standard'} · Sort: {getPdfSortLabel(effective.studentSortBy)}
               </span>
             </div>
 
@@ -805,13 +1030,20 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                         <div className="text-[13px] font-bold text-[#0F172A] leading-tight truncate">
                           {instituteName}
                         </div>
-                        <div className="text-[9px] text-[#526071] mt-0.5 truncate">
-                          {previewDoc === 'receipt'
-                            ? 'Official Fee Payment Receipt'
-                            : previewDoc === 'slip'
-                              ? 'Examination Roll Number Slip'
-                              : contextTitle || 'Academic Summary Report'}
-                        </div>
+                        {effective.showHeaderSubtitle && (
+                          <div className="text-[9px] text-[#526071] mt-0.5 truncate">
+                            {previewDoc === 'receipt'
+                              ? 'Official Fee Payment Receipt'
+                              : previewDoc === 'slip'
+                                ? 'Examination Roll Number Slip'
+                                : contextTitle || 'Academic Summary Report'}
+                          </div>
+                        )}
+                        {effective.showHeaderMeta && (
+                          <div className="text-[7.5px] text-[#64748B] mt-0.5 truncate">
+                            Session 2026–27 · Sorted by {getPdfSortLabel(effective.studentSortBy)}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="text-right shrink-0">
@@ -847,9 +1079,11 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                         <div className="text-sm font-bold truncate" style={{ color: effective.primaryColor }}>
                           {instituteName}
                         </div>
-                        <div className="text-[10px] text-[#526071] mt-0.5 truncate">
-                          {effective.customHeaderTagline || contextTitle || 'Official Academic Document'}
-                        </div>
+                        {effective.showHeaderSubtitle && (
+                          <div className="text-[10px] text-[#526071] mt-0.5 truncate">
+                            {effective.customHeaderTagline || contextTitle || 'Official Academic Document'}
+                          </div>
+                        )}
                       </div>
                     </div>
                     {effective.headerBadgeText.trim() && (
@@ -879,9 +1113,11 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                       {renderPreviewLogo(previewLogoPx, false)}
                       <div className="min-w-0">
                         <div className="text-sm font-bold leading-tight truncate">{instituteName}</div>
-                        <div className="text-[10px] opacity-85 mt-1 truncate">
-                          {effective.customHeaderTagline || contextTitle || 'Official Academic Document'}
-                        </div>
+                        {effective.showHeaderSubtitle && (
+                          <div className="text-[10px] opacity-85 mt-1 truncate">
+                            {effective.customHeaderTagline || contextTitle || 'Official Academic Document'}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="w-1.5" style={{ backgroundColor: effective.accentColor }} />
@@ -942,9 +1178,11 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                         {renderPreviewLogo(previewLogoPx, false)}
                         <div className="min-w-0">
                           <div className="text-sm font-bold leading-tight truncate">{instituteName}</div>
-                          <div className="text-[10px] opacity-85 mt-1 truncate">
-                            {effective.customHeaderTagline || contextTitle || 'Official Academic Document'}
-                          </div>
+                          {effective.showHeaderSubtitle && (
+                            <div className="text-[10px] opacity-85 mt-1 truncate">
+                              {effective.customHeaderTagline || contextTitle || 'Official Academic Document'}
+                            </div>
+                          )}
                         </div>
                       </div>
                       {effective.headerBadgeText.trim() && (
@@ -971,54 +1209,56 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
               {previewDoc === 'report' ? (
                 <div className="p-3.5 flex-1 space-y-2.5 relative">
                   {/* Hairline Summary Strip (Standard) or Tinted KPI Cards (Pro) */}
-                  <div
-                    className={`grid grid-cols-3 ${
-                      effective.mode === 'pro'
-                        ? 'gap-2'
-                        : 'border border-[#CBD5E1] divide-x divide-[#CBD5E1]'
-                    }`}
-                  >
-                    {[
-                      { label: 'Students', value: '42', color: effective.primaryColor },
-                      { label: 'Class Mean', value: '86%', color: effective.secondaryColor },
-                      { label: 'Pass Rate', value: '95%', color: effective.accentColor },
-                    ].map((card) => (
-                      <div
-                        key={card.label}
-                        className={
-                          effective.mode === 'pro'
-                            ? 'rounded-lg border px-2 py-1.5'
-                            : 'px-2 py-1.5 bg-white'
-                        }
-                        style={
-                          effective.mode === 'pro'
-                            ? {
-                                backgroundColor: effective.tintColor,
-                                borderColor: `${card.color}40`,
-                                borderTop: `2px solid ${card.color}`,
-                              }
-                            : undefined
-                        }
-                      >
-                        <div className="text-[7px] uppercase tracking-wider font-semibold text-[#64748B]">
-                          {card.label}
-                        </div>
+                  {effective.showSummaryCards && (
+                    <div
+                      className={`grid grid-cols-3 ${
+                        effective.mode === 'pro'
+                          ? 'gap-2'
+                          : 'border border-[#CBD5E1] divide-x divide-[#CBD5E1]'
+                      }`}
+                    >
+                      {[
+                        { label: 'Students', value: '42', color: effective.primaryColor },
+                        { label: 'Class Mean', value: '86%', color: effective.secondaryColor },
+                        { label: 'Pass Rate', value: '95%', color: effective.accentColor },
+                      ].map((card) => (
                         <div
-                          className="text-xs font-bold font-mono tabular-nums mt-0.5"
-                          style={{
-                            color: effective.mode === 'pro' ? card.color : '#0F172A',
-                          }}
+                          key={card.label}
+                          className={
+                            effective.mode === 'pro'
+                              ? 'rounded-lg border px-2 py-1.5'
+                              : 'px-2 py-1.5 bg-white'
+                          }
+                          style={
+                            effective.mode === 'pro'
+                              ? {
+                                  backgroundColor: effective.tintColor,
+                                  borderColor: `${card.color}40`,
+                                  borderTop: `2px solid ${card.color}`,
+                                }
+                              : undefined
+                          }
                         >
-                          {card.value}
+                          <div className="text-[7px] uppercase tracking-wider font-semibold text-[#64748B]">
+                            {card.label}
+                          </div>
+                          <div
+                            className="text-xs font-bold font-mono tabular-nums mt-0.5"
+                            style={{
+                              color: effective.mode === 'pro' ? card.color : '#0F172A',
+                            }}
+                          >
+                            {card.value}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Report Table */}
                   <div className="rounded-md border border-[#E2E8F0] overflow-hidden bg-white">
                     <div
-                      className="grid grid-cols-12 px-2.5 py-1.5 text-[7.5px] font-bold uppercase tracking-wide"
+                      className="flex items-center px-2.5 py-1.5 text-[7.5px] font-bold uppercase tracking-wide gap-1"
                       style={
                         effective.mode === 'pro'
                           ? {
@@ -1032,26 +1272,23 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                             }
                       }
                     >
-                      <span className="col-span-2">{effective.showStudentPositions ? 'Pos' : 'Roll'}</span>
-                      <span className="col-span-5">Student</span>
-                      <span className="col-span-2 text-right">Score</span>
-                      <span className="col-span-3 text-right">Status</span>
+                      {effective.showStudentPositions && <span className="w-7 shrink-0">Pos</span>}
+                      {effective.showRollColumn && <span className="w-7 shrink-0">Roll</span>}
+                      <span className="flex-1 min-w-0 truncate">Student</span>
+                      <span className="w-9 text-right shrink-0">%</span>
+                      {effective.showGradeColumn && <span className="w-7 text-center shrink-0">Grd</span>}
+                      {effective.showStandingColumn && <span className="w-9 text-right shrink-0">Stat</span>}
                     </div>
                     <div className="divide-y divide-[#E2E8F0] text-[8px]">
-                      {[
-                        { pos: '1st', roll: '01', name: 'Ayaan Tariq', pct: '94%', status: 'PASS', fail: false },
-                        { pos: '2nd', roll: '02', name: 'Sara Siddiqui', pct: '88%', status: 'PASS', fail: false },
-                        { pos: '3rd', roll: '03', name: 'Hamza Ali', pct: '82%', status: 'PASS', fail: false },
-                        { pos: '4th', roll: '04', name: 'Zainab Noor', pct: '42%', status: 'FAIL', fail: true },
-                      ].map((row, idx) => {
+                      {previewReportRows.map((row, idx) => {
                         const redRow =
                           effective.mode === 'pro' && row.fail && effective.highlightFailedRed;
                         const isTop =
-                          effective.mode === 'pro' && !row.fail && effective.showStudentPositions && idx === 0;
+                          effective.mode === 'pro' && !row.fail && effective.showStudentPositions && row.pos === '1st';
                         return (
                           <div
                             key={row.roll}
-                            className={`grid grid-cols-12 items-center px-2.5 ${previewRowPadClass}`}
+                            className={`flex items-center px-2.5 gap-1 ${previewRowPadClass}`}
                             style={{
                               backgroundColor: redRow
                                 ? '#FEF2F2'
@@ -1063,22 +1300,36 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                               color: redRow ? '#B91C1C' : '#1E293B',
                             }}
                           >
-                            <span className="col-span-2 font-mono font-semibold text-[#526071]">
-                              {effective.showStudentPositions ? row.pos : row.roll}
-                            </span>
-                            <span className={`col-span-5 truncate ${isTop || redRow ? 'font-semibold' : ''}`}>
+                            {effective.showStudentPositions && (
+                              <span className="w-7 shrink-0 font-mono font-semibold text-[#526071]">
+                                {row.pos}
+                              </span>
+                            )}
+                            {effective.showRollColumn && (
+                              <span className="w-7 shrink-0 font-mono font-semibold text-[#526071]">
+                                {row.roll}
+                              </span>
+                            )}
+                            <span className={`flex-1 min-w-0 truncate ${isTop || redRow ? 'font-semibold' : ''}`}>
                               {row.name}
                             </span>
-                            <span className="col-span-2 text-right font-mono tabular-nums font-semibold">
+                            <span className="w-9 text-right shrink-0 font-mono tabular-nums font-semibold">
                               {row.pct}
                             </span>
-                            <span
-                              className={`col-span-3 text-right font-bold text-[7px] ${
-                                row.fail ? 'text-[#B91C1C]' : 'text-[#166534]'
-                              }`}
-                            >
-                              {row.status}
-                            </span>
+                            {effective.showGradeColumn && (
+                              <span className="w-7 text-center shrink-0 font-semibold">
+                                {row.grade}
+                              </span>
+                            )}
+                            {effective.showStandingColumn && (
+                              <span
+                                className={`w-9 text-right shrink-0 font-bold text-[7px] ${
+                                  row.fail ? 'text-[#B91C1C]' : 'text-[#166534]'
+                                }`}
+                              >
+                                {row.status}
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -1118,10 +1369,10 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                   <div className="rounded-md border border-[#E2E8F0] divide-y divide-[#E2E8F0] text-[8px] bg-white">
                     {[
                       ['Invoice No', 'INV-2026-104'],
-                      ['Student', 'Ayaan Tariq · Roll 01'],
-                      ['Class / Section', 'Grade 10 - A'],
+                      ['Student', effective.showRollColumn ? 'Ayaan Tariq · Roll 01' : 'Ayaan Tariq'],
+                      ...(effective.showClassColumn ? [['Class / Section', 'Grade 10 - A']] : []),
                       ['Payment Method', 'Bank Transfer'],
-                      ['Status', 'PAID'],
+                      ...(effective.showStandingColumn ? [['Status', 'PAID']] : []),
                     ].map(([k, v], idx) => (
                       <div
                         key={k}
@@ -1226,39 +1477,41 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                   {/* Slip Content Area (Strict Non-Overlap Photo + Right Details) */}
                   <div className="p-2.5 space-y-2">
                     <div className="flex items-start gap-2.5">
-                      <div
-                        className="relative z-10 w-11 h-[52px] rounded-md shrink-0 flex flex-col items-center justify-center overflow-hidden"
-                        style={{
-                          backgroundColor: effective.mode === 'pro' ? effective.tintColor : '#F8FAFC',
-                          border:
-                            effective.mode === 'pro'
-                              ? `1.5px solid ${effective.primaryColor}`
-                              : '1px solid #CBD5E1',
-                        }}
-                      >
-                        <svg viewBox="0 0 36 40" className="w-7 h-8" aria-hidden="true">
-                          <circle
-                            cx="18"
-                            cy="13"
-                            r="6.5"
-                            fill={effective.mode === 'pro' ? effective.primaryColor : '#64748B'}
-                            opacity="0.85"
-                          />
-                          <path
-                            d="M6 34c0-6.5 5.4-11 12-11s12 4.5 12 11"
-                            fill={effective.mode === 'pro' ? effective.secondaryColor : '#94A3B8'}
-                            opacity="0.8"
-                          />
-                        </svg>
-                        <span
-                          className="text-[6px] font-bold tracking-wider uppercase leading-none"
+                      {effective.showStudentPhoto && (
+                        <div
+                          className="relative z-10 w-11 h-[52px] rounded-md shrink-0 flex flex-col items-center justify-center overflow-hidden"
                           style={{
-                            color: effective.mode === 'pro' ? effective.primaryColor : '#475569',
+                            backgroundColor: effective.mode === 'pro' ? effective.tintColor : '#F8FAFC',
+                            border:
+                              effective.mode === 'pro'
+                                ? `1.5px solid ${effective.primaryColor}`
+                                : '1px solid #CBD5E1',
                           }}
                         >
-                          AT
-                        </span>
-                      </div>
+                          <svg viewBox="0 0 36 40" className="w-7 h-8" aria-hidden="true">
+                            <circle
+                              cx="18"
+                              cy="13"
+                              r="6.5"
+                              fill={effective.mode === 'pro' ? effective.primaryColor : '#64748B'}
+                              opacity="0.85"
+                            />
+                            <path
+                              d="M6 34c0-6.5 5.4-11 12-11s12 4.5 12 11"
+                              fill={effective.mode === 'pro' ? effective.secondaryColor : '#94A3B8'}
+                              opacity="0.8"
+                            />
+                          </svg>
+                          <span
+                            className="text-[6px] font-bold tracking-wider uppercase leading-none"
+                            style={{
+                              color: effective.mode === 'pro' ? effective.primaryColor : '#475569',
+                            }}
+                          >
+                            AT
+                          </span>
+                        </div>
+                      )}
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-1.5 border-b border-[#E2E8F0] pb-1">
@@ -1275,22 +1528,30 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                           </span>
                         </div>
                         <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[7.8px]">
-                          <div className="truncate">
-                            <span className="font-semibold text-[#526071]">Class: </span>
-                            <span className="text-[#1E293B]">Grade 10 - A</span>
-                          </div>
-                          <div className="truncate">
-                            <span className="font-semibold text-[#526071]">Adm No: </span>
-                            <span className="font-mono text-[#1E293B]">301</span>
-                          </div>
-                          <div className="truncate">
-                            <span className="font-semibold text-[#526071]">Parent: </span>
-                            <span className="text-[#1E293B]">Tariq Mehmood</span>
-                          </div>
-                          <div className="truncate">
-                            <span className="font-semibold text-[#526071]">Contact: </span>
-                            <span className="font-mono text-[#1E293B]">0300-1234567</span>
-                          </div>
+                          {effective.showClassColumn && (
+                            <div className="truncate">
+                              <span className="font-semibold text-[#526071]">Class: </span>
+                              <span className="text-[#1E293B]">Grade 10 - A</span>
+                            </div>
+                          )}
+                          {effective.showAdmissionNoColumn && (
+                            <div className="truncate">
+                              <span className="font-semibold text-[#526071]">Adm No: </span>
+                              <span className="font-mono text-[#1E293B]">301</span>
+                            </div>
+                          )}
+                          {effective.showGuardianColumn && (
+                            <div className="truncate">
+                              <span className="font-semibold text-[#526071]">Parent: </span>
+                              <span className="text-[#1E293B]">Tariq Mehmood</span>
+                            </div>
+                          )}
+                          {effective.showPhoneColumn && (
+                            <div className="truncate">
+                              <span className="font-semibold text-[#526071]">Contact: </span>
+                              <span className="font-mono text-[#1E293B]">0300-1234567</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1330,12 +1591,16 @@ export const PdfDesignerModal: React.FC<PdfDesignerModalProps> = ({
                     <span className="flex-1" style={{ backgroundColor: effective.accentColor }} />
                   </div>
                 )}
-                <div className="flex items-center justify-between text-[8px] text-[#526071]">
-                  <span className="truncate">
-                    {effective.customFooterText || `${instituteName} · Verified Document`}
-                  </span>
-                  {effective.showPageNumbers && <span>Page 1 of 1</span>}
-                </div>
+                {(effective.showFooterText || effective.showPageNumbers) && (
+                  <div className="flex items-center justify-between text-[8px] text-[#526071]">
+                    <span className="truncate">
+                      {effective.showFooterText
+                        ? effective.customFooterText || `${instituteName} · Verified Document`
+                        : ''}
+                    </span>
+                    {effective.showPageNumbers && <span className="shrink-0">Page 1 of 1</span>}
+                  </div>
+                )}
               </div>
             </div>
 

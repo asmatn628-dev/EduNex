@@ -26,6 +26,7 @@ import { getGuardianRelationLabel } from '../utils/studentIdentity';
 import { sortStudentsByRollNo } from '../utils/rollNo';
 import type { ResolvedClassTest } from '../utils/classTests';
 import { computeStudentPositions, isFailingResult } from '../utils/pdfRanking';
+import { buildDynamicTableConfig, sortPdfRows } from '../utils/pdfSorting';
 import {
   buildMarksheetGroupRowSlots,
   buildMarksheetMetaLine,
@@ -210,11 +211,13 @@ function drawHeader(params: {
   const logoSize = showLogo ? getLogoSizePt(theme, compact) : 0;
   const logoGap = showLogo ? (compact ? 9 : 12) : 0;
 
+  const effectiveSubtitle = theme.settings.showHeaderSubtitle ? subtitle : '';
+  const effectiveMetaLine = theme.settings.showHeaderMeta ? metaLine : undefined;
   const dateSuffix = showHeaderDate ? new Date().toLocaleDateString() : '';
   const finalSubtitle =
     theme.isPro && theme.settings.customHeaderTagline.trim()
-      ? `${theme.settings.customHeaderTagline.trim()}${subtitle ? `  ·  ${subtitle}` : ''}`
-      : subtitle;
+      ? `${theme.settings.customHeaderTagline.trim()}${effectiveSubtitle ? `  ·  ${effectiveSubtitle}` : ''}`
+      : effectiveSubtitle;
 
   // Watermark drawn behind content on first page
   drawWatermark(doc, theme);
@@ -247,7 +250,7 @@ function drawHeader(params: {
     doc.setFontSize(compact ? 7.8 : 8.8);
     const subLines = finalSubtitle ? (doc.splitTextToSize(finalSubtitle, textMaxW) as string[]) : [];
     doc.setFontSize(compact ? 7.4 : 8.2);
-    const metaLines = metaLine ? (doc.splitTextToSize(metaLine, textMaxW) as string[]) : [];
+    const metaLines = effectiveMetaLine ? (doc.splitTextToSize(effectiveMetaLine, textMaxW) as string[]) : [];
 
     const titleLineH = compact ? 14 : 17.5;
     const subLineH = compact ? 10 : 11.5;
@@ -351,7 +354,7 @@ function drawHeader(params: {
   doc.setFontSize(subFontSize);
   const subLines = finalSubtitle ? (doc.splitTextToSize(finalSubtitle, textMaxW) as string[]) : [];
   doc.setFontSize(metaFontSize);
-  const metaLines = metaLine ? (doc.splitTextToSize(metaLine, textMaxW) as string[]) : [];
+  const metaLines = effectiveMetaLine ? (doc.splitTextToSize(effectiveMetaLine, textMaxW) as string[]) : [];
 
   const textStackH =
     titleLines.length * titleLH +
@@ -525,6 +528,7 @@ function drawSummaryCards(
   marginX: number,
   items: Array<{ label: string; value: string; tone?: 'primary' | 'secondary' | 'accent' }>
 ): number {
+  if (!theme.settings.showSummaryCards || items.length === 0) return y;
   const pageW = doc.internal.pageSize.getWidth();
   const availW = pageW - marginX * 2;
   const gap = theme.isPro ? 10 : 0;
@@ -677,9 +681,9 @@ function applyFootersToAllPages(
     showFooterText?: boolean;
   }
 ): void {
-  const showDate = footerOptions?.showDate ?? true;
-  const showPageNumbers = footerOptions?.showPageNumbers ?? (theme.settings.showPageNumbers || !theme.isPro);
-  const showFooterText = footerOptions?.showFooterText ?? true;
+  const showDate = footerOptions?.showDate ?? theme.settings.showHeaderDate;
+  const showPageNumbers = footerOptions?.showPageNumbers ?? theme.settings.showPageNumbers;
+  const showFooterText = footerOptions?.showFooterText ?? theme.settings.showFooterText;
   const showFooterLine = footerOptions?.showFooterLine ?? (showFooterText || showPageNumbers);
   const totalPages = doc.getNumberOfPages();
   const pageW = doc.internal.pageSize.getWidth();
@@ -738,7 +742,7 @@ function drawSignatures(
   const showLeft = options?.showLeft ?? true;
   const showRight = options?.showRight ?? true;
   if (!showLeft && !showRight) return;
-  if (!options?.ignoreThemeFlag && !theme.settings.showSignatures && theme.isPro) return;
+  if (!options?.ignoreThemeFlag && !theme.settings.showSignatures) return;
 
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
@@ -866,7 +870,7 @@ export function exportStudentReportCardPdf(params: {
   }
 
   let infoX = 56;
-  if (photoDataUrl) {
+  if (theme.settings.showStudentPhoto && photoDataUrl) {
     try {
       doc.addImage(photoDataUrl, getImageFormat(photoDataUrl), 52, y + 11, 54, 54);
       infoX = 118;
@@ -881,17 +885,34 @@ export function exportStudentReportCardPdf(params: {
   doc.text(`Student: ${student.fullName}`, infoX, y + 23);
   doc.setFont(theme.font, 'normal');
   doc.setFontSize(9.5);
-  doc.text(`Admission No: ${student.admissionNo}`, infoX, y + 41);
-  doc.text(`Class & Section: ${classSection?.name || student.section}`, infoX, y + 59);
+  let leftInfoY = y + 41;
+  if (theme.settings.showAdmissionNoColumn) {
+    doc.text(`Admission No: ${student.admissionNo}`, infoX, leftInfoY);
+    leftInfoY += 18;
+  }
+  if (theme.settings.showClassColumn) {
+    doc.text(`Class & Section: ${classSection?.name || student.section}`, infoX, leftInfoY);
+  }
 
-  doc.setTextColor(...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.isPro ? theme.primary : INK_RGB));
-  doc.setFont(theme.font, 'bold');
-  doc.text(`Cumulative GPA: ${summary.gpa.toFixed(2)} / 4.00`, 356, y + 23);
+  let rightInfoY = y + 23;
+  if (theme.settings.showGpaColumn) {
+    doc.setTextColor(...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.isPro ? theme.primary : INK_RGB));
+    doc.setFont(theme.font, 'bold');
+    doc.text(`Cumulative GPA: ${summary.gpa.toFixed(2)} / 4.00`, 356, rightInfoY);
+    rightInfoY += 18;
+  }
   doc.setTextColor(...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : INK_RGB));
   doc.setFont(theme.font, 'normal');
-  doc.text(`Average Score: ${summary.averagePercentage}% (${summary.letterGrade})`, 356, y + 41);
+  doc.text(
+    theme.settings.showGradeColumn
+      ? `Average Score: ${summary.averagePercentage}% (${summary.letterGrade})`
+      : `Average Score: ${summary.averagePercentage}%`,
+    356,
+    rightInfoY
+  );
+  rightInfoY += 18;
   doc.setTextColor(...INK_RGB);
-  doc.text(`Attendance Rate: ${attendanceRate}%`, 356, y + 59);
+  doc.text(`Attendance Rate: ${attendanceRate}%`, 356, rightInfoY);
 
   if (showPositions && positionLabel) {
     const isTop1 = positionLabel === '1st';
@@ -909,26 +930,35 @@ export function exportStudentReportCardPdf(params: {
 
   y += cardH + 18;
 
+  const rcTable = buildDynamicTableConfig(
+    [
+      { key: 'subject', label: 'Subject', visible: true },
+      { key: 'assessment', label: 'Assessment', visible: true },
+      { key: 'term', label: 'Term', visible: true },
+      { key: 'score', label: 'Score', visible: true, halign: 'right' },
+      { key: 'percentage', label: 'Percentage', visible: true, halign: 'right' },
+      { key: 'grade', label: 'Grade', visible: theme.settings.showGradeColumn, halign: 'center' },
+      { key: 'gpa', label: 'GPA', visible: theme.settings.showGpaColumn, halign: 'right' },
+      { key: 'remarks', label: 'Teacher Remarks', visible: theme.settings.showRemarksColumn },
+    ],
+    grades.map((g) => ({
+      subject: g.subject,
+      assessment: g.assessmentName,
+      term: g.term,
+      score: `${g.score}/${g.maxScore}`,
+      percentage: `${g.percentage}%`,
+      grade: g.letterGrade,
+      gpa: g.gpaPoints.toFixed(1),
+      remarks: g.remarks || '—',
+    }))
+  );
+
   autoTable(doc, {
     startY: y,
-    head: [['Subject', 'Assessment', 'Term', 'Score', 'Percentage', 'Grade', 'GPA', 'Teacher Remarks']],
-    body: grades.map((g) => [
-      g.subject,
-      g.assessmentName,
-      g.term,
-      `${g.score}/${g.maxScore}`,
-      `${g.percentage}%`,
-      g.letterGrade,
-      g.gpaPoints.toFixed(1),
-      g.remarks || '—',
-    ]),
+    head: rcTable.head,
+    body: rcTable.body,
     ...getAutoTableTheme(theme, 8.8, 6.5),
-    columnStyles: {
-      3: { halign: 'right' },
-      4: { halign: 'right' },
-      5: { halign: 'center' },
-      6: { halign: 'right' },
-    },
+    columnStyles: rcTable.columnStyles,
     didParseCell: (data) => {
       if (data.section !== 'body' || !highlightRed) return;
       const g = grades[data.row.index];
@@ -936,7 +966,10 @@ export function exportStudentReportCardPdf(params: {
       if (isFailingResult({ percentage: g.percentage, letterGrade: g.letterGrade, passingScore })) {
         data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
         data.cell.styles.textColor = FAIL_TEXT_RGB;
-        if (data.column.index === 4 || data.column.index === 5) {
+        if (
+          data.column.index === rcTable.visibleIndexByKey.percentage ||
+          data.column.index === rcTable.visibleIndexByKey.grade
+        ) {
           data.cell.styles.fontStyle = 'bold';
         }
       }
@@ -945,13 +978,17 @@ export function exportStudentReportCardPdf(params: {
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 420;
-  doc.setFontSize(10);
-  doc.setTextColor(
-    ...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.isPro ? theme.primary : INK_RGB)
-  );
-  doc.setFont(theme.font, 'bold');
-  const posSuffix = showPositions && positionLabel ? `   ·   Position: ${positionLabel}` : '';
-  doc.text(`Academic Standing: ${summary.standing}${posSuffix}`, 40, finalY + 28);
+  if (theme.settings.showStandingColumn || (showPositions && positionLabel)) {
+    doc.setFontSize(10);
+    doc.setTextColor(
+      ...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.isPro ? theme.primary : INK_RGB)
+    );
+    doc.setFont(theme.font, 'bold');
+    const parts: string[] = [];
+    if (theme.settings.showStandingColumn) parts.push(`Academic Standing: ${summary.standing}`);
+    if (showPositions && positionLabel) parts.push(`Position: ${positionLabel}`);
+    doc.text(parts.join('   ·   '), 40, finalY + 28);
+  }
 
   drawSignatures(doc, theme, finalY + 86, 40);
   applyFootersToAllPages(doc, theme, institute, 40);
@@ -964,6 +1001,7 @@ export function exportGradebookPdf(params: {
   filterLabel: string;
   passingScore?: number;
   rows: Array<{
+    rollNo?: string;
     studentName: string;
     classLabel: string;
     subject: string;
@@ -980,9 +1018,12 @@ export function exportGradebookPdf(params: {
   const theme = getTheme(designOverride);
   const showPositions = theme.isPro && theme.settings.showStudentPositions;
   const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
-  const orderedRows = showPositions
-    ? [...rows].sort((a, b) => b.percentage - a.percentage)
-    : rows;
+  const hasRoll = rows.some((r) => Boolean(r.rollNo?.trim()));
+  const orderedRows = sortPdfRows(rows, theme.settings.studentSortBy, {
+    getRoll: (r) => r.rollNo,
+    getScore: (r) => r.percentage,
+    getName: (r) => r.studentName,
+  });
   const positions = showPositions
     ? computeStudentPositions(orderedRows, (r) => r.percentage)
     : null;
@@ -1016,29 +1057,41 @@ export function exportGradebookPdf(params: {
     ]);
   }
 
+  const gbTable = buildDynamicTableConfig(
+    [
+      { key: 'pos', label: 'Pos', visible: showPositions, halign: 'center', fontStyle: 'bold' },
+      { key: 'roll', label: 'Roll', visible: theme.settings.showRollColumn && hasRoll, halign: 'center', fontStyle: 'bold' },
+      { key: 'student', label: 'Student', visible: true },
+      { key: 'class', label: 'Class / Section', visible: theme.settings.showClassColumn },
+      { key: 'subject', label: 'Subject', visible: true },
+      { key: 'assessment', label: 'Assessment', visible: true },
+      { key: 'term', label: 'Term', visible: true },
+      { key: 'score', label: 'Score', visible: true, halign: 'right' },
+      { key: 'pct', label: '%', visible: true, halign: 'right' },
+      { key: 'grade', label: 'Grade', visible: theme.settings.showGradeColumn, halign: 'center' },
+      { key: 'remarks', label: 'Remarks', visible: theme.settings.showRemarksColumn },
+    ],
+    orderedRows.map((r) => ({
+      pos: positions?.get(r)?.ordinal || '—',
+      roll: r.rollNo || '—',
+      student: r.studentName,
+      class: r.classLabel,
+      subject: r.subject,
+      assessment: r.assessmentName,
+      term: r.term,
+      score: r.scoreText,
+      pct: `${r.percentage}%`,
+      grade: r.letterGrade,
+      remarks: r.remarks || '—',
+    }))
+  );
+
   autoTable(doc, {
     startY: y,
-    head: [
-      showPositions
-        ? ['Pos', 'Student', 'Class / Section', 'Subject', 'Assessment', 'Term', 'Score', '%', 'Grade', 'Remarks']
-        : ['Student', 'Class / Section', 'Subject', 'Assessment', 'Term', 'Score', '%', 'Grade', 'Remarks'],
-    ],
-    body: orderedRows.map((r) => {
-      const pos = positions?.get(r);
-      const base = [
-        r.studentName,
-        r.classLabel,
-        r.subject,
-        r.assessmentName,
-        r.term,
-        r.scoreText,
-        `${r.percentage}%`,
-        r.letterGrade,
-        r.remarks || '—',
-      ];
-      return showPositions ? [pos?.ordinal || '—', ...base] : base;
-    }),
+    head: gbTable.head,
+    body: gbTable.body,
     ...getAutoTableTheme(theme, 8.5, 6),
+    columnStyles: gbTable.columnStyles,
     didParseCell: (data) => {
       if (data.section !== 'body') return;
       const r = orderedRows[data.row.index];
@@ -1049,12 +1102,15 @@ export function exportGradebookPdf(params: {
       if (fail) {
         data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
         data.cell.styles.textColor = FAIL_TEXT_RGB;
-        if (data.column.index === (showPositions ? 7 : 6) || data.column.index === (showPositions ? 8 : 7)) {
+        if (
+          data.column.index === gbTable.visibleIndexByKey.pct ||
+          data.column.index === gbTable.visibleIndexByKey.grade
+        ) {
           data.cell.styles.fontStyle = 'bold';
         }
         return;
       }
-      if (showPositions && data.column.index === 0) {
+      if (showPositions && data.column.index === gbTable.visibleIndexByKey.pos) {
         const pos = positions?.get(r);
         if (pos?.rank === 1) {
           data.cell.styles.fillColor = TOP_1_BG_RGB;
@@ -1082,6 +1138,7 @@ export function exportSectionTestReportPdf(params: {
   term: string;
   passingScore?: number;
   rows: Array<{
+    rollNo?: string;
     admissionNo: string;
     studentName: string;
     assessmentsCount: number;
@@ -1096,14 +1153,13 @@ export function exportSectionTestReportPdf(params: {
   const theme = getTheme(designOverride);
   const showPositions = theme.isPro && theme.settings.showStudentPositions;
   const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
-  const orderedRows = showPositions
-    ? [...rows].sort((a, b) => {
-        if ((a.assessmentsCount > 0) !== (b.assessmentsCount > 0)) {
-          return a.assessmentsCount > 0 ? -1 : 1;
-        }
-        return b.averagePct - a.averagePct;
-      })
-    : rows;
+  const hasRoll = rows.some((r) => Boolean(r.rollNo?.trim()));
+  const orderedRows = sortPdfRows(rows, theme.settings.studentSortBy, {
+    getRoll: (r) => r.rollNo,
+    getScore: (r) => r.averagePct,
+    getName: (r) => r.studentName,
+    isEligibleForRank: (r) => r.assessmentsCount > 0,
+  });
   const positions = showPositions
     ? computeStudentPositions(
         orderedRows,
@@ -1145,27 +1201,37 @@ export function exportSectionTestReportPdf(params: {
     },
   ]);
 
+  const stTable = buildDynamicTableConfig(
+    [
+      { key: 'pos', label: 'Position', visible: showPositions, halign: 'center', fontStyle: 'bold' },
+      { key: 'roll', label: 'Roll', visible: theme.settings.showRollColumn && hasRoll, halign: 'center', fontStyle: 'bold' },
+      { key: 'admissionNo', label: 'Admission No', visible: theme.settings.showAdmissionNoColumn },
+      { key: 'studentName', label: 'Student Name', visible: true },
+      { key: 'assessmentsCount', label: 'Tests Logged', visible: true, halign: 'center' },
+      { key: 'averagePct', label: 'Average %', visible: true, halign: 'right' },
+      { key: 'letterGrade', label: 'Grade', visible: theme.settings.showGradeColumn, halign: 'center' },
+      { key: 'gpa', label: 'GPA', visible: theme.settings.showGpaColumn, halign: 'right' },
+      { key: 'status', label: 'Standing', visible: theme.settings.showStandingColumn, halign: 'center' },
+    ],
+    orderedRows.map((r) => ({
+      pos: positions?.get(r)?.ordinal || '—',
+      roll: r.rollNo || '—',
+      admissionNo: r.admissionNo,
+      studentName: r.studentName,
+      assessmentsCount: String(r.assessmentsCount),
+      averagePct: `${r.averagePct}%`,
+      letterGrade: r.letterGrade,
+      gpa: r.gpa.toFixed(2),
+      status: r.status,
+    }))
+  );
+
   autoTable(doc, {
     startY: y,
-    head: [
-      showPositions
-        ? ['Position', 'Admission No', 'Student Name', 'Tests Logged', 'Average %', 'Grade', 'GPA', 'Standing']
-        : ['Admission No', 'Student Name', 'Tests Logged', 'Average %', 'Letter Grade', 'GPA', 'Standing'],
-    ],
-    body: orderedRows.map((r) => {
-      const pos = positions?.get(r);
-      const base = [
-        r.admissionNo,
-        r.studentName,
-        String(r.assessmentsCount),
-        `${r.averagePct}%`,
-        r.letterGrade,
-        r.gpa.toFixed(2),
-        r.status,
-      ];
-      return showPositions ? [pos?.ordinal || '—', ...base] : base;
-    }),
+    head: stTable.head,
+    body: stTable.body,
     ...getAutoTableTheme(theme, 9, 6.5),
+    columnStyles: stTable.columnStyles,
     didParseCell: (data) => {
       if (data.section !== 'body') return;
       const r = orderedRows[data.row.index];
@@ -1177,12 +1243,15 @@ export function exportSectionTestReportPdf(params: {
       if (fail) {
         data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
         data.cell.styles.textColor = FAIL_TEXT_RGB;
-        if (data.column.index === (showPositions ? 4 : 3) || data.column.index === (showPositions ? 5 : 4)) {
+        if (
+          data.column.index === stTable.visibleIndexByKey.averagePct ||
+          data.column.index === stTable.visibleIndexByKey.letterGrade
+        ) {
           data.cell.styles.fontStyle = 'bold';
         }
         return;
       }
-      if (showPositions && data.column.index === 0) {
+      if (showPositions && data.column.index === stTable.visibleIndexByKey.pos) {
         const pos = positions?.get(r);
         if (pos?.rank === 1) {
           data.cell.styles.fillColor = TOP_1_BG_RGB;
@@ -1245,25 +1314,40 @@ export function exportAttendanceReportPdf(params: {
     { label: 'Leave', value: String(stats.excused), tone: 'primary' },
   ]);
 
+  const orderedRows = sortPdfRows(
+    rows,
+    theme.settings.studentSortBy === 'name' ? 'name' : 'roll',
+    { getRoll: (r) => r.rollNo, getName: (r) => r.studentName }
+  );
+  const attTable = buildDynamicTableConfig(
+    [
+      { key: 'roll', label: 'Roll', visible: theme.settings.showRollColumn, halign: 'center', fontStyle: 'bold' },
+      { key: 'admissionNo', label: 'Admission No', visible: theme.settings.showAdmissionNoColumn },
+      { key: 'student', label: 'Student', visible: true },
+      { key: 'parent', label: 'Parent / Guardian', visible: theme.settings.showGuardianColumn },
+      { key: 'class', label: 'Class / Section', visible: theme.settings.showClassColumn },
+      { key: 'status', label: 'Status', visible: theme.settings.showStandingColumn, halign: 'center', fontStyle: 'bold' },
+      { key: 'note', label: 'Note', visible: theme.settings.showRemarksColumn },
+    ],
+    orderedRows.map((r) => ({
+      roll: r.rollNo,
+      admissionNo: r.admissionNo,
+      student: r.studentName,
+      parent: r.parentName || '—',
+      class: r.className,
+      status: r.status === 'excused' ? 'LEAVE' : r.status.toUpperCase(),
+      note: r.note || '—',
+    }))
+  );
+
   autoTable(doc, {
     startY: y,
-    head: [['Roll', 'Admission No', 'Student', 'Parent / Guardian', 'Class / Section', 'Status', 'Note']],
-    body: rows.map((r) => [
-      r.rollNo,
-      r.admissionNo,
-      r.studentName,
-      r.parentName || '—',
-      r.className,
-      (r.status === 'excused' ? 'LEAVE' : r.status.toUpperCase()),
-      r.note || '—',
-    ]),
+    head: attTable.head,
+    body: attTable.body,
     ...getAutoTableTheme(theme, 8.5, 6),
-    columnStyles: {
-      0: { halign: 'center', fontStyle: 'bold' },
-      5: { halign: 'center', fontStyle: 'bold' },
-    },
+    columnStyles: attTable.columnStyles,
     didParseCell: (data) => {
-      if (data.section !== 'body' || data.column.index !== 5) return;
+      if (data.section !== 'body' || data.column.index !== attTable.visibleIndexByKey.status) return;
       const pair = getStatusColorPair(String(data.cell.raw || ''));
       if (pair) {
         data.cell.styles.textColor = pair.text;
@@ -1323,29 +1407,43 @@ export function exportFeeLedgerPdf(params: {
     { label: 'Invoices', value: String(rows.length), tone: 'primary' },
   ]);
 
+  const orderedRows =
+    theme.settings.studentSortBy === 'name'
+      ? sortPdfRows(rows, 'name', { getName: (r) => r.studentName })
+      : rows;
+  const feeTable = buildDynamicTableConfig(
+    [
+      { key: 'admissionNo', label: 'Admission No', visible: theme.settings.showAdmissionNoColumn },
+      { key: 'student', label: 'Student', visible: true },
+      { key: 'title', label: 'Invoice Title', visible: true },
+      { key: 'term', label: 'Term', visible: true },
+      { key: 'dueDate', label: 'Due Date', visible: true },
+      { key: 'billed', label: 'Billed', visible: true, halign: 'right' },
+      { key: 'paid', label: 'Paid', visible: true, halign: 'right' },
+      { key: 'balance', label: 'Balance', visible: true, halign: 'right', fontStyle: 'bold' },
+      { key: 'status', label: 'Status', visible: theme.settings.showStandingColumn, halign: 'center', fontStyle: 'bold' },
+    ],
+    orderedRows.map((r) => ({
+      admissionNo: r.admissionNo,
+      student: r.studentName,
+      title: r.title,
+      term: r.term,
+      dueDate: r.dueDate,
+      billed: formatCurrency(r.amountDue),
+      paid: formatCurrency(r.amountPaid),
+      balance: formatCurrency(Math.max(0, r.amountDue - r.amountPaid)),
+      status: r.status.toUpperCase(),
+    }))
+  );
+
   autoTable(doc, {
     startY: y,
-    head: [['Admission No', 'Student', 'Invoice Title', 'Term', 'Due Date', 'Billed', 'Paid', 'Balance', 'Status']],
-    body: rows.map((r) => [
-      r.admissionNo,
-      r.studentName,
-      r.title,
-      r.term,
-      r.dueDate,
-      formatCurrency(r.amountDue),
-      formatCurrency(r.amountPaid),
-      formatCurrency(Math.max(0, r.amountDue - r.amountPaid)),
-      r.status.toUpperCase(),
-    ]),
+    head: feeTable.head,
+    body: feeTable.body,
     ...getAutoTableTheme(theme, 8.5, 6),
-    columnStyles: {
-      5: { halign: 'right' },
-      6: { halign: 'right' },
-      7: { halign: 'right', fontStyle: 'bold' },
-      8: { halign: 'center', fontStyle: 'bold' },
-    },
+    columnStyles: feeTable.columnStyles,
     didParseCell: (data) => {
-      if (data.section !== 'body' || data.column.index !== 8) return;
+      if (data.section !== 'body' || data.column.index !== feeTable.visibleIndexByKey.status) return;
       const pair = getStatusColorPair(String(data.cell.raw || ''));
       if (pair) {
         data.cell.styles.textColor = pair.text;
@@ -1422,21 +1520,39 @@ export function exportPayrollReportPdf(params: {
     { label: 'Paid', value: `${paidCount} / ${teachers.length}`, tone: 'accent' },
   ]);
 
+  const prTable = buildDynamicTableConfig(
+    [
+      { key: 'id', label: 'ID', visible: true },
+      { key: 'teacher', label: 'Teacher', visible: true },
+      { key: 'department', label: 'Department', visible: true },
+      { key: 'daysPresent', label: 'Days Present', visible: true, halign: 'center' },
+      { key: 'base', label: 'Base', visible: true, halign: 'right' },
+      { key: 'allowances', label: 'Allowances', visible: true, halign: 'right' },
+      { key: 'deductions', label: 'Deductions', visible: true, halign: 'right' },
+      { key: 'netPay', label: 'Net Pay', visible: true, halign: 'right', fontStyle: 'bold' },
+      { key: 'status', label: 'Status', visible: theme.settings.showStandingColumn, halign: 'center', fontStyle: 'bold' },
+    ],
+    body.map((r) => ({
+      id: r[0],
+      teacher: r[1],
+      department: r[2],
+      daysPresent: r[3],
+      base: r[4],
+      allowances: r[5],
+      deductions: r[6],
+      netPay: r[7],
+      status: r[8],
+    }))
+  );
+
   autoTable(doc, {
     startY: y,
-    head: [['ID', 'Teacher', 'Department', 'Days Present', 'Base', 'Allowances', 'Deductions', 'Net Pay', 'Status']],
-    body,
+    head: prTable.head,
+    body: prTable.body,
     ...getAutoTableTheme(theme, 8.5, 6),
-    columnStyles: {
-      3: { halign: 'center' },
-      4: { halign: 'right' },
-      5: { halign: 'right' },
-      6: { halign: 'right' },
-      7: { halign: 'right', fontStyle: 'bold' },
-      8: { halign: 'center', fontStyle: 'bold' },
-    },
+    columnStyles: prTable.columnStyles,
     didParseCell: (data) => {
-      if (data.section !== 'body' || data.column.index !== 8) return;
+      if (data.section !== 'body' || data.column.index !== prTable.visibleIndexByKey.status) return;
       const pair = getStatusColorPair(String(data.cell.raw || ''));
       if (pair) {
         data.cell.styles.textColor = pair.text;
@@ -1485,27 +1601,43 @@ export function exportStudentsDirectoryPdf(params: {
     { label: 'Total Monthly Fee', value: formatCurrency(totalFee), tone: 'accent' },
   ]);
 
+  const orderedStudents = sortPdfRows(
+    students,
+    theme.settings.studentSortBy === 'name' ? 'name' : 'roll',
+    { getRoll: (s) => s.rollNo, getName: (s) => s.fullName }
+  );
+  const dirTable = buildDynamicTableConfig(
+    [
+      { key: 'admissionNo', label: 'Admission No', visible: theme.settings.showAdmissionNoColumn },
+      { key: 'roll', label: 'Roll', visible: theme.settings.showRollColumn, halign: 'center', fontStyle: 'bold' },
+      { key: 'student', label: 'Student Name', visible: true },
+      { key: 'class', label: 'Class / Section', visible: theme.settings.showClassColumn },
+      { key: 'phone', label: 'Student Phone', visible: theme.settings.showPhoneColumn },
+      { key: 'guardian', label: 'Parent / Guardian', visible: theme.settings.showGuardianColumn },
+      { key: 'familyPhone', label: 'Family Phone', visible: theme.settings.showPhoneColumn },
+      { key: 'bloodGroup', label: 'Blood Group', visible: theme.settings.showBloodGroupColumn, halign: 'center' },
+    ],
+    orderedStudents.map((s) => {
+      const cls = classes.find((c) => c.id === s.classId);
+      return {
+        admissionNo: s.admissionNo,
+        roll: s.rollNo,
+        student: s.fullName,
+        class: cls?.name || s.section,
+        phone: s.phone || '—',
+        guardian: s.guardianName ? `${getGuardianRelationLabel(s)}: ${s.guardianName}` : '—',
+        familyPhone: s.guardianPhone || '—',
+        bloodGroup: s.bloodGroup || 'Not Set',
+      };
+    })
+  );
+
   autoTable(doc, {
     startY: y,
-    head: [['Admission No', 'Roll', 'Student Name', 'Class / Section', 'Student Phone', 'Parent / Guardian', 'Family Phone', 'Blood Group']],
-    body: students.map((s) => {
-      const cls = classes.find((c) => c.id === s.classId);
-      return [
-        s.admissionNo,
-        s.rollNo,
-        s.fullName,
-        cls?.name || s.section,
-        s.phone || '—',
-        s.guardianName ? `${getGuardianRelationLabel(s)}: ${s.guardianName}` : '—',
-        s.guardianPhone || '—',
-        s.bloodGroup || 'Not Set',
-      ];
-    }),
+    head: dirTable.head,
+    body: dirTable.body,
     ...getAutoTableTheme(theme, 8.5, 6),
-    columnStyles: {
-      1: { halign: 'center', fontStyle: 'bold' },
-      7: { halign: 'center' },
-    },
+    columnStyles: dirTable.columnStyles,
     margin: { top: 34, left: 36, right: 36, bottom: 46 },
   });
 
@@ -1544,12 +1676,24 @@ export function exportFeeReceiptPdf(params: {
   doc.setTextColor(...INK_RGB);
   doc.setFont(theme.font, 'bold');
   doc.setFontSize(9.5);
-  doc.text(`Student: ${student.fullName} (${student.admissionNo})`, 38, y + 17);
+  doc.text(
+    theme.settings.showAdmissionNoColumn
+      ? `Student: ${student.fullName} (${student.admissionNo})`
+      : `Student: ${student.fullName}`,
+    38,
+    y + 17
+  );
   doc.setFont(theme.font, 'normal');
   doc.setFontSize(8.7);
-  doc.text(`${getGuardianRelationLabel(student)}: ${student.guardianName || '—'}`, 38, y + 32);
-  doc.text(`Fee Item: ${invoice.title}`, 38, y + 46);
-  doc.text(`Term: ${invoice.term}   ·   Paid Date: ${invoice.paidAt || 'Pending'}`, 38, y + 59);
+  if (theme.settings.showGuardianColumn) {
+    doc.text(`${getGuardianRelationLabel(student)}: ${student.guardianName || '—'}`, 38, y + 32);
+  }
+  doc.text(`Fee Item: ${invoice.title}`, 38, theme.settings.showGuardianColumn ? y + 46 : y + 34);
+  doc.text(
+    `Term: ${invoice.term}   ·   Paid Date: ${invoice.paidAt || 'Pending'}`,
+    38,
+    theme.settings.showGuardianColumn ? y + 59 : y + 48
+  );
 
   autoTable(doc, {
     startY: y + infoBoxH + 14,
@@ -1563,7 +1707,7 @@ export function exportFeeReceiptPdf(params: {
       ['Balance Remaining', formatCurrency(getFeeRemaining(invoice))],
       ...(invoice.paidBy ? [['Paid By', invoice.paidBy]] : []),
       ['Payment Method', invoice.paymentMethod || 'Recorded at Bursar'],
-      ['Status', invoice.status.toUpperCase()],
+      ...(theme.settings.showStandingColumn ? [['Status', invoice.status.toUpperCase()]] : []),
     ],
     ...getAutoTableTheme(theme, 9, 7.2),
     columnStyles: {
@@ -1671,7 +1815,7 @@ export function exportStudentIdCardPdf(params: {
   );
 
   let textX = x + 14;
-  if (photoDataUrl) {
+  if (theme.settings.showStudentPhoto && photoDataUrl) {
     try {
       doc.addImage(photoDataUrl, getImageFormat(photoDataUrl), x + 14, y + 52, 56, 62);
       textX = x + 80;
@@ -1687,10 +1831,24 @@ export function exportStudentIdCardPdf(params: {
 
   doc.setFont(theme.font, 'normal');
   doc.setFontSize(8.5);
-  doc.text(`Admission ID: ${student.admissionNo}`, textX, y + 84);
-  doc.text(`Class: ${classSection?.name || student.section}`, textX, y + 99, { maxWidth: x + w - textX - 10 });
-  doc.text(`Blood: ${student.bloodGroup}  ·  Roll: ${student.rollNo}`, textX, y + 114);
-  doc.text(`Emergency: ${student.guardianPhone || institute.phone}`, x + 14, y + 132);
+  let idMetaY = y + 84;
+  if (theme.settings.showAdmissionNoColumn) {
+    doc.text(`Admission ID: ${student.admissionNo}`, textX, idMetaY);
+    idMetaY += 15;
+  }
+  if (theme.settings.showClassColumn) {
+    doc.text(`Class: ${classSection?.name || student.section}`, textX, idMetaY, { maxWidth: x + w - textX - 10 });
+    idMetaY += 15;
+  }
+  const metaPair: string[] = [];
+  if (theme.settings.showBloodGroupColumn) metaPair.push(`Blood: ${student.bloodGroup}`);
+  if (theme.settings.showRollColumn) metaPair.push(`Roll: ${student.rollNo}`);
+  if (metaPair.length > 0) {
+    doc.text(metaPair.join('  ·  '), textX, idMetaY);
+  }
+  if (theme.settings.showPhoneColumn) {
+    doc.text(`Emergency: ${student.guardianPhone || institute.phone}`, x + 14, y + 132);
+  }
 
   // Verification barcode block
   doc.setFillColor(...(theme.isPro ? theme.secondary : INK_RGB));
@@ -1725,9 +1883,16 @@ export function exportStudentIdCardPdf(params: {
   doc.setTextColor(...INK_RGB);
   doc.setFont(theme.font, 'normal');
   doc.setFontSize(8);
-  doc.text(`${getGuardianRelationLabel(student)}: ${student.guardianName}`, bx + 14, y + 50);
-  doc.text(`Phone: ${student.guardianPhone}`, bx + 14, y + 64);
-  doc.text(`Address: ${student.address || institute.address}`, bx + 14, y + 78, { maxWidth: w - 28 });
+  let backY = y + 50;
+  if (theme.settings.showGuardianColumn) {
+    doc.text(`${getGuardianRelationLabel(student)}: ${student.guardianName}`, bx + 14, backY);
+    backY += 14;
+  }
+  if (theme.settings.showPhoneColumn) {
+    doc.text(`Phone: ${student.guardianPhone}`, bx + 14, backY);
+    backY += 14;
+  }
+  doc.text(`Address: ${student.address || institute.address}`, bx + 14, backY, { maxWidth: w - 28 });
   doc.text(
     'This card remains property of the issuing institute and must be carried during examinations and library checkouts.',
     bx + 14,
@@ -1843,43 +2008,58 @@ export function exportRollNumberListPdf(params: {
     marginX,
   });
 
-  const classCount = new Set(students.map((s) => s.classId)).size;
-  const firstFormatted = students[0]
-    ? formatDisplayRollNumber(students[0].rollNo, options.format, classMap.get(students[0].classId))
+  const orderedStudents =
+    theme.settings.studentSortBy === 'name'
+      ? sortPdfRows(students, 'name', { getRoll: (s) => s.rollNo, getName: (s) => s.fullName })
+      : students;
+  const effRoll = theme.settings.showRollColumn;
+  const effAdm = options.showAdmissionNo && theme.settings.showAdmissionNoColumn;
+  const effClass = options.showClassSection && theme.settings.showClassColumn;
+  const effGuardian = options.showGuardianName && theme.settings.showGuardianColumn;
+  const effPhone = options.showPhone && theme.settings.showPhoneColumn;
+  const effBlood = options.showBloodGroup && theme.settings.showBloodGroupColumn;
+  const effRemarks = options.showRemarksColumn && theme.settings.showRemarksColumn;
+  const effSigs = options.showSignatures && theme.settings.showSignatures;
+
+  const classCount = new Set(orderedStudents.map((s) => s.classId)).size;
+  const firstFormatted = orderedStudents[0]
+    ? formatDisplayRollNumber(orderedStudents[0].rollNo, options.format, classMap.get(orderedStudents[0].classId))
     : '—';
-  const lastStu = students[students.length - 1];
+  const lastStu = orderedStudents[orderedStudents.length - 1];
   const lastFormatted = lastStu
     ? formatDisplayRollNumber(lastStu.rollNo, options.format, classMap.get(lastStu.classId))
     : '—';
   y = drawSummaryCards(doc, theme, y, marginX, [
-    { label: 'Total Students', value: String(students.length), tone: 'primary' },
+    { label: 'Total Students', value: String(orderedStudents.length), tone: 'primary' },
     { label: 'Sections Covered', value: String(classCount), tone: 'secondary' },
     { label: 'Roll Range', value: `${firstFormatted} – ${lastFormatted}`, tone: 'accent' },
   ]);
 
-  const head: string[] = ['Roll No'];
-  if (options.showAdmissionNo) head.push('Admission No');
+  const head: string[] = [];
+  if (effRoll) head.push('Roll No');
+  if (effAdm) head.push('Admission No');
   head.push('Student Name');
-  if (options.showClassSection) head.push('Class / Section');
-  if (options.showGuardianName) head.push('Parent / Guardian');
-  if (options.showPhone) head.push('Phone');
-  if (options.showBloodGroup) head.push('Blood');
+  if (effClass) head.push('Class / Section');
+  if (effGuardian) head.push('Parent / Guardian');
+  if (effPhone) head.push('Phone');
+  if (effBlood) head.push('Blood');
   if (options.showSignatureColumn) head.push('Signature');
-  if (options.showRemarksColumn) head.push('Remarks');
+  if (effRemarks) head.push('Remarks');
 
-  const body = students.map((s) => {
+  const body = orderedStudents.map((s) => {
     const cls = classMap.get(s.classId);
-    const row: string[] = [formatDisplayRollNumber(s.rollNo, options.format, cls)];
-    if (options.showAdmissionNo) row.push(s.admissionNo || '—');
+    const row: string[] = [];
+    if (effRoll) row.push(formatDisplayRollNumber(s.rollNo, options.format, cls));
+    if (effAdm) row.push(s.admissionNo || '—');
     row.push(s.fullName);
-    if (options.showClassSection) row.push(cls?.name || s.section || '—');
-    if (options.showGuardianName) {
+    if (effClass) row.push(cls?.name || s.section || '—');
+    if (effGuardian) {
       row.push(s.guardianName ? `${getGuardianRelationLabel(s)}: ${s.guardianName}` : '—');
     }
-    if (options.showPhone) row.push(s.guardianPhone || s.phone || '—');
-    if (options.showBloodGroup) row.push(s.bloodGroup || 'Not Set');
+    if (effPhone) row.push(s.guardianPhone || s.phone || '—');
+    if (effBlood) row.push(s.bloodGroup || 'Not Set');
     if (options.showSignatureColumn) row.push('________________');
-    if (options.showRemarksColumn) row.push('');
+    if (effRemarks) row.push('');
     return row;
   });
 
@@ -1888,13 +2068,15 @@ export function exportRollNumberListPdf(params: {
     head: [head],
     body,
     ...getAutoTableTheme(theme, options.orientation === 'landscape' ? 8.5 : 8, 6),
-    columnStyles: {
-      0: { fontStyle: 'bold', textColor: theme.isPro ? theme.primary : INK_RGB },
-    },
+    columnStyles: effRoll
+      ? {
+          0: { fontStyle: 'bold', textColor: theme.isPro ? theme.primary : INK_RGB },
+        }
+      : undefined,
     margin: { top: 34, left: marginX, right: marginX, bottom: 50 },
   });
 
-  if (options.showSignatures) {
+  if (effSigs) {
     const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 40;
     const pageH = doc.internal.pageSize.getHeight();
     if (finalY + 75 > pageH - 42) {
@@ -1936,15 +2118,25 @@ export function exportRollNumberSlipsPdf(params: {
   const slipW = pageW - marginX * 2;
   const classMap = new Map(classes.map((c) => [c.id, c]));
 
+  const effShowPhoto = options.showPhoto && theme.settings.showStudentPhoto;
+  const effShowAdm = options.showAdmissionNo && theme.settings.showAdmissionNoColumn;
+  const effShowGuardian = options.showGuardianName && theme.settings.showGuardianColumn;
+  const effShowPhone = options.showPhone && theme.settings.showPhoneColumn;
+  const effShowSigs = options.showSignatures && theme.settings.showSignatures;
+  const orderedStudents =
+    theme.settings.studentSortBy === 'name'
+      ? sortPdfRows(students, 'name', { getRoll: (s) => s.rollNo, getName: (s) => s.fullName })
+      : students;
+
   const hasRibbon = Boolean(theme.isPro && theme.settings.multiColorRibbon);
   const hasInstructions = Boolean(options.instructions?.trim());
-  const hasGuardianRow = Boolean(options.showGuardianName || options.showPhone);
+  const hasGuardianRow = Boolean(effShowGuardian || effShowPhone);
   const hasExamRow = Boolean(options.examDate?.trim() || options.roomLabel?.trim());
   const metaRowCount = 1 + (hasGuardianRow ? 1 : 0) + (hasExamRow ? 1 : 0);
 
   drawWatermark(doc, theme);
 
-  students.forEach((student, idx) => {
+  orderedStudents.forEach((student, idx) => {
     const posOnPage = idx % perPage;
     if (idx > 0 && posOnPage === 0) {
       doc.addPage();
@@ -1961,10 +2153,10 @@ export function exportRollNumberSlipsPdf(params: {
       slipW,
       perPage,
       hasRibbon,
-      showPhoto: options.showPhoto,
+      showPhoto: effShowPhoto,
       metaRowCount,
       hasInstructions,
-      showSignatures: options.showSignatures,
+      showSignatures: effShowSigs,
     });
 
     // Outer card frame
@@ -2127,24 +2319,38 @@ export function exportRollNumberSlipsPdf(params: {
       doc.text(val || '—', xPos + lw, yPos, { maxWidth: Math.max(36, maxW - lw - 4) });
     };
 
-    drawPair('Class', cls?.name || student.section || '—', textX, lineY, colW);
-    if (options.showAdmissionNo) {
-      drawPair('Adm No', student.admissionNo || '—', textX + colW, lineY, colW);
+    if (theme.settings.showClassColumn) {
+      drawPair('Class', cls?.name || student.section || '—', textX, lineY, colW);
+    }
+    if (effShowAdm) {
+      drawPair(
+        'Adm No',
+        student.admissionNo || '—',
+        textX + (theme.settings.showClassColumn ? colW : 0),
+        lineY,
+        colW
+      );
     } else if (cls?.academicYear) {
-      drawPair('Session', cls.academicYear, textX + colW, lineY, colW);
+      drawPair(
+        'Session',
+        cls.academicYear,
+        textX + (theme.settings.showClassColumn ? colW : 0),
+        lineY,
+        colW
+      );
     }
     lineY += g.rowStep;
 
     if (hasGuardianRow) {
       const relationLabel = getGuardianRelationLabel(student);
-      if (options.showGuardianName) {
+      if (effShowGuardian) {
         drawPair(relationLabel, student.guardianName || '—', textX, lineY, colW);
       }
-      if (options.showPhone) {
+      if (effShowPhone) {
         drawPair(
           'Contact',
           student.guardianPhone || student.phone || '—',
-          textX + (options.showGuardianName ? colW : 0),
+          textX + (effShowGuardian ? colW : 0),
           lineY,
           colW
         );
@@ -2255,7 +2461,10 @@ export function exportClassTestMarksheetPdf(params: {
   });
 
   if (isBlank) {
-    const orderedRoster = [...sectionStudents].sort(sortStudentsByRollNo);
+    const orderedRoster =
+      theme.settings.studentSortBy === 'name'
+        ? sortPdfRows(sectionStudents, 'name', { getRoll: (s) => s.rollNo, getName: (s) => s.fullName })
+        : [...sectionStudents].sort(sortStudentsByRollNo);
     y = drawSummaryCards(doc, theme, y, marginX, [
       { label: 'Class / Section', value: test.className, tone: 'primary' },
       { label: 'Subjects', value: String(test.subjects.length), tone: 'secondary' },
@@ -2263,29 +2472,40 @@ export function exportClassTestMarksheetPdf(params: {
       { label: 'Students', value: String(orderedRoster.length), tone: 'primary' },
     ]);
 
-    const head = [
+    const blankTable = buildDynamicTableConfig(
       [
-        'Roll',
-        'Admission No',
-        'Student Name',
-        ...test.subjects.map((s) => `${s.subject} (/${s.maxScore})`),
-        `Total (/${test.totalMaxMarks})`,
-        'Remarks',
+        { key: 'roll', label: 'Roll', visible: theme.settings.showRollColumn, halign: 'center', fontStyle: 'bold' },
+        { key: 'admissionNo', label: 'Admission No', visible: theme.settings.showAdmissionNoColumn },
+        { key: 'studentName', label: 'Student Name', visible: true },
+        ...test.subjects.map((s) => ({
+          key: `sub_${s.subject}`,
+          label: `${s.subject} (/${s.maxScore})`,
+          visible: theme.settings.showSubjectScores,
+          halign: 'center' as const,
+        })),
+        { key: 'total', label: `Total (/${test.totalMaxMarks})`, visible: true, halign: 'center' },
+        { key: 'remarks', label: 'Remarks', visible: theme.settings.showRemarksColumn },
       ],
-    ];
-    const body = orderedRoster.map((s) => [
-      s.rollNo || '—',
-      s.admissionNo || '—',
-      s.fullName,
-      ...test.subjects.map(() => ''),
-      '',
-      '',
-    ]);
+      orderedRoster.map((s) => {
+        const rec: Record<string, string> = {
+          roll: s.rollNo || '—',
+          admissionNo: s.admissionNo || '—',
+          studentName: s.fullName,
+          total: '',
+          remarks: '',
+        };
+        test.subjects.forEach((sub) => {
+          rec[`sub_${sub.subject}`] = '';
+        });
+        return rec;
+      })
+    );
 
     autoTable(doc, {
       startY: y,
-      head,
-      body,
+      head: blankTable.head,
+      body: blankTable.body,
+      columnStyles: blankTable.columnStyles,
       ...getAutoTableTheme(theme, 8.5, 6.5),
       margin: { top: 34, left: marginX, right: marginX, bottom: 44 },
     });
@@ -2315,44 +2535,55 @@ export function exportClassTestMarksheetPdf(params: {
 
   const showPositions = theme.isPro && theme.settings.showStudentPositions;
   const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
-  const orderedRows = showPositions
-    ? [...test.studentRows].sort((a, b) => b.percentage - a.percentage)
-    : test.studentRows;
-  const positions = showPositions
-    ? computeStudentPositions(orderedRows, (r) => r.percentage)
-    : null;
+  const orderedRows = sortPdfRows(test.studentRows, theme.settings.studentSortBy, {
+    getRoll: (r) => r.student.rollNo,
+    getScore: (r) => r.percentage,
+    getName: (r) => r.student.fullName,
+  });
+  // Always compute merit positions from scores so Rank/Position is accurate even when sorted by Roll or Name
+  const positions = computeStudentPositions(orderedRows, (r) => r.percentage);
 
-  const head = [
+  const resTable = buildDynamicTableConfig(
     [
-      showPositions ? 'Position' : 'Rank',
-      'Roll',
-      'Student Name',
-      ...test.subjects.map((s) => `${s.subject} (/${s.maxScore})`),
-      'Total',
-      '%',
-      'Grade',
-      'Standing',
+      { key: 'pos', label: showPositions ? 'Position' : 'Rank', visible: true, halign: 'center', fontStyle: 'bold' },
+      { key: 'roll', label: 'Roll', visible: theme.settings.showRollColumn, halign: 'center', fontStyle: 'bold' },
+      { key: 'admissionNo', label: 'Adm No', visible: theme.settings.showAdmissionNoColumn },
+      { key: 'studentName', label: 'Student Name', visible: true },
+      ...test.subjects.map((s) => ({
+        key: `sub_${s.subject}`,
+        label: `${s.subject} (/${s.maxScore})`,
+        visible: theme.settings.showSubjectScores,
+        halign: 'center' as const,
+      })),
+      { key: 'total', label: 'Total', visible: true, halign: 'right' },
+      { key: 'pct', label: '%', visible: true, halign: 'right', fontStyle: 'bold' },
+      { key: 'grade', label: 'Grade', visible: theme.settings.showGradeColumn, halign: 'center' },
+      { key: 'standing', label: 'Standing', visible: theme.settings.showStandingColumn, halign: 'center' },
     ],
-  ];
-
-  const body = orderedRows.map((row, idx) => [
-    showPositions ? positions?.get(row)?.ordinal || String(idx + 1) : String(idx + 1),
-    row.student.rollNo || '—',
-    row.student.fullName,
-    ...test.subjects.map((cfg) => {
-      const subEntry = row.subjectScores[cfg.subject.toLowerCase()];
-      return subEntry ? String(subEntry.score) : '—';
-    }),
-    `${row.obtained}/${row.maxMarks}`,
-    `${row.percentage}%`,
-    row.letterGrade,
-    row.passed ? 'PASS' : 'FAIL',
-  ]);
+    orderedRows.map((row) => {
+      const pos = positions.get(row);
+      const rec: Record<string, string> = {
+        pos: showPositions ? pos?.ordinal || '—' : pos ? String(pos.rank) : '—',
+        roll: row.student.rollNo || '—',
+        admissionNo: row.student.admissionNo || '—',
+        studentName: row.student.fullName,
+        total: `${row.obtained}/${row.maxMarks}`,
+        pct: `${row.percentage}%`,
+        grade: row.letterGrade,
+        standing: row.passed ? 'PASS' : 'FAIL',
+      };
+      test.subjects.forEach((cfg) => {
+        const subEntry = row.subjectScores[cfg.subject.toLowerCase()];
+        rec[`sub_${cfg.subject}`] = subEntry ? String(subEntry.score) : '—';
+      });
+      return rec;
+    })
+  );
 
   autoTable(doc, {
     startY: y,
-    head,
-    body,
+    head: resTable.head,
+    body: resTable.body,
     ...getAutoTableTheme(theme, 8.5, 6),
     didParseCell: (data) => {
       if (data.section !== 'body') return;
@@ -2369,15 +2600,16 @@ export function exportClassTestMarksheetPdf(params: {
       if (fail) {
         data.cell.styles.fillColor = FAIL_ROW_BG_RGB;
         data.cell.styles.textColor = FAIL_TEXT_RGB;
-        const standingIdx = 3 + test.subjects.length + 3;
-        const pctIdx = 3 + test.subjects.length + 1;
-        if (data.column.index === pctIdx || data.column.index === standingIdx) {
+        if (
+          data.column.index === resTable.visibleIndexByKey.pct ||
+          data.column.index === resTable.visibleIndexByKey.standing
+        ) {
           data.cell.styles.fontStyle = 'bold';
         }
         return;
       }
-      if (showPositions && data.column.index === 0) {
-        const pos = positions?.get(row);
+      if (showPositions && data.column.index === resTable.visibleIndexByKey.pos) {
+        const pos = positions.get(row);
         if (pos?.rank === 1) {
           data.cell.styles.fillColor = TOP_1_BG_RGB;
           data.cell.styles.textColor = TOP_1_TEXT_RGB;
@@ -2391,8 +2623,7 @@ export function exportClassTestMarksheetPdf(params: {
         }
         return;
       }
-      const standingIdx = 3 + test.subjects.length + 3;
-      if (data.column.index === standingIdx) {
+      if (data.column.index === resTable.visibleIndexByKey.standing) {
         const pair = getStatusColorPair(row.passed ? 'PASS' : 'FAIL');
         if (pair) {
           data.cell.styles.textColor = pair.text;
@@ -2400,12 +2631,7 @@ export function exportClassTestMarksheetPdf(params: {
         }
       }
     },
-    columnStyles: {
-      [3 + test.subjects.length]: { halign: 'right' },
-      [3 + test.subjects.length + 1]: { halign: 'right', fontStyle: 'bold' },
-      [3 + test.subjects.length + 2]: { halign: 'center' },
-      [3 + test.subjects.length + 3]: { halign: 'center' },
-    },
+    columnStyles: resTable.columnStyles,
     margin: { top: 34, left: marginX, right: marginX, bottom: 44 },
   });
 
@@ -3451,11 +3677,16 @@ export function exportEmptyMarkSheetPdf(params: {
       currentY = lastTableFinalY + 18;
     }
 
+    const sortedGroupStudents =
+      theme.settings.studentSortBy === 'name'
+        ? sortPdfRows(group.students, 'name', { getRoll: (s) => s.rollNo, getName: (s) => s.fullName })
+        : group.students;
+
     lastTableFinalY = renderSectionTable({
       groupLabel: group.label,
       groupSections: group.sections,
       groupSubjects: group.subjects,
-      groupStudents: group.students,
+      groupStudents: sortedGroupStudents,
       showSectionColumn: group.sections.length > 1,
       startY: currentY,
     });

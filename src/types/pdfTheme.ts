@@ -17,6 +17,8 @@ export type PdfLogoSize = 'sm' | 'md' | 'lg';
 
 export type PdfDensity = 'compact' | 'comfortable' | 'spacious';
 
+export type PdfStudentSortBy = 'roll' | 'rank' | 'name';
+
 export interface PdfColorPalette {
   id: string;
   name: string;
@@ -56,6 +58,24 @@ export interface PdfDesignSettings {
   logoStyle: PdfLogoStyle;
   logoSize: PdfLogoSize;
   density: PdfDensity;
+  // Sorting & customizable PDF content (works in BOTH Standard & Pro)
+  studentSortBy: PdfStudentSortBy;
+  showHeaderSubtitle: boolean;
+  showHeaderMeta: boolean;
+  showSummaryCards: boolean;
+  showFooterText: boolean;
+  showStudentPhoto: boolean;
+  showRollColumn: boolean;
+  showAdmissionNoColumn: boolean;
+  showClassColumn: boolean;
+  showGuardianColumn: boolean;
+  showPhoneColumn: boolean;
+  showBloodGroupColumn: boolean;
+  showSubjectScores: boolean;
+  showGradeColumn: boolean;
+  showGpaColumn: boolean;
+  showStandingColumn: boolean;
+  showRemarksColumn: boolean;
 }
 
 export const PDF_COLOR_PALETTES: ReadonlyArray<PdfColorPalette> = [
@@ -230,6 +250,23 @@ export const DEFAULT_PDF_DESIGN: PdfDesignSettings = {
   logoStyle: 'rounded',
   logoSize: 'md',
   density: 'comfortable',
+  studentSortBy: 'roll',
+  showHeaderSubtitle: true,
+  showHeaderMeta: true,
+  showSummaryCards: true,
+  showFooterText: true,
+  showStudentPhoto: true,
+  showRollColumn: true,
+  showAdmissionNoColumn: true,
+  showClassColumn: true,
+  showGuardianColumn: true,
+  showPhoneColumn: true,
+  showBloodGroupColumn: true,
+  showSubjectScores: true,
+  showGradeColumn: true,
+  showGpaColumn: true,
+  showStandingColumn: true,
+  showRemarksColumn: true,
 };
 
 const STORAGE_KEY = 'edunex_pdf_design_settings_v1';
@@ -285,6 +322,7 @@ export function sanitizePdfDesignSettings(
   const validLogoStyles: PdfLogoStyle[] = ['rounded', 'circle', 'square'];
   const validLogoSizes: PdfLogoSize[] = ['sm', 'md', 'lg'];
   const validDensities: PdfDensity[] = ['compact', 'comfortable', 'spacious'];
+  const validSorts: PdfStudentSortBy[] = ['roll', 'rank', 'name'];
 
   return {
     mode: input.mode === 'pro' ? 'pro' : 'standard',
@@ -366,6 +404,73 @@ export function sanitizePdfDesignSettings(
     density: validDensities.includes(input.density as PdfDensity)
       ? (input.density as PdfDensity)
       : DEFAULT_PDF_DESIGN.density,
+    studentSortBy: validSorts.includes(input.studentSortBy as PdfStudentSortBy)
+      ? (input.studentSortBy as PdfStudentSortBy)
+      : DEFAULT_PDF_DESIGN.studentSortBy,
+    showHeaderSubtitle:
+      typeof input.showHeaderSubtitle === 'boolean'
+        ? input.showHeaderSubtitle
+        : DEFAULT_PDF_DESIGN.showHeaderSubtitle,
+    showHeaderMeta:
+      typeof input.showHeaderMeta === 'boolean'
+        ? input.showHeaderMeta
+        : DEFAULT_PDF_DESIGN.showHeaderMeta,
+    showSummaryCards:
+      typeof input.showSummaryCards === 'boolean'
+        ? input.showSummaryCards
+        : DEFAULT_PDF_DESIGN.showSummaryCards,
+    showFooterText:
+      typeof input.showFooterText === 'boolean'
+        ? input.showFooterText
+        : DEFAULT_PDF_DESIGN.showFooterText,
+    showStudentPhoto:
+      typeof input.showStudentPhoto === 'boolean'
+        ? input.showStudentPhoto
+        : DEFAULT_PDF_DESIGN.showStudentPhoto,
+    showRollColumn:
+      typeof input.showRollColumn === 'boolean'
+        ? input.showRollColumn
+        : DEFAULT_PDF_DESIGN.showRollColumn,
+    showAdmissionNoColumn:
+      typeof input.showAdmissionNoColumn === 'boolean'
+        ? input.showAdmissionNoColumn
+        : DEFAULT_PDF_DESIGN.showAdmissionNoColumn,
+    showClassColumn:
+      typeof input.showClassColumn === 'boolean'
+        ? input.showClassColumn
+        : DEFAULT_PDF_DESIGN.showClassColumn,
+    showGuardianColumn:
+      typeof input.showGuardianColumn === 'boolean'
+        ? input.showGuardianColumn
+        : DEFAULT_PDF_DESIGN.showGuardianColumn,
+    showPhoneColumn:
+      typeof input.showPhoneColumn === 'boolean'
+        ? input.showPhoneColumn
+        : DEFAULT_PDF_DESIGN.showPhoneColumn,
+    showBloodGroupColumn:
+      typeof input.showBloodGroupColumn === 'boolean'
+        ? input.showBloodGroupColumn
+        : DEFAULT_PDF_DESIGN.showBloodGroupColumn,
+    showSubjectScores:
+      typeof input.showSubjectScores === 'boolean'
+        ? input.showSubjectScores
+        : DEFAULT_PDF_DESIGN.showSubjectScores,
+    showGradeColumn:
+      typeof input.showGradeColumn === 'boolean'
+        ? input.showGradeColumn
+        : DEFAULT_PDF_DESIGN.showGradeColumn,
+    showGpaColumn:
+      typeof input.showGpaColumn === 'boolean'
+        ? input.showGpaColumn
+        : DEFAULT_PDF_DESIGN.showGpaColumn,
+    showStandingColumn:
+      typeof input.showStandingColumn === 'boolean'
+        ? input.showStandingColumn
+        : DEFAULT_PDF_DESIGN.showStandingColumn,
+    showRemarksColumn:
+      typeof input.showRemarksColumn === 'boolean'
+        ? input.showRemarksColumn
+        : DEFAULT_PDF_DESIGN.showRemarksColumn,
   };
 }
 
@@ -396,6 +501,23 @@ export function resolveEffectivePdfDesign(
       showHeaderDate: source.showHeaderDate,
       showPageNumbers: source.showPageNumbers,
       showSignatures: source.showSignatures,
+      studentSortBy: source.studentSortBy,
+      showHeaderSubtitle: source.showHeaderSubtitle,
+      showHeaderMeta: source.showHeaderMeta,
+      showSummaryCards: source.showSummaryCards,
+      showFooterText: source.showFooterText,
+      showStudentPhoto: source.showStudentPhoto,
+      showRollColumn: source.showRollColumn,
+      showAdmissionNoColumn: source.showAdmissionNoColumn,
+      showClassColumn: source.showClassColumn,
+      showGuardianColumn: source.showGuardianColumn,
+      showPhoneColumn: source.showPhoneColumn,
+      showBloodGroupColumn: source.showBloodGroupColumn,
+      showSubjectScores: source.showSubjectScores,
+      showGradeColumn: source.showGradeColumn,
+      showGpaColumn: source.showGpaColumn,
+      showStandingColumn: source.showStandingColumn,
+      showRemarksColumn: source.showRemarksColumn,
     };
   }
   return source;
