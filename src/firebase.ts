@@ -1,5 +1,4 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getAnalytics, isSupported } from 'firebase/analytics';
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
@@ -20,6 +19,12 @@ import firebaseAppletConfig from '../firebase-applet-config.json';
 
 export const FIREBASE_DATABASE_ID = firebaseAppletConfig.firestoreDatabaseId;
 
+const resolvedMeasurementId = (
+  import.meta.env.VITE_FIREBASE_MEASUREMENT_ID ||
+  firebaseAppletConfig.measurementId ||
+  ''
+).trim();
+
 export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey,
   authDomain: firebaseAppletConfig.authDomain,
@@ -27,9 +32,7 @@ export const firebaseConfig = {
   storageBucket: firebaseAppletConfig.storageBucket,
   messagingSenderId: firebaseAppletConfig.messagingSenderId,
   appId: firebaseAppletConfig.appId,
-  ...(firebaseAppletConfig.measurementId
-    ? { measurementId: firebaseAppletConfig.measurementId }
-    : {}),
+  ...(resolvedMeasurementId ? { measurementId: resolvedMeasurementId } : {}),
 };
 
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -57,13 +60,20 @@ try {
 
 export const db = dbInstance;
 
-// Initialize Analytics only when supported in browser context
-if (typeof window !== 'undefined') {
-  isSupported()
-    .then((ok) => {
-      if (ok) getAnalytics(firebaseApp);
-    })
-    .catch(() => {});
+export function trackAnalyticsEvent(
+  eventName: string,
+  params?: Record<string, unknown>
+): void {
+  if (typeof window === 'undefined' || !resolvedMeasurementId) return;
+  const w = window as Window & {
+    gtag?: (...args: unknown[]) => void;
+  };
+  if (typeof w.gtag === 'function') {
+    w.gtag('event', eventName, {
+      ...(params || {}),
+      send_to: resolvedMeasurementId,
+    });
+  }
 }
 
 export enum OperationType {

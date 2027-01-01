@@ -133,6 +133,37 @@ describe('autoSync wall-clock scheduling', () => {
     assert.equal(formatTimeRemainingShort(125_000), '2m 5s');
     assert.equal(formatTimeRemainingShort(15_000), '15s');
   });
+
+  it('keeps newly queued pending changes queued until 3 minutes have passed since last sync', () => {
+    const lastSync = 1_000_000;
+    const queuedAt = lastSync + 15_000;
+
+    // 1 second before 3-minute mark: still pending, should NOT sync yet
+    const beforeDue = evaluateAutoSyncDue({
+      isOnline: true,
+      hasSession: true,
+      isSyncing: false,
+      pendingCount: 3,
+      nowMs: lastSync + AUTO_SYNC_INTERVAL_MS - 1_000,
+      lastSyncAtMs: lastSync,
+      oldestPendingQueuedAtMs: queuedAt,
+    });
+    assert.equal(beforeDue.shouldSync, false);
+    assert.equal(beforeDue.reason, null);
+
+    // At exact 3 minutes from last sync: triggers interval sync
+    const atDue = evaluateAutoSyncDue({
+      isOnline: true,
+      hasSession: true,
+      isSyncing: false,
+      pendingCount: 3,
+      nowMs: lastSync + AUTO_SYNC_INTERVAL_MS,
+      lastSyncAtMs: lastSync,
+      oldestPendingQueuedAtMs: queuedAt,
+    });
+    assert.equal(atDue.shouldSync, true);
+    assert.equal(atDue.reason, 'interval');
+  });
 });
 
 describe('classTests lifecycle and marks resolution', () => {

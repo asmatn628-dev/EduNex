@@ -125,7 +125,6 @@ import {
 } from './utils/attendanceShards';
 import {
   AUTO_SYNC_HEARTBEAT_MS,
-  AUTO_SYNC_RESUME_DEBOUNCE_MS,
   evaluateAutoSyncDue,
   formatTimeRemainingShort,
   getNextAutoSyncRemainingMs,
@@ -452,11 +451,8 @@ export default function App() {
   const lastSyncFailedAtRef = useRef<number | null>(null);
   const prevOnlineRef = useRef<boolean>(isOnline);
   const queuedImmediateSyncRef = useRef<AutoSyncImmediateTrigger | null>(null);
-  const immediateFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduledAutoSyncTimerRef = useRef<number | null>(null);
   const appOpenSyncedKeyRef = useRef<string | null>(null);
-  const wasHiddenRef = useRef<boolean>(
-    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
-  );
   const [lastAutoSyncAtMs, setLastAutoSyncAtMs] = useState<number | null>(null);
   const [syncClockNowMs, setSyncClockNowMs] = useState<number>(() => Date.now());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -816,8 +812,6 @@ export default function App() {
             setPendingQueue(savedRemaining);
             if (savedRemaining.length === 0) {
               pendingToastShownRef.current = false;
-            } else {
-              queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
             }
           }
 
@@ -858,9 +852,6 @@ export default function App() {
             applyMutation: applyOptimisticMutation,
             isLocalCache: false,
           });
-          if (reconciled.remainingQueue.length > 0) {
-            queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
-          }
           loadedAttScopesRef.current.clear();
           bundleRef.current = reconciled.bundle;
           saveCachedBundle(currentUser.instituteId, currentUser.id, reconciled.bundle);
@@ -906,8 +897,8 @@ export default function App() {
           setPendingQueue(savedRemaining);
           if (savedRemaining.length === 0) {
             pendingToastShownRef.current = false;
-          } else {
-            queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
+          } else if (queue.length > 100) {
+            queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'batch_continue';
           }
           if (reconciledBundle) {
             bundleRef.current = reconciledBundle;
@@ -986,10 +977,6 @@ export default function App() {
                       pendingQueueRef.current = saved;
                       setPendingQueue(saved);
                     }
-                    if (reconciled.remainingQueue.length > 0) {
-                      queuedImmediateSyncRef.current =
-                        queuedImmediateSyncRef.current || 'pending_due';
-                    }
                     loadedAttScopesRef.current.clear();
                     bundleRef.current = reconciled.bundle;
                     saveCachedBundle(
@@ -1047,9 +1034,6 @@ export default function App() {
             );
             pendingQueueRef.current = saved;
             setPendingQueue(saved);
-          }
-          if (reconciled.remainingQueue.length > 0) {
-            queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
           }
           loadedAttScopesRef.current.clear();
           bundleRef.current = reconciled.bundle;
@@ -1356,8 +1340,8 @@ export default function App() {
       if (syncInFlightRef.current) {
         if (immediateTrigger === 'push_received') {
           queuedImmediateSyncRef.current = 'push_received';
-        } else if (loadPendingQueue(liveUser.instituteId, liveUser.id).length > 0) {
-          queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
+        } else if (immediateTrigger) {
+          queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || immediateTrigger;
         }
         return;
       }
@@ -1385,6 +1369,20 @@ export default function App() {
       }
     };
 
+    const scheduleExactAutoSync = (referenceSyncAtMs: number | null) => {
+      if (scheduledAutoSyncTimerRef.current !== null) {
+        window.clearTimeout(scheduledAutoSyncTimerRef.current);
+        scheduledAutoSyncTimerRef.current = null;
+      }
+      if (!navigator.onLine) return;
+      const remainingMs = getNextAutoSyncRemainingMs(referenceSyncAtMs, Date.now());
+      if (remainingMs <= 0) return;
+      scheduledAutoSyncTimerRef.current = window.setTimeout(() => {
+        scheduledAutoSyncTimerRef.current = null;
+        triggerSyncCheck();
+      }, remainingMs + 50);
+    };
+
     const appOpenScopeKey = `${currentUser.instituteId}:${currentUser.id}`;
     const shouldRunAppOpenSync = appOpenSyncedKeyRef.current !== appOpenScopeKey;
     appOpenSyncedKeyRef.current = appOpenScopeKey;
@@ -1395,98 +1393,21 @@ export default function App() {
         immediateTrigger: shouldRunAppOpenSync ? 'app_open' : null,
         forceFullReload: shouldRunAppOpenSync,
       });
+      scheduleExactAutoSync(lastAutoSyncAtRef.current);
     }
 
     const heartbeat = window.setInterval(() => {
       triggerSyncCheck();
     }, AUTO_SYNC_HEARTBEAT_MS);
 
-    const flushPendingBeforeUnload = () => {
-      if (immediateFlushTimerRef.current !== null) {
-        window.clearTimeout(immediateFlushTimerRef.current);
-        immediateFlushTimerRef.current = null;
-      }
-      const liveToken = tokenRef.current;
-      const liveUser = userRef.current;
-      if (!liveToken || !liveUser || !navigator.onLine || syncInFlightRef.current) return;
-      const pending = loadPendingQueue(liveUser.instituteId, liveUser.id);
-      if (pending.length === 0) return;
-
-      if (authModeRef.current === 'server') {
-        try {
-          const batch = pending.slice(0, 100);
-          const bodyStr = JSON.stringify({ mutations: batch });
-          if (bodyStr.length <= 60_000) {
-            void fetch('/api/institute/sync', {
-              method: 'POST',
-              credentials: 'include',
-              keepalive: true,
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${liveToken}`,
-              },
-              body: bodyStr,
-            }).then(async (res) => {
-              if (!res.ok) return;
-              const data = (await res.json().catch(() => null)) as {
-                ackedIds?: string[];
-                bundle?: InstituteBundle;
-              } | null;
-              if (!data) return;
-              const latest = loadPendingQueue(liveUser.instituteId, liveUser.id);
-              const { remainingQueue, bundle: nextBundle } = reconcileServerSyncResponse({
-                serverBundle: data.bundle,
-                latestQueue: latest,
-                ackedIds: data.ackedIds || [],
-                actorName: liveUser.displayName,
-                applyMutation: applyOptimisticMutation,
-              });
-              const saved = savePendingQueue(liveUser.instituteId, liveUser.id, remainingQueue);
-              pendingQueueRef.current = saved;
-              setPendingQueue(saved);
-              if (nextBundle) {
-                bundleRef.current = nextBundle;
-                saveCachedBundle(liveUser.instituteId, liveUser.id, nextBundle);
-                setBundle(nextBundle);
-              }
-            }).catch(() => {
-              // Offline / interrupted — mutations remain safely queued in localStorage
-            });
-            return;
-          }
-        } catch {
-          // Fall back to regular flush below
-        }
-      }
-      void flushSyncQueueRef.current(liveToken, liveUser, pending, undefined, false);
-    };
-
     const onVisibilityOrResume = (evt: Event) => {
-      if (evt.type === 'pagehide') {
-        wasHiddenRef.current = true;
-        flushPendingBeforeUnload();
+      if (evt.type === 'visibilitychange' && document.visibilityState !== 'visible') {
         return;
       }
-      if (document.visibilityState === 'hidden') {
-        wasHiddenRef.current = true;
-        flushPendingBeforeUnload();
-        return;
-      }
-      const resumedFromHidden = evt.type === 'visibilitychange' && wasHiddenRef.current;
-      if (evt.type === 'visibilitychange') {
-        wasHiddenRef.current = false;
-      }
-      const elapsedSinceLastSync =
-        lastAutoSyncAtRef.current === null ? Infinity : Date.now() - lastAutoSyncAtRef.current;
-      const immediateOnResume =
-        resumedFromHidden && elapsedSinceLastSync >= AUTO_SYNC_RESUME_DEBOUNCE_MS
-          ? 'app_open'
-          : null;
       triggerSyncCheck({
         isReconnectEvent: evt.type === 'online',
-        immediateTrigger: immediateOnResume,
-        forceFullReload: immediateOnResume !== null,
       });
+      scheduleExactAutoSync(lastAutoSyncAtRef.current);
     };
 
     const unsubscribePushSync = subscribeToPushSyncEvents((pushEvt) => {
@@ -1503,22 +1424,20 @@ export default function App() {
 
     window.addEventListener('online', onVisibilityOrResume);
     window.addEventListener('focus', onVisibilityOrResume);
-    window.addEventListener('pagehide', onVisibilityOrResume);
     document.addEventListener('visibilitychange', onVisibilityOrResume);
 
     return () => {
       window.clearInterval(heartbeat);
-      if (immediateFlushTimerRef.current !== null) {
-        window.clearTimeout(immediateFlushTimerRef.current);
-        immediateFlushTimerRef.current = null;
+      if (scheduledAutoSyncTimerRef.current !== null) {
+        window.clearTimeout(scheduledAutoSyncTimerRef.current);
+        scheduledAutoSyncTimerRef.current = null;
       }
       unsubscribePushSync();
       window.removeEventListener('online', onVisibilityOrResume);
       window.removeEventListener('focus', onVisibilityOrResume);
-      window.removeEventListener('pagehide', onVisibilityOrResume);
       document.removeEventListener('visibilitychange', onVisibilityOrResume);
     };
-  }, [isOnline, hasAuthToken, user?.id, user?.instituteId, navigateToTab]);
+  }, [isOnline, hasAuthToken, user?.id, user?.instituteId, lastAutoSyncAtMs, navigateToTab]);
 
   useEffect(() => {
     if (isOnline) {
@@ -2162,9 +2081,9 @@ export default function App() {
     pendingQueueRef.current = [];
     syncInFlightRef.current = false;
     queuedImmediateSyncRef.current = null;
-    if (immediateFlushTimerRef.current !== null) {
-      window.clearTimeout(immediateFlushTimerRef.current);
-      immediateFlushTimerRef.current = null;
+    if (scheduledAutoSyncTimerRef.current !== null) {
+      window.clearTimeout(scheduledAutoSyncTimerRef.current);
+      scheduledAutoSyncTimerRef.current = null;
     }
     appOpenSyncedKeyRef.current = null;
     lastAutoSyncAtRef.current = null;
@@ -2313,27 +2232,19 @@ export default function App() {
       }
 
       const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
-      if (onlineNow && tokenRef.current) {
+      if (!queuePersisted && onlineNow && tokenRef.current) {
+        // Emergency fallback: browser storage is full, so flush immediately instead of risking data loss
         if (syncInFlightRef.current) {
-          queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
+          queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'batch_continue';
         } else {
-          if (immediateFlushTimerRef.current !== null) {
-            clearTimeout(immediateFlushTimerRef.current);
-          }
-          immediateFlushTimerRef.current = setTimeout(() => {
-            immediateFlushTimerRef.current = null;
-            const liveToken = tokenRef.current;
-            const liveUser = userRef.current;
-            if (!liveToken || !liveUser || !navigator.onLine) return;
-            if (syncInFlightRef.current) {
-              queuedImmediateSyncRef.current = queuedImmediateSyncRef.current || 'pending_due';
-              return;
-            }
+          const liveToken = tokenRef.current;
+          const liveUser = userRef.current;
+          if (liveToken && liveUser) {
             const latestQueue = loadPendingQueue(liveUser.instituteId, liveUser.id);
             if (latestQueue.length > 0) {
               void flushSyncQueueRef.current(liveToken, liveUser, latestQueue, undefined, false);
             }
-          }, 300);
+          }
         }
       }
 
