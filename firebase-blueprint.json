@@ -1,23 +1,58 @@
 {
   "entities": {
+    "User": {
+      "title": "User",
+      "description": "Self-owned pointer storing the signed-in user's active institute workspace.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeInstituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid"]
+    },
     "Institute": {
       "title": "Institute",
       "description": "Multi-tenant school or academy workspace metadata.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "maxLength": 100 },
         "instituteType": { "type": "string", "maxLength": 40 },
         "code": { "type": "string", "maxLength": 32 },
         "tagline": { "type": "string", "maxLength": 120 },
         "address": { "type": "string", "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 40 },
-        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
         "academicYear": { "type": "string", "maxLength": 30 },
+        "logoUrl": { "type": "string", "maxLength": 300 },
+        "logoKey": { "type": "string", "maxLength": 240 },
+        "classCatalog": { "type": "array", "description": "Configured class grade levels for this institute." },
         "classDefaultFees": { "type": "object", "description": "Default monthly tuition fee keyed by normalized class level." },
-        "portalLoginAccess": { "type": "object", "description": "Per-role portal login toggles (teacher, parent, student). Defaults to false (off) until enabled by an admin." }
+        "portalLoginAccess": { "type": "object", "description": "Per-role portal login toggles (teacher, parent, student)." },
+        "subscription": { "type": "object", "description": "Server-managed subscription state (read-only to clients)." },
+        "createdAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "name", "code"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Per-institute RBAC membership document linking a Firebase Auth UID to a role and linked student IDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "teacher", "parent", "student"] },
+        "linkedStudentIds": { "type": "array", "description": "Student IDs accessible to a parent or student member." },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "instituteId", "displayName", "email", "role"]
     },
     "ClassSection": {
       "title": "ClassSection",
@@ -31,6 +66,7 @@
         "section": { "type": "string", "maxLength": 20 },
         "classTeacherId": { "type": "string", "maxLength": 128 },
         "room": { "type": "string", "maxLength": 40 },
+        "subjects": { "type": "array", "description": "Assigned subject names for this section." },
         "defaultFee": { "type": "number" },
         "academicYear": { "type": "string", "maxLength": 30 }
       },
@@ -52,6 +88,8 @@
         "weeklyPeriods": { "type": "number" },
         "passingScore": { "type": "number" },
         "maxScore": { "type": "number" },
+        "teacherIds": { "type": "array", "description": "Assigned teacher profile IDs." },
+        "classIds": { "type": "array", "description": "Assigned class section IDs." },
         "status": { "type": "string", "enum": ["active", "archived"] },
         "createdAt": { "type": "string", "maxLength": 32 }
       },
@@ -74,6 +112,66 @@
         "room": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "instituteId", "classId", "dayOfWeek", "periodNumber", "subject"]
+    },
+    "StudentRecord": {
+      "title": "StudentRecord",
+      "description": "Enrolled student profile and guardian contact information scoped by class section.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "admissionNo": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "section": { "type": "string", "maxLength": 40 },
+        "rollNo": { "type": "string", "maxLength": 24 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "guardianRelation": { "type": "string", "enum": ["parent", "guardian"] },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "guardianEmail": { "type": "string", "maxLength": 160 },
+        "guardianPhone": { "type": "string", "maxLength": 40 },
+        "bloodGroup": { "type": "string", "maxLength": 16 },
+        "dob": { "type": "string", "maxLength": 24 },
+        "address": { "type": "string", "maxLength": 240 },
+        "cnic": { "type": "string", "maxLength": 32 },
+        "caste": { "type": "string", "maxLength": 60 },
+        "motherTongue": { "type": "string", "maxLength": 60 },
+        "religion": { "type": "string", "maxLength": 60 },
+        "gender": { "type": "string", "enum": ["male", "female", "other", ""] },
+        "nationality": { "type": "string", "maxLength": 60 },
+        "birthPlace": { "type": "string", "maxLength": 80 },
+        "guardianCnic": { "type": "string", "maxLength": 32 },
+        "guardianOccupation": { "type": "string", "maxLength": 80 },
+        "guardianEducation": { "type": "string", "maxLength": 80 },
+        "guardianCaste": { "type": "string", "maxLength": 60 },
+        "guardianMotherTongue": { "type": "string", "maxLength": 60 },
+        "guardianAddress": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 300 },
+        "photoKey": { "type": "string", "maxLength": 240 },
+        "monthlyFee": { "type": "number" },
+        "sectionHistory": { "type": "array", "description": "Historical class/section assignment timeline." },
+        "loginEnabled": { "type": "boolean" },
+        "parentLoginEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "inactive"] }
+      },
+      "required": ["id", "instituteId", "fullName"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily student attendance entry scoped by student and class section.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["present", "absent", "late", "excused"] },
+        "markedBy": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "instituteId", "studentId", "classId", "date", "status"]
     },
     "LeaveRequest": {
       "title": "LeaveRequest",
@@ -116,6 +214,7 @@
         "percentage": { "type": "number" },
         "letterGrade": { "type": "string", "maxLength": 8 },
         "gpaPoints": { "type": "number" },
+        "teacherId": { "type": "string", "maxLength": 128 },
         "remarks": { "type": "string", "maxLength": 240 },
         "gradedAt": { "type": "string", "maxLength": 32 }
       },
@@ -123,7 +222,7 @@
     },
     "ClassTest": {
       "title": "ClassTest",
-      "description": "Scheduled or conducted class test with configured subjects and max scores so teachers can create tests first and record student marks later.",
+      "description": "Scheduled or conducted class test with configured subjects and max scores.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -133,14 +232,11 @@
         "assessmentType": { "type": "string", "enum": ["test", "homework", "quiz", "midterm", "final"] },
         "term": { "type": "string", "maxLength": 40 },
         "testDate": { "type": "string", "maxLength": 16 },
-        "subjects": {
-          "type": "array",
-          "description": "Subjects and max scores included in the class test."
-        },
+        "subjects": { "type": "array", "description": "Subjects and max scores included in the class test." },
         "passingScore": { "type": "number" },
         "status": { "type": "string", "enum": ["scheduled", "conducted"] },
         "notes": { "type": "string", "maxLength": 300 },
-        "seenBy": { "type": "object", "description": "Map of studentId to seen receipt ({ seenAt, seenByRole, seenByName })." },
+        "seenBy": { "type": "object", "description": "Map of studentId to seen receipt." },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "maxLength": 40 }
@@ -149,7 +245,7 @@
     },
     "HomeworkAssignment": {
       "title": "HomeworkAssignment",
-      "description": "Class homework assignment with student submission and parent/student seen receipt maps.",
+      "description": "Class homework assignment with attachment metadata, submissions, and seen receipts.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -161,15 +257,17 @@
         "dueDate": { "type": "string", "maxLength": 16 },
         "teacherId": { "type": "string", "maxLength": 128 },
         "teacherName": { "type": "string", "maxLength": 100 },
+        "attachmentKey": { "type": "string", "maxLength": 240 },
+        "attachmentName": { "type": "string", "maxLength": 140 },
         "submissions": { "type": "object", "description": "Map of studentId to submission status." },
-        "seenBy": { "type": "object", "description": "Map of studentId to seen receipt ({ seenAt, seenByRole, seenByName })." },
+        "seenBy": { "type": "object", "description": "Map of studentId to seen receipt." },
         "createdAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "instituteId", "classId", "subject", "title", "dueDate"]
     },
     "FeeInvoice": {
       "title": "FeeInvoice",
-      "description": "Student tuition or fee invoice scoped to a class section for teacher ledger access.",
+      "description": "Student tuition or fee invoice scoped to a class section.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -183,15 +281,59 @@
         "dueDate": { "type": "string", "maxLength": 16 },
         "status": { "type": "string", "enum": ["paid", "partial", "unpaid", "overdue"] },
         "discount": { "type": "number" },
+        "receiptNo": { "type": "string", "maxLength": 40 },
         "paidBy": { "type": "string", "maxLength": 120 },
         "recordedBy": { "type": "string", "maxLength": 120 },
         "paymentMethod": { "type": "string", "maxLength": 40 },
         "paidAt": { "type": "string", "maxLength": 24 },
         "paymentNote": { "type": "string", "maxLength": 240 },
         "month": { "type": "string", "maxLength": 10 },
-        "familyKey": { "type": "string", "maxLength": 40 }
+        "familyKey": { "type": "string", "maxLength": 40 },
+        "waived": { "type": "boolean" },
+        "waivedReason": { "type": "string", "maxLength": 200 }
       },
       "required": ["id", "instituteId", "studentId", "title", "amountDue", "amountPaid", "dueDate", "status"]
+    },
+    "TeacherProfile": {
+      "title": "TeacherProfile",
+      "description": "Faculty profile with salary configuration and subject assignments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "employeeNo": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "department": { "type": "string", "maxLength": 80 },
+        "subjects": { "type": "array", "description": "Subjects taught by this teacher." },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "baseSalary": { "type": "number" },
+        "allowances": { "type": "number" },
+        "deductions": { "type": "number" },
+        "loginEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "on_leave"] }
+      },
+      "required": ["id", "instituteId", "fullName"]
+    },
+    "PayrollRecord": {
+      "title": "PayrollRecord",
+      "description": "Monthly faculty payroll record (strictly admin-only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "month": { "type": "string", "maxLength": 10 },
+        "baseSalary": { "type": "number" },
+        "allowances": { "type": "number" },
+        "deductions": { "type": "number" },
+        "netPay": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "pending"] },
+        "paidAt": { "type": "string", "maxLength": 24 },
+        "referenceNo": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "instituteId", "teacherId", "month", "netPay", "paymentStatus"]
     },
     "TeacherAttendanceRecord": {
       "title": "TeacherAttendanceRecord",
@@ -209,12 +351,53 @@
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "instituteId", "teacherId", "date", "status"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Institute calendar event, exam, holiday, meeting, or deadline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 16 },
+        "endDate": { "type": "string", "maxLength": 16 },
+        "category": { "type": "string", "enum": ["exam", "holiday", "meeting", "deadline", "event"] },
+        "audience": { "type": "string", "enum": ["all", "teachers", "parents", "students"] },
+        "location": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "instituteId", "title", "date", "category"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Campus notice targeted to all users or a specific role.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "targetRole": { "type": "string", "enum": ["all", "admin", "teacher", "parent", "student"] },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "instituteId", "title", "body", "priority"]
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Self-owned user workspace pointer documents."
+    },
     "/institutes/{instituteId}": {
       "schema": { "$ref": "#/entities/Institute" },
       "description": "Root institute profile documents."
+    },
+    "/institutes/{instituteId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Per-institute RBAC membership documents."
     },
     "/institutes/{instituteId}/classes/{classId}": {
       "schema": { "$ref": "#/entities/ClassSection" },
@@ -227,6 +410,14 @@
     "/institutes/{instituteId}/timetable/{slotId}": {
       "schema": { "$ref": "#/entities/TimetableSlot" },
       "description": "Weekly class period schedules belonging to an institute."
+    },
+    "/institutes/{instituteId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "Enrolled student profiles belonging to an institute."
+    },
+    "/institutes/{instituteId}/attendance/{attId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Daily student attendance entries."
     },
     "/institutes/{instituteId}/leaveRequests/{requestId}": {
       "schema": { "$ref": "#/entities/LeaveRequest" },
@@ -248,9 +439,25 @@
       "schema": { "$ref": "#/entities/FeeInvoice" },
       "description": "Student fee invoices scoped by student and class section."
     },
+    "/institutes/{instituteId}/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/TeacherProfile" },
+      "description": "Faculty profile records."
+    },
+    "/institutes/{instituteId}/payroll/{payId}": {
+      "schema": { "$ref": "#/entities/PayrollRecord" },
+      "description": "Admin-only monthly faculty payroll records."
+    },
     "/institutes/{instituteId}/teacherAttendance/{tattId}": {
       "schema": { "$ref": "#/entities/TeacherAttendanceRecord" },
       "description": "Daily faculty attendance entries with admin any-date edit and teacher same-day self-edit rules."
+    },
+    "/institutes/{instituteId}/calendarEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Institute calendar events, exams, holidays, and deadlines."
+    },
+    "/institutes/{instituteId}/announcements/{annId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Campus announcements targeted by role."
     }
   }
 }

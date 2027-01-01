@@ -88,7 +88,20 @@ test('R2 config and worker advertise and validate all partitioned, chunked, and 
     assert.equal(isValidR2ShardName(name), false, `Expected shard "${name}" to be invalid`);
   }
 
-  const res = await worker.fetch(new Request('https://worker.example.com/health'), {});
+  const unauthRes = await worker.fetch(new Request('https://worker.example.com/health'), {
+    R2_SYNC_TOKEN: 'test-token',
+  });
+  assert.equal(unauthRes.status, 200);
+  const unauthBody = (await unauthRes.json()) as Record<string, unknown>;
+  assert.equal(unauthBody.ok, true);
+  assert.equal(unauthBody.rules, undefined, 'Unauthenticated /health must not leak storage rules');
+
+  const res = await worker.fetch(
+    new Request('https://worker.example.com/health', {
+      headers: { 'X-R2-Sync-Token': 'test-token' },
+    }),
+    { R2_SYNC_TOKEN: 'test-token' }
+  );
   assert.equal(res.status, 200);
   const body = (await res.json()) as {
     rules: { allowedShards: string[]; dynamicShardPatterns: string[] };
@@ -438,23 +451,12 @@ test('r2PartitionStore auto-splits large rosters into multi-file chunks, skips u
 
   const r2Shards = new Map<string, unknown>();
   const putCounts = new Map<string, number>();
-  let rejectDynamicShards = false;
 
   globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
     const shardName = url.searchParams.get('name') || '';
     const instId = (init?.headers as Record<string, string> | undefined)?.['X-Institute-Id'] || '';
     const key = `${instId}:${shardName}`;
-
-    if (
-      rejectDynamicShards &&
-      (shardName.startsWith('auth-idx/') ||
-        shardName.startsWith('roster/students/') ||
-        shardName.startsWith('grades/') ||
-        shardName.startsWith('finance/'))
-    ) {
-      return new Response(JSON.stringify({ error: `Invalid shard name "${shardName}".` }), { status: 400 });
-    }
 
     if (init?.method === 'PUT') {
       putCounts.set(shardName, (putCounts.get(shardName) || 0) + 1);
@@ -540,29 +542,6 @@ test('r2PartitionStore auto-splits large rosters into multi-file chunks, skips u
     const loadedRoster = await partitionStore.loadRosterPartitioned(instId, baseInst, second.manifest);
     assert.equal(loadedRoster.students.length, 9000);
     assert.equal(loadedRoster.students[8999].fullName, 'Updated Last Student Name');
-
-    // Verify graceful fallback if remote R2 worker is older and returns 400 Invalid shard name
-    partitionStore.clearR2PartitionCaches();
-    rejectDynamicShards = true;
-    await partitionStore.applyAuthBucketMutations([
-      {
-        key: 'p10_3119998888',
-        upsertUser: {
-          id: 'u-fb-1',
-          instituteId: instId,
-          role: 'teacher',
-          displayName: 'Fallback Teacher',
-          email: '',
-          phone: '03119998888',
-          passwordHash: 's:h',
-          linkedStudentIds: [],
-        },
-      },
-    ]);
-    assert.equal(partitionStore.isNewDynamicShardUnsupported(), true);
-    const fallbackUsers = await partitionStore.lookupAuthInR2Buckets('p10_3119998888');
-    assert.equal(fallbackUsers.length, 1);
-    assert.equal(fallbackUsers[0].id, 'u-fb-1');
   } finally {
     globalThis.fetch = prevFetch;
     if (prevR2Url === undefined) delete process.env.R2_URL;
@@ -1112,7 +1091,7 @@ test('R2 Audit & Optimization: deduplicates auth tuples, prunes legacy ea_ admin
     partitionStore.clearR2PartitionCaches();
     const cloudStore = await import('../server/cloudStore.ts');
 
-    // 1. Pre-seed duplicate tuples and a legacy ea_ key for an admin
+    // 1. Pre-seed duplicate tuples in a phone auth bucket and confirm canonical em_ lookup ignores legacy ea_ keys
     const instId = 'inst-audit-opt';
     const adminUser = {
       id: 'u-adm-opt',
@@ -1149,10 +1128,12 @@ test('R2 Audit & Optimization: deduplicates auth tuples, prunes legacy ea_ admin
       },
     });
 
-    // Legacy fallback works BEFORE admin re-syncs
+    // Legacy ea_ key is no longer queried or returned (canonical em_ only)
     const legacyHit = await cloudStore.lookupAuthAccountsByEmail('optadmin@school.edu');
-    assert.equal(legacyHit.length, 1);
-    assert.equal(legacyHit[0].id, adminUser.id);
+    assert.equal(legacyHit.length, 0);
+    if (canonicalBucketShard !== legacyBucketShard) {
+      assert.equal(getCounts.get(`__edunex_registry__:${legacyBucketShard}`) || 0, 0);
+    }
 
     // Deduplicate phone tuple on mutation, then re-run identical upsert -> second run must skip PUT
     const dupPhoneFullKey = `__edunex_registry__:${dupPhoneBucket}`;
@@ -1233,11 +1214,9 @@ test('R2 Audit & Optimization: deduplicates auth tuples, prunes legacy ea_ admin
     });
     assert.ok(initialVersion);
 
-    // Canonical key is populated; legacy ea_ key is removed
+    // Canonical key is populated (and sync does not waste writes touching legacy ea_ buckets)
     const canonicalDoc = r2Shards.get(`__edunex_registry__:${canonicalBucketShard}`) as { a: Record<string, unknown[][]> };
     assert.equal(canonicalDoc?.a?.[canonicalKey]?.length, 1);
-    const prunedLegacyDoc = r2Shards.get(`__edunex_registry__:${legacyBucketShard}`) as { a: Record<string, unknown[][]> };
-    assert.equal(prunedLegacyDoc?.a?.[legacyKey], undefined, 'Legacy ea_ key must be pruned on sync');
 
     // Email lookup finds admin via canonical em_ key in 1 read (does not hit legacy ea_ key)
     partitionStore.clearR2PartitionCaches();
@@ -1295,5 +1274,148 @@ test('R2 Audit & Optimization: deduplicates auth tuples, prunes legacy ea_ admin
     if (prevDisableFs === undefined) delete process.env.DISABLE_FIRESTORE;
     else process.env.DISABLE_FIRESTORE = prevDisableFs;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('R2 security hardening: blocks reserved tenants, tenant mismatch, bad token length, oversized payloads, invalid JSON, prototype keys, and local fallback', async () => {
+  const { env, objects } = createMockR2Env();
+  const systemHeaders = {
+    'X-R2-Sync-Token': 'test-token',
+    'X-Institute-Id': 'inst-sec-1',
+    'X-User-Role': 'system',
+  };
+
+  // 1. Reserved tenants denied for non-system roles
+  for (const reserved of ['__edunex_registry__', '_global_esheet', '_health_probe']) {
+    const res = await worker.fetch(
+      new Request(`https://worker.example.com/shard?name=roster`, {
+        method: 'GET',
+        headers: {
+          'X-R2-Sync-Token': 'test-token',
+          'X-Institute-Id': reserved,
+          'X-User-Role': 'admin',
+        },
+      }),
+      env
+    );
+    assert.equal(res.status, 403, `Expected 403 for reserved tenant ${reserved}`);
+  }
+
+  // 2. Header/query instituteId mismatch rejected
+  const mismatchRes = await worker.fetch(
+    new Request('https://worker.example.com/shard?name=roster&instituteId=other-inst', {
+      method: 'GET',
+      headers: systemHeaders,
+    }),
+    env
+  );
+  assert.equal(mismatchRes.status, 403);
+
+  // 3. Token mismatch with different length rejected (401)
+  const badLenTokenRes = await worker.fetch(
+    new Request('https://worker.example.com/shard?name=roster', {
+      method: 'GET',
+      headers: { ...systemHeaders, 'X-R2-Sync-Token': 'x' },
+    }),
+    env
+  );
+  assert.equal(badLenTokenRes.status, 401);
+
+  // 4. Oversized Content-Length rejected (413) before buffering body
+  const oversizedRes = await worker.fetch(
+    new Request('https://worker.example.com/shard?name=roster', {
+      method: 'PUT',
+      headers: {
+        ...systemHeaders,
+        'Content-Type': 'application/json',
+        'Content-Length': String(25 * 1024 * 1024),
+      },
+      body: '{}',
+    }),
+    env
+  );
+  assert.equal(oversizedRes.status, 413);
+
+  // 5. Malformed or non-object JSON rejected on PUT /shard
+  for (const badBody of ['{not-json', '"plain-string"', '123', 'null']) {
+    const badJsonRes = await worker.fetch(
+      new Request('https://worker.example.com/shard?name=roster', {
+        method: 'PUT',
+        headers: { ...systemHeaders, 'Content-Type': 'application/json' },
+        body: badBody,
+      }),
+      env
+    );
+    assert.equal(badJsonRes.status, 400, `Expected 400 for body ${badBody}`);
+  }
+
+  // 6. Prototype keys ignored during attendance date slicing
+  objects.set(
+    'inst-sec-1/data/sections/sec1/attendance/2026-12.json',
+    '{"v":2,"c":"sec1","m":"2026-12","by":{"10":["u1"]},"r":{"stu-1":".........P","__proto__":".........P","constructor":".........A"},"__proto__":{"polluted":true},"constructor":{"bad":1}}'
+  );
+  const slicedRes = await worker.fetch(
+    new Request('https://worker.example.com/shard?name=sections/sec1/attendance/2026-12&date=2026-12-10', {
+      method: 'GET',
+      headers: systemHeaders,
+    }),
+    env
+  );
+  assert.equal(slicedRes.status, 200);
+  assert.equal(slicedRes.headers.get('X-Edge-Date-Sliced'), '2026-12-10');
+  const sliced = (await slicedRes.json()) as { r: Record<string, string> };
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(sliced, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(sliced.r, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(sliced.r, '__proto__'), false);
+  assert.equal(sliced.r['stu-1'], '.........P');
+
+  // 7. Invalid calendar date returns unsliced shard without crashing or mutating prototypes
+  const badDateRes = await worker.fetch(
+    new Request('https://worker.example.com/shard?name=sections/sec1/attendance/2026-12&date=2026-02-31', {
+      method: 'GET',
+      headers: systemHeaders,
+    }),
+    env
+  );
+  assert.equal(badDateRes.status, 200);
+  assert.equal(badDateRes.headers.get('X-Edge-Date-Sliced'), null);
+
+  // 8. fetchInstituteObject does not fall back to local disk when R2 is configured
+  const prevR2Url = process.env.R2_URL;
+  const prevR2Token = process.env.R2_SYNC_TOKEN;
+  const prevDisableR2 = process.env.DISABLE_R2;
+  const prevFetch = globalThis.fetch;
+  process.env.R2_URL = 'https://mock-r2.local';
+  process.env.R2_SYNC_TOKEN = 'secret-test-token';
+  delete process.env.DISABLE_R2;
+
+  try {
+    const r2Client = await import('../server/r2Client.ts');
+
+    globalThis.fetch = (async () => new Response('Not found', { status: 404 })) as typeof fetch;
+    const missing = await r2Client.fetchInstituteObject({
+      instituteId: 'inst-sec-1',
+      key: 'inst-sec-1/logos/123_abc.png',
+    });
+    assert.equal(missing, null);
+
+    globalThis.fetch = (async () => new Response('Forbidden', { status: 403 })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        r2Client.fetchInstituteObject({
+          instituteId: 'inst-sec-1',
+          key: 'inst-sec-1/logos/123_abc.png',
+        }),
+      /forbidden/i
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevR2Url === undefined) delete process.env.R2_URL;
+    else process.env.R2_URL = prevR2Url;
+    if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
+    else process.env.R2_SYNC_TOKEN = prevR2Token;
+    if (prevDisableR2 === undefined) delete process.env.DISABLE_R2;
+    else process.env.DISABLE_R2 = prevDisableR2;
   }
 });

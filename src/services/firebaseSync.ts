@@ -670,28 +670,31 @@ export async function syncMutationToFirestore(
         const entries = Array.isArray(p.entries)
           ? (p.entries as Array<Partial<AttendanceRecord>>)
           : [];
-        const batch = writeBatch(db);
         const nowIso = new Date().toISOString();
-        for (const rec of entries) {
-          if (!rec.studentId || !rec.date || !rec.classId || !rec.status) continue;
-          const id = rec.id || `att-${rec.studentId}-${rec.date}`;
-          batch.set(
-            doc(db, `${base}/attendance`, id),
-            compactRecord({
-              id,
-              instituteId,
-              studentId: String(rec.studentId),
-              classId: String(rec.classId),
-              date: String(rec.date),
-              status: rec.status,
-              markedBy: user.teacherId || user.id,
-              note: rec.note ? String(rec.note).trim().slice(0, 200) : undefined,
-              updatedAt: nowIso,
-            }),
-            { merge: true }
-          );
+        const valid = entries.filter((rec) => Boolean(rec.studentId && rec.date && rec.classId && rec.status));
+        for (let i = 0; i < valid.length; i += 400) {
+          const chunk = valid.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const rec of chunk) {
+            const id = rec.id || `att-${rec.studentId}-${rec.date}`;
+            batch.set(
+              doc(db, `${base}/attendance`, id),
+              compactRecord({
+                id,
+                instituteId,
+                studentId: String(rec.studentId),
+                classId: String(rec.classId),
+                date: String(rec.date),
+                status: rec.status,
+                markedBy: user.teacherId || user.id,
+                note: rec.note ? String(rec.note).trim().slice(0, 200) : undefined,
+                updatedAt: nowIso,
+              }),
+              { merge: true }
+            );
+          }
+          await batch.commit();
         }
-        await batch.commit();
         break;
       }
       case 'SUBMIT_LEAVE_REQUEST': {
@@ -869,31 +872,34 @@ export async function syncMutationToFirestore(
         const entries = Array.isArray(p.entries)
           ? (p.entries as Array<Partial<GradeRecord>>)
           : [];
-        const batch = writeBatch(db);
-        for (const rec of entries) {
-          if (!rec.studentId || !rec.subject || !rec.assessmentName) continue;
-          const score = Number(rec.score ?? 0);
-          const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
-          const comp = computeLetterAndGpa(score, maxScore);
-          const id =
-            rec.id ||
-            `grd-${rec.studentId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          batch.set(
-            doc(db, `${base}/grades`, id),
-            compactRecord({
-              ...rec,
-              id,
-              instituteId,
-              score,
-              maxScore,
-              percentage: comp.percentage,
-              letterGrade: comp.letterGrade,
-              gpaPoints: comp.gpaPoints,
-              gradedAt: rec.gradedAt || new Date().toISOString().slice(0, 10),
-            })
-          );
+        const valid = entries.filter((rec) => Boolean(rec.studentId && rec.subject && rec.assessmentName));
+        for (let i = 0; i < valid.length; i += 400) {
+          const chunk = valid.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const rec of chunk) {
+            const score = Number(rec.score ?? 0);
+            const maxScore = Math.max(1, Number(rec.maxScore ?? 100));
+            const comp = computeLetterAndGpa(score, maxScore);
+            const id =
+              rec.id ||
+              `grd-${rec.studentId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            batch.set(
+              doc(db, `${base}/grades`, id),
+              compactRecord({
+                ...rec,
+                id,
+                instituteId,
+                score,
+                maxScore,
+                percentage: comp.percentage,
+                letterGrade: comp.letterGrade,
+                gpaPoints: comp.gpaPoints,
+                gradedAt: rec.gradedAt || new Date().toISOString().slice(0, 10),
+              })
+            );
+          }
+          await batch.commit();
         }
-        await batch.commit();
         break;
       }
       case 'DELETE_GRADE': {
@@ -1223,48 +1229,75 @@ export async function syncMutationToFirestore(
         const id = rec.id || `stu-${Date.now()}`;
         const targetClassId = String(rec.classId || '');
         const resolvedRelation = normalizeGuardianRelation(rec.guardianRelation);
-        const allStudentsSnap = await getDocs(
-          query(collection(db, `${base}/students`), limit(1000))
-        );
-        const allStudents = allStudentsSnap.docs.map((d) => {
-          const data = d.data() as Partial<StudentRecord>;
-          return {
-            id: d.id,
-            admissionNo: String(data.admissionNo || ''),
-            classId: String(data.classId || ''),
-            rollNo: String(data.rollNo || ''),
-          };
-        });
-        const existingSelf = allStudents.find((s) => s.id === id);
-        const resolvedAdmissionNo = resolveStudentAdmissionNo({
-          requestedAdmissionNo: rec.admissionNo,
-          existingAdmissionNo: existingSelf?.admissionNo,
-          students: allStudents,
-          excludeStudentId: existingSelf ? id : undefined,
-        });
-        if (targetClassId) {
-          let sectionStudents: Array<{ id: string; classId: string; rollNo: string }>;
-          if (allStudentsSnap.size < 1000) {
-            sectionStudents = allStudents
-              .filter((s) => s.classId === targetClassId)
-              .map((s) => ({ id: s.id, classId: s.classId, rollNo: s.rollNo }));
-          } else {
-            const sectionSnap = await getDocs(
-              query(
-                collection(db, `${base}/students`),
-                where('classId', '==', targetClassId),
-                limit(500)
-              )
-            );
-            sectionStudents = sectionSnap.docs.map((d) => {
-              const data = d.data() as Partial<StudentRecord>;
-              return {
-                id: d.id,
-                classId: String(data.classId || targetClassId),
-                rollNo: String(data.rollNo || ''),
-              };
-            });
+        const hasManualAdmissionNo = Boolean(rec.admissionNo && String(rec.admissionNo).trim());
+
+        let sectionStudents: Array<{ id: string; classId: string; rollNo: string }> = [];
+        let resolvedAdmissionNo: string;
+
+        if (hasManualAdmissionNo && targetClassId) {
+          const sectionSnap = await getDocs(
+            query(
+              collection(db, `${base}/students`),
+              where('classId', '==', targetClassId),
+              limit(500)
+            )
+          );
+          sectionStudents = sectionSnap.docs.map((d) => {
+            const data = d.data() as Partial<StudentRecord>;
+            return {
+              id: d.id,
+              classId: String(data.classId || targetClassId),
+              rollNo: String(data.rollNo || ''),
+            };
+          });
+          resolvedAdmissionNo = String(rec.admissionNo).trim();
+        } else if (hasManualAdmissionNo) {
+          resolvedAdmissionNo = String(rec.admissionNo).trim();
+        } else {
+          const allStudentsSnap = await getDocs(
+            query(collection(db, `${base}/students`), limit(1000))
+          );
+          const allStudents = allStudentsSnap.docs.map((d) => {
+            const data = d.data() as Partial<StudentRecord>;
+            return {
+              id: d.id,
+              admissionNo: String(data.admissionNo || ''),
+              classId: String(data.classId || ''),
+              rollNo: String(data.rollNo || ''),
+            };
+          });
+          const existingSelf = allStudents.find((s) => s.id === id);
+          resolvedAdmissionNo = resolveStudentAdmissionNo({
+            requestedAdmissionNo: rec.admissionNo,
+            existingAdmissionNo: existingSelf?.admissionNo,
+            students: allStudents,
+            excludeStudentId: existingSelf ? id : undefined,
+          });
+          if (targetClassId) {
+            if (allStudentsSnap.size < 1000) {
+              sectionStudents = allStudents
+                .filter((s) => s.classId === targetClassId)
+                .map((s) => ({ id: s.id, classId: s.classId, rollNo: s.rollNo }));
+            } else {
+              const sectionSnap = await getDocs(
+                query(
+                  collection(db, `${base}/students`),
+                  where('classId', '==', targetClassId),
+                  limit(500)
+                )
+              );
+              sectionStudents = sectionSnap.docs.map((d) => {
+                const data = d.data() as Partial<StudentRecord>;
+                return {
+                  id: d.id,
+                  classId: String(data.classId || targetClassId),
+                  rollNo: String(data.rollNo || ''),
+                };
+              });
+            }
           }
+        }
+        if (targetClassId) {
           const existingDoc = sectionStudents.find((s) => s.id === id);
           const requestedRoll = String(rec.rollNo ?? '').trim();
           const rollValidation = validateSectionRollNo({

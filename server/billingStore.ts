@@ -198,7 +198,6 @@ function unpackBillingDoc(raw: unknown): PlatformBillingState | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
 
-  // Compact v2 format (short keys)
   if (obj.v === 2 && obj.c && typeof obj.c === 'object') {
     const doc = obj as unknown as CompactBillingShardDoc;
     const config = sanitizeLoadedConfig(unpackBillingConfig(doc.c));
@@ -208,21 +207,6 @@ function unpackBillingDoc(raw: unknown): PlatformBillingState | null {
       config,
       requests,
       updatedAt: typeof doc.u === 'string' ? doc.u : new Date().toISOString(),
-    };
-  }
-
-  // Legacy v1 verbose format migration
-  if (obj.config && typeof obj.config === 'object' && Array.isArray(obj.requests)) {
-    const config = sanitizeLoadedConfig(unpackBillingConfig(obj.config as PlatformBillingConfig));
-    const requests = unpackBillingRequestsTable(
-      obj.requests as BillingPaymentRequest[],
-      config,
-    );
-    return {
-      schemaVersion: 2,
-      config,
-      requests,
-      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date().toISOString(),
     };
   }
 
@@ -278,22 +262,6 @@ async function loadBillingState(forceRefresh = false): Promise<PlatformBillingSt
         loadedBillingKey = cacheKey;
         loadedBillingAt = Date.now();
         return unpacked;
-      }
-
-      // One-time migration if local file has existing requests and R2 shard does not exist yet
-      const localExisting = readLocalBillingFile();
-      if (localExisting) {
-        const doc = packBillingDoc(localExisting);
-        assertR2ShardSizeLimit(R2_REGISTRY_TENANT, 'finance', doc);
-        await putInstituteShard({
-          instituteId: R2_REGISTRY_TENANT,
-          shardName: 'finance',
-          data: doc,
-        });
-        memoryBillingState = localExisting;
-        loadedBillingKey = cacheKey;
-        loadedBillingAt = Date.now();
-        return localExisting;
       }
     } else {
       const local = readLocalBillingFile();

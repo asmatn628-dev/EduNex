@@ -13,9 +13,9 @@ import dotenv from 'dotenv';
 dotenv.config({ path: '.env.local' });
 dotenv.config();
 
-const rawUrl = (process.env.R2_URL || process.env.R2_WORKER_URL || '').trim().replace(/\/+$/, '');
+const rawUrl = (process.env.R2_URL || '').trim().replace(/\/+$/, '');
 const r2Url = rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
-const token = (process.env.R2_SYNC_TOKEN || process.env.R2_WORKER_SECRET || '').trim();
+const token = (process.env.R2_SYNC_TOKEN || '').trim();
 
 if (!r2Url || !token) {
   console.error('Error: R2_URL and R2_SYNC_TOKEN must be set before uploading E-Sheets.');

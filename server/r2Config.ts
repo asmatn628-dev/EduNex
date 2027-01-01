@@ -39,6 +39,14 @@ const DYNAMIC_SHARD_PATTERNS = [
   /^audit-logs\/\d{4}-(0[1-9]|1[0-2])$/,
 ];
 
+const INSTITUTE_ID_RE = /^[a-zA-Z0-9._-]{1,80}$/;
+
+export function isValidInstituteId(id: string): boolean {
+  if (!id || !INSTITUTE_ID_RE.test(id)) return false;
+  if (id === '.' || id === '..' || id.includes('..')) return false;
+  return true;
+}
+
 export function isValidR2ShardName(name: string): name is R2ShardName {
   if (!name || name.includes('..') || name.startsWith('/') || name.includes('\\') || name.includes('\0')) {
     return false;
@@ -69,15 +77,28 @@ export const ALLOWED_R2_CATEGORIES = [
 
 export type R2Category = (typeof ALLOWED_R2_CATEGORIES)[number];
 
+function normalizeR2Url(raw: string): string {
+  if (!raw) return '';
+  const withProto = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(withProto);
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      return '';
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 export function getR2Config(): R2EnvironmentConfig {
   const disabled = process.env.DISABLE_R2 === 'true';
-  const rawUrl = disabled
-    ? ''
-    : (process.env.R2_URL || process.env.R2_WORKER_URL || '').trim().replace(/\/+$/, '');
-  const r2Url = rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
-  const r2SyncToken = disabled
-    ? ''
-    : (process.env.R2_SYNC_TOKEN || process.env.R2_WORKER_SECRET || '').trim();
+  const rawUrl = disabled ? '' : (process.env.R2_URL || '').trim().replace(/\/+$/, '');
+  const r2Url = normalizeR2Url(rawUrl);
+  const r2SyncToken = disabled ? '' : (process.env.R2_SYNC_TOKEN || '').trim();
   const isConfigured = Boolean(r2Url && r2SyncToken);
 
   return {

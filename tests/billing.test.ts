@@ -1116,15 +1116,19 @@ test('legacy 4-plan configs with 50-student limit migrate to 10-student / 7-day 
   assert.equal(unpackedCompact.trialDays, 7);
   assert.equal(unpackedCompact.plans.find((p) => p.id === 'free')?.studentLimit, 10);
 
-  // 2. Legacy verbose payload with freeStudentLimit: 50 and missing new tier IDs
-  const unpackedVerbose = unpackBillingConfig({
-    ...DEFAULT_PLATFORM_BILLING_CONFIG,
-    freeStudentLimit: 50,
-    trialDays: 30,
-    plans: DEFAULT_PLATFORM_BILLING_CONFIG.plans.slice(0, 2),
+  // 2. Compact payload with outdated freeStudentLimit: 50 and trialDays: 30 clamps to canonical 10/7
+  const unpackedClamped = unpackBillingConfig({
+    fl: 50,
+    td: 30,
+    p: [['F', 'Free', '', 50, [0, 0, 0], []]],
+    sm: [],
+    ai: [],
+    pd: ['Pro Design', '', [1500, 2700, 4800], []],
+    pa: [],
+    u: '2026-01-01T00:00:00.000Z',
   });
-  assert.equal(unpackedVerbose.freeStudentLimit, 10);
-  assert.equal(unpackedVerbose.trialDays, 7);
+  assert.equal(unpackedClamped.freeStudentLimit, 10);
+  assert.equal(unpackedClamped.trialDays, 7);
 
   // 3. Mutation layer blocks creating student #2 on a legacy free institute (>7 days old) without explicit expiresAt
   const { applyInstituteMutation } = await import('../server/mutations.ts');
@@ -1363,10 +1367,10 @@ test('billingStore enforces multi-bank config, logos, at-least-one-enabled, and 
   const path = await import('node:path');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-billing-multi-'));
   const prevStoreDir = process.env.STORE_DIR;
-  const prevR2Url = process.env.R2_WORKER_URL;
+  const prevR2Url = process.env.R2_URL;
   const prevR2Token = process.env.R2_SYNC_TOKEN;
   process.env.STORE_DIR = tmpDir;
-  delete process.env.R2_WORKER_URL;
+  delete process.env.R2_URL;
   delete process.env.R2_SYNC_TOKEN;
 
   try {
@@ -1527,8 +1531,8 @@ test('billingStore enforces multi-bank config, logos, at-least-one-enabled, and 
     billingStore.invalidateBillingCache();
     if (prevStoreDir === undefined) delete process.env.STORE_DIR;
     else process.env.STORE_DIR = prevStoreDir;
-    if (prevR2Url === undefined) delete process.env.R2_WORKER_URL;
-    else process.env.R2_WORKER_URL = prevR2Url;
+    if (prevR2Url === undefined) delete process.env.R2_URL;
+    else process.env.R2_URL = prevR2Url;
     if (prevR2Token === undefined) delete process.env.R2_SYNC_TOKEN;
     else process.env.R2_SYNC_TOKEN = prevR2Token;
     fs.rmSync(tmpDir, { recursive: true, force: true });

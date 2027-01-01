@@ -93,45 +93,24 @@ function readLocalShard<T>(instituteId: string, shardName: R2ShardName, date?: s
   }
 }
 
-let legacyWorkerUnsupportedUntil = 0;
-
-function isLegacyWorkerUnsupportedShardError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err || '');
-  return /invalid shard name/i.test(msg);
-}
-
-export function isR2PartitionedWorkerUnsupported(): boolean {
-  return Date.now() < legacyWorkerUnsupportedUntil;
-}
-
 async function writeDynamicShard(params: {
   instituteId: string;
   shardName: R2ShardName;
   data: unknown;
   useR2: boolean;
 }): Promise<void> {
-  writeLocalShard(params.instituteId, params.shardName, params.data);
-  if (params.useR2 && Date.now() >= legacyWorkerUnsupportedUntil) {
-    try {
-      const res = await putInstituteShard({
-        instituteId: params.instituteId,
-        shardName: params.shardName,
-        data: params.data,
-      });
-      if (!res.storedInR2) {
-        throw new Error(`Cloudflare R2 write failed for ${params.instituteId}/${params.shardName}`);
-      }
-    } catch (err) {
-      if (isLegacyWorkerUnsupportedShardError(err)) {
-        legacyWorkerUnsupportedUntil = Date.now() + 60_000;
-        console.warn(
-          '[attendanceShardStore] Remote R2 Worker does not support partitioned attendance shards yet (deploy R2/worker.ts via wrangler deploy); mirroring locally and falling back to legacy attendance shard.'
-        );
-        return;
-      }
-      throw err;
+  if (params.useR2) {
+    const res = await putInstituteShard({
+      instituteId: params.instituteId,
+      shardName: params.shardName,
+      data: params.data,
+    });
+    if (!res.storedInR2) {
+      throw new Error(`Cloudflare R2 write failed for ${params.instituteId}/${params.shardName}`);
     }
+    return;
   }
+  writeLocalShard(params.instituteId, params.shardName, params.data);
 }
 
 async function readDynamicShard<T>(params: {
@@ -140,24 +119,12 @@ async function readDynamicShard<T>(params: {
   useR2: boolean;
   date?: string;
 }): Promise<T | null> {
-  if (params.useR2 && Date.now() >= legacyWorkerUnsupportedUntil) {
-    try {
-      const remote = await fetchInstituteShard<T>({
-        instituteId: params.instituteId,
-        shardName: params.shardName,
-        date: params.date,
-      });
-      if (remote !== null) return remote;
-    } catch (err) {
-      if (isLegacyWorkerUnsupportedShardError(err)) {
-        legacyWorkerUnsupportedUntil = Date.now() + 60_000;
-        console.warn(
-          '[attendanceShardStore] Remote R2 Worker does not support partitioned attendance shards yet (deploy R2/worker.ts via wrangler deploy); falling back to local/legacy attendance.'
-        );
-      } else {
-        throw err;
-      }
-    }
+  if (params.useR2) {
+    return fetchInstituteShard<T>({
+      instituteId: params.instituteId,
+      shardName: params.shardName,
+      date: params.date,
+    });
   }
   return readLocalShard<T>(params.instituteId, params.shardName, params.date);
 }

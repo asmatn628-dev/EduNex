@@ -45,10 +45,6 @@ export const CODE_TO_PLAN: Record<string, PlanId> = {
   '3': 'tier_500',
   '4': 'tier_1000',
   '5': 'tier_2000',
-  // Legacy shard compatibility
-  S: 'tier_350',
-  G: 'tier_1000',
-  U: 'tier_2000',
 };
 
 export const CYCLE_TO_CODE: Record<BillingCycle, CycleCode> = {
@@ -343,142 +339,99 @@ export function packBillingConfig(cfg: PlatformBillingConfig): CompactBillingCon
 }
 
 export function unpackBillingConfig(
-  raw: CompactBillingConfig | Partial<PlatformBillingConfig> | null | undefined,
+  raw: CompactBillingConfig | null | undefined,
 ): PlatformBillingConfig {
   const defaults = DEFAULT_PLATFORM_BILLING_CONFIG;
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || !('fl' in raw) || !Array.isArray(raw.p)) {
     return JSON.parse(JSON.stringify(defaults)) as PlatformBillingConfig;
   }
-  if ('fl' in raw && Array.isArray((raw as CompactBillingConfig).p)) {
-    const c = raw as CompactBillingConfig;
-    const plans: BasePlanConfig[] = c.p.map((row) => ({
-      id: CODE_TO_PLAN[String(row[0] || 'F')] || 'free',
-      name: String(row[1] || ''),
-      tagline: String(row[2] || ''),
-      studentLimit: row[3] === null ? null : Number(row[3] ?? defaults.freeStudentLimit),
-      pricing: {
-        '3m': Number(row[4]?.[0] || 0),
-        '6m': Number(row[4]?.[1] || 0),
-        '12m': Number(row[4]?.[2] || 0),
-      },
-      features: Array.isArray(row[5]) ? row[5].map(String) : [],
-    }));
-    const rawPaymentAccounts: PaymentAccountConfig[] = Array.isArray(c.pa)
-      ? c.pa.map((row) => {
-          const method = CODE_TO_METHOD[String(row[0] || 'J')] || 'jazzcash';
-          const logoUrl = sanitizePaymentLogoUrl(row[9]);
-          return {
-            ...(typeof row[7] === 'string' && row[7].trim() ? { id: row[7].trim() } : {}),
-            method,
-            label: String(row[1] || method),
-            accountTitle: String(row[2] || ''),
-            accountNumber: String(row[3] || ''),
-            ...(row[4] ? { instructions: String(row[4]) } : {}),
-            ...(row[5] ? { bankName: String(row[5]) } : {}),
-            ...(row[6] ? { iban: String(row[6]) } : {}),
-            enabled: row[8] !== 0,
-            autoVerify: row[10] === 1,
-            ...(logoUrl ? { logoUrl } : {}),
-          };
-        })
-      : defaults.paymentAccounts;
-    const paymentAccounts = normalizePaymentAccounts(rawPaymentAccounts);
-    const validExpectedIds = new Set<PlanId>(defaults.plans.map((pl) => pl.id));
-    const hasCurrentCatalog =
-      plans.length === defaults.plans.length &&
-      plans.every((pl) => validExpectedIds.has(pl.id));
-    const trialDays =
-      hasCurrentCatalog &&
-      typeof c.td === 'number' &&
-      Number.isFinite(c.td) &&
-      c.td >= 1
-        ? Math.min(365, Math.floor(c.td))
-        : defaults.trialDays;
-    return {
-      currency: 'PKR',
-      freeStudentLimit:
-        hasCurrentCatalog &&
-        typeof c.fl === 'number' &&
-        Number.isFinite(c.fl) &&
-        c.fl > 0
-          ? Math.floor(c.fl)
-          : defaults.freeStudentLimit,
-      trialDays,
-      plans: hasCurrentCatalog ? plans : defaults.plans,
-      smsPacks: Array.isArray(c.sm)
-        ? c.sm.map((pk) => ({
-            id: String(pk[0] || ''),
-            label: String(pk[1] || ''),
-            credits: Number(pk[2] || 0),
-            pricePkr: Number(pk[3] || 0),
-          }))
-        : defaults.smsPacks,
-      aiScanPacks: Array.isArray(c.ai)
-        ? c.ai.map((pk) => ({
-            id: String(pk[0] || ''),
-            label: String(pk[1] || ''),
-            credits: Number(pk[2] || 0),
-            pricePkr: Number(pk[3] || 0),
-          }))
-        : defaults.aiScanPacks,
-      proDesign: Array.isArray(c.pd)
-        ? {
-            name: String(c.pd[0] || defaults.proDesign.name),
-            tagline: String(c.pd[1] || defaults.proDesign.tagline),
-            pricing: {
-              '3m': Number(c.pd[2]?.[0] || 0),
-              '6m': Number(c.pd[2]?.[1] || 0),
-              '12m': Number(c.pd[2]?.[2] || 0),
-            },
-            features: Array.isArray(c.pd[3]) ? c.pd[3].map(String) : defaults.proDesign.features,
-          }
-        : defaults.proDesign,
-      paymentAccounts: paymentAccounts.length > 0 ? paymentAccounts : defaults.paymentAccounts,
-      disabledFeatures: normalizeDisabledFeatures(c.df),
-      updatedAt: typeof c.u === 'string' ? c.u : defaults.updatedAt,
-      ...(typeof c.ub === 'string' && c.ub ? { updatedBy: c.ub } : {}),
-    };
-  }
-  const legacy = raw as Partial<PlatformBillingConfig>;
+  const c = raw;
+  const plans: BasePlanConfig[] = c.p.map((row) => ({
+    id: CODE_TO_PLAN[String(row[0] || 'F')] || 'free',
+    name: String(row[1] || ''),
+    tagline: String(row[2] || ''),
+    studentLimit: row[3] === null ? null : Number(row[3] ?? defaults.freeStudentLimit),
+    pricing: {
+      '3m': Number(row[4]?.[0] || 0),
+      '6m': Number(row[4]?.[1] || 0),
+      '12m': Number(row[4]?.[2] || 0),
+    },
+    features: Array.isArray(row[5]) ? row[5].map(String) : [],
+  }));
+  const rawPaymentAccounts: PaymentAccountConfig[] = Array.isArray(c.pa)
+    ? c.pa.map((row) => {
+        const method = CODE_TO_METHOD[String(row[0] || 'J')] || 'jazzcash';
+        const logoUrl = sanitizePaymentLogoUrl(row[9]);
+        return {
+          ...(typeof row[7] === 'string' && row[7].trim() ? { id: row[7].trim() } : {}),
+          method,
+          label: String(row[1] || method),
+          accountTitle: String(row[2] || ''),
+          accountNumber: String(row[3] || ''),
+          ...(row[4] ? { instructions: String(row[4]) } : {}),
+          ...(row[5] ? { bankName: String(row[5]) } : {}),
+          ...(row[6] ? { iban: String(row[6]) } : {}),
+          enabled: row[8] !== 0,
+          autoVerify: row[10] === 1,
+          ...(logoUrl ? { logoUrl } : {}),
+        };
+      })
+    : defaults.paymentAccounts;
+  const paymentAccounts = normalizePaymentAccounts(rawPaymentAccounts);
   const validExpectedIds = new Set<PlanId>(defaults.plans.map((pl) => pl.id));
-  const legacyHasCurrentCatalog =
-    Array.isArray(legacy.plans) &&
-    legacy.plans.length === defaults.plans.length &&
-    legacy.plans.every((pl) => validExpectedIds.has(pl.id));
+  const hasCurrentCatalog =
+    plans.length === defaults.plans.length &&
+    plans.every((pl) => validExpectedIds.has(pl.id));
+  const trialDays =
+    hasCurrentCatalog &&
+    typeof c.td === 'number' &&
+    Number.isFinite(c.td) &&
+    c.td >= 1
+      ? Math.min(365, Math.floor(c.td))
+      : defaults.trialDays;
   return {
     currency: 'PKR',
     freeStudentLimit:
-      legacyHasCurrentCatalog &&
-      typeof legacy.freeStudentLimit === 'number' &&
-      legacy.freeStudentLimit > 0
-        ? Math.floor(legacy.freeStudentLimit)
+      hasCurrentCatalog &&
+      typeof c.fl === 'number' &&
+      Number.isFinite(c.fl) &&
+      c.fl > 0
+        ? Math.floor(c.fl)
         : defaults.freeStudentLimit,
-    trialDays:
-      legacyHasCurrentCatalog &&
-      typeof legacy.trialDays === 'number' &&
-      Number.isFinite(legacy.trialDays) &&
-      legacy.trialDays >= 1
-        ? Math.min(365, Math.floor(legacy.trialDays))
-        : defaults.trialDays,
-    plans: legacyHasCurrentCatalog ? legacy.plans! : defaults.plans,
-    smsPacks:
-      Array.isArray(legacy.smsPacks) && legacy.smsPacks.length > 0
-        ? legacy.smsPacks
-        : defaults.smsPacks,
-    aiScanPacks:
-      Array.isArray(legacy.aiScanPacks) && legacy.aiScanPacks.length > 0
-        ? legacy.aiScanPacks
-        : defaults.aiScanPacks,
-    proDesign: legacy.proDesign?.pricing ? legacy.proDesign : defaults.proDesign,
-    paymentAccounts:
-      Array.isArray(legacy.paymentAccounts) && legacy.paymentAccounts.length > 0
-        ? normalizePaymentAccounts(legacy.paymentAccounts)
-        : defaults.paymentAccounts,
-    disabledFeatures: normalizeDisabledFeatures(legacy.disabledFeatures),
-    updatedAt: typeof legacy.updatedAt === 'string' ? legacy.updatedAt : defaults.updatedAt,
-    ...(typeof legacy.updatedBy === 'string' && legacy.updatedBy
-      ? { updatedBy: legacy.updatedBy }
-      : {}),
+    trialDays,
+    plans: hasCurrentCatalog ? plans : defaults.plans,
+    smsPacks: Array.isArray(c.sm)
+      ? c.sm.map((pk) => ({
+          id: String(pk[0] || ''),
+          label: String(pk[1] || ''),
+          credits: Number(pk[2] || 0),
+          pricePkr: Number(pk[3] || 0),
+        }))
+      : defaults.smsPacks,
+    aiScanPacks: Array.isArray(c.ai)
+      ? c.ai.map((pk) => ({
+          id: String(pk[0] || ''),
+          label: String(pk[1] || ''),
+          credits: Number(pk[2] || 0),
+          pricePkr: Number(pk[3] || 0),
+        }))
+      : defaults.aiScanPacks,
+    proDesign: Array.isArray(c.pd)
+      ? {
+          name: String(c.pd[0] || defaults.proDesign.name),
+          tagline: String(c.pd[1] || defaults.proDesign.tagline),
+          pricing: {
+            '3m': Number(c.pd[2]?.[0] || 0),
+            '6m': Number(c.pd[2]?.[1] || 0),
+            '12m': Number(c.pd[2]?.[2] || 0),
+          },
+          features: Array.isArray(c.pd[3]) ? c.pd[3].map(String) : defaults.proDesign.features,
+        }
+      : defaults.proDesign,
+    paymentAccounts: paymentAccounts.length > 0 ? paymentAccounts : defaults.paymentAccounts,
+    disabledFeatures: normalizeDisabledFeatures(c.df),
+    updatedAt: typeof c.u === 'string' ? c.u : defaults.updatedAt,
+    ...(typeof c.ub === 'string' && c.ub ? { updatedBy: c.ub } : {}),
   };
 }
 
@@ -585,13 +538,10 @@ export function packBillingRequest(req: BillingPaymentRequest): CompactBillingRe
 }
 
 export function unpackBillingRequest(
-  raw: CompactBillingRequest | BillingPaymentRequest,
+  raw: CompactBillingRequest,
   config: PlatformBillingConfig = DEFAULT_PLATFORM_BILLING_CONFIG,
 ): BillingPaymentRequest {
-  if ('instituteId' in raw && 'transactionRef' in raw) {
-    return raw;
-  }
-  const r = raw as CompactBillingRequest;
+  const r = raw;
   return {
     id: r.i,
     instituteId: r.ii,
@@ -640,14 +590,10 @@ export function packBillingRequestsTable(reqs: BillingPaymentRequest[]): Compact
 }
 
 export function unpackBillingRequestsTable(
-  raw: CompactTable | BillingPaymentRequest[] | null | undefined,
+  raw: CompactTable | null | undefined,
   config: PlatformBillingConfig = DEFAULT_PLATFORM_BILLING_CONFIG,
 ): BillingPaymentRequest[] {
-  if (!raw) return [];
-  if (Array.isArray(raw)) {
-    return raw.map((item) => unpackBillingRequest(item, config));
-  }
-  if (!Array.isArray(raw.c) || !Array.isArray(raw.r)) return [];
+  if (!raw || !Array.isArray(raw.c) || !Array.isArray(raw.r)) return [];
   return raw.r
     .map((row) => {
       const obj: Record<string, unknown> = {};
@@ -720,12 +666,10 @@ export function packInstituteSummaryTable(
 }
 
 export function unpackInstituteSummaryTable(
-  raw: CompactTable | BillingInstituteSummary[] | null | undefined,
+  raw: CompactTable | null | undefined,
   config: PlatformBillingConfig = DEFAULT_PLATFORM_BILLING_CONFIG,
 ): BillingInstituteSummary[] {
-  if (!raw) return [];
-  if (Array.isArray(raw)) return raw;
-  if (!Array.isArray(raw.c) || !Array.isArray(raw.r)) return [];
+  if (!raw || !Array.isArray(raw.c) || !Array.isArray(raw.r)) return [];
   return raw.r
     .map((row): BillingInstituteSummary | null => {
       const o: Record<string, unknown> = {};
@@ -791,9 +735,8 @@ export function packOverviewStats(s: BillingOverviewStats): CompactOverviewStats
 }
 
 export function unpackOverviewStats(
-  raw: CompactOverviewStats | BillingOverviewStats,
+  raw: CompactOverviewStats,
 ): BillingOverviewStats {
-  if ('pendingRequests' in raw) return raw;
   return {
     pendingRequests: Number(raw.p || 0),
     approvedRequests: Number(raw.a || 0),

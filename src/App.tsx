@@ -353,7 +353,7 @@ export default function App() {
     try {
       const raw = window.localStorage.getItem('edunex_platform_billing_config_v1');
       if (raw) {
-        const parsed = JSON.parse(raw) as CompactBillingConfig | PlatformBillingConfig;
+        const parsed = JSON.parse(raw) as CompactBillingConfig;
         return unpackBillingConfig(parsed);
       }
     } catch {
@@ -378,7 +378,7 @@ export default function App() {
       if (!res.ok) return;
       const data = (await res.json().catch(() => null)) as {
         c?: CompactBillingConfig;
-        config?: CompactBillingConfig | PlatformBillingConfig;
+        config?: CompactBillingConfig;
       } | null;
       const rawCfg = data?.c || data?.config;
       if (rawCfg) {

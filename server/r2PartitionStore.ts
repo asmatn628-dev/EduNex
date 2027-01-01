@@ -67,18 +67,6 @@ import {
 import type { InstituteDataBucket, StoredPushSubscription, StoredUser } from './seedData.ts';
 
 export const R2_REGISTRY_TENANT = '__edunex_registry__';
-const WORKER_UNSUPPORTED_COOLDOWN_MS = 5 * 60_000;
-
-let dynamicWorkerUnsupportedUntil = 0;
-
-function isInvalidShardNameError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err || '');
-  return /invalid shard name/i.test(msg);
-}
-
-export function isNewDynamicShardUnsupported(): boolean {
-  return Date.now() < dynamicWorkerUnsupportedUntil;
-}
 
 export function assertR2ShardSizeLimit(instituteId: string, shardName: R2ShardName, data: unknown): number {
   const maxBytes = getR2Config().maxShardSizeBytes;
@@ -104,39 +92,8 @@ async function putCheckedShard(instituteId: string, shardName: R2ShardName, data
   }
 }
 
-async function tryPutDynamicShard(
-  instituteId: string,
-  shardName: R2ShardName,
-  data: unknown
-): Promise<boolean> {
-  if (isNewDynamicShardUnsupported()) return false;
-  try {
-    await putCheckedShard(instituteId, shardName, data);
-    return true;
-  } catch (err) {
-    if (isInvalidShardNameError(err)) {
-      dynamicWorkerUnsupportedUntil = Date.now() + WORKER_UNSUPPORTED_COOLDOWN_MS;
-      return false;
-    }
-    throw err;
-  }
-}
-
-async function tryFetchDynamicShard<T>(instituteId: string, shardName: R2ShardName): Promise<T | null> {
-  if (isNewDynamicShardUnsupported()) return null;
-  try {
-    return await fetchInstituteShard<T>({ instituteId, shardName });
-  } catch (err) {
-    if (isInvalidShardNameError(err)) {
-      dynamicWorkerUnsupportedUntil = Date.now() + WORKER_UNSUPPORTED_COOLDOWN_MS;
-      return null;
-    }
-    throw err;
-  }
-}
-
-async function tryDeleteDynamicShard(instituteId: string, shardName: R2ShardName): Promise<void> {
-  if (isNewDynamicShardUnsupported() || !getR2Config().isConfigured) return;
+async function deleteBestEffortShard(instituteId: string, shardName: R2ShardName): Promise<void> {
+  if (!getR2Config().isConfigured) return;
   try {
     await deleteInstituteShard({ instituteId, shardName });
   } catch {
@@ -277,7 +234,7 @@ function unpackHomeworkTable(instituteId: string, tbl: ShortTable | undefined | 
   });
 }
 
-// ── 1. ROSTER (inline if <1.5 MB; auto-chunked roster/students/pNN otherwise) ────
+// ── 1. ROSTER (inline if <=1.5 MB; auto-chunked roster/students/pNN otherwise) ───
 export interface RosterManifest {
   i: Institute;
   cls?: ShortTable;
@@ -323,7 +280,7 @@ export async function saveRosterPartitioned(
   const hashes: Record<string, string> = {};
   const inlineStu = packShortTable(packedStudents, SPEC_STUDENT);
 
-  if (inlineStu && byteSize(inlineStu) > R2_CHUNK_TARGET_BYTES && !isNewDynamicShardUnsupported()) {
+  if (inlineStu && byteSize(inlineStu) > R2_CHUNK_TARGET_BYTES) {
     const tableChunks = splitShortTableIntoChunks(inlineStu, R2_CHUNK_TARGET_BYTES);
     const partNames: string[] = [];
     const pendingWrites: Array<{ part: string; doc: StudentChunkDoc }> = [];
@@ -338,17 +295,11 @@ export async function saveRosterPartitioned(
         pendingWrites.push({ part, doc });
       }
     }
-    let allChunkedOk = true;
-    await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, async ({ part, doc }) => {
-      const ok = await tryPutDynamicShard(instituteId, `roster/students/${part}` as R2ShardName, doc);
-      if (!ok) allChunkedOk = false;
-    });
-    if (allChunkedOk) {
-      manifest.sp = partNames;
-      manifest.sh = hashes;
-    } else if (inlineStu) {
-      manifest.stu = inlineStu;
-    }
+    await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, ({ part, doc }) =>
+      putCheckedShard(instituteId, `roster/students/${part}` as R2ShardName, doc)
+    );
+    manifest.sp = partNames;
+    manifest.sh = hashes;
   } else if (inlineStu) {
     manifest.stu = inlineStu;
   }
@@ -361,7 +312,7 @@ export async function saveRosterPartitioned(
     const staleParts = Object.keys(prevHashes).filter((part) => !activeParts.has(part));
     if (staleParts.length > 0) {
       await mapWithConcurrency(staleParts, R2_MAX_CONCURRENCY, (part) =>
-        tryDeleteDynamicShard(instituteId, `roster/students/${part}` as R2ShardName)
+        deleteBestEffortShard(instituteId, `roster/students/${part}` as R2ShardName)
       );
     }
   }
@@ -402,7 +353,7 @@ export async function loadRosterPartitioned(
   let students: StudentRecord[] = [];
   if (Array.isArray(manifest?.sp) && manifest.sp.length > 0) {
     const loaded = await mapWithConcurrency(manifest.sp, R2_MAX_CONCURRENCY, (part) =>
-      tryFetchDynamicShard<StudentChunkDoc>(instituteId, `roster/students/${part}` as R2ShardName)
+      fetchInstituteShard<StudentChunkDoc>({ instituteId, shardName: `roster/students/${part}` as R2ShardName })
     );
     for (const doc of loaded) {
       if (doc?.s) {
@@ -446,7 +397,7 @@ export async function loadRosterPartitioned(
   };
 }
 
-// ── 2. ACCOUNTS (inline if <1.5 MB; auto-chunked accounts/pNN otherwise) ─────────
+// ── 2. ACCOUNTS (inline if <=1.5 MB; auto-chunked accounts/pNN otherwise) ────────
 export interface AccountsManifest {
   ps?: PushTuple[];
   usr?: ShortTable; // inline users when small
@@ -471,7 +422,7 @@ export async function saveAccountsPartitioned(
   const hashes: Record<string, string> = {};
   const inlineUsr = packUsersTable(users);
 
-  if (inlineUsr && byteSize(inlineUsr) > R2_CHUNK_TARGET_BYTES && !isNewDynamicShardUnsupported()) {
+  if (inlineUsr && byteSize(inlineUsr) > R2_CHUNK_TARGET_BYTES) {
     const tableChunks = splitShortTableIntoChunks(inlineUsr, R2_CHUNK_TARGET_BYTES);
     const partNames: string[] = [];
     const pendingWrites: Array<{ part: string; doc: AccountChunkDoc }> = [];
@@ -486,17 +437,11 @@ export async function saveAccountsPartitioned(
         pendingWrites.push({ part, doc });
       }
     }
-    let allOk = true;
-    await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, async ({ part, doc }) => {
-      const ok = await tryPutDynamicShard(instituteId, `accounts/${part}` as R2ShardName, doc);
-      if (!ok) allOk = false;
-    });
-    if (allOk) {
-      manifest.up = partNames;
-      manifest.uh = hashes;
-    } else if (inlineUsr) {
-      manifest.usr = inlineUsr;
-    }
+    await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, ({ part, doc }) =>
+      putCheckedShard(instituteId, `accounts/${part}` as R2ShardName, doc)
+    );
+    manifest.up = partNames;
+    manifest.uh = hashes;
   } else if (inlineUsr) {
     manifest.usr = inlineUsr;
   }
@@ -508,7 +453,7 @@ export async function saveAccountsPartitioned(
     const staleParts = Object.keys(prevHashes).filter((part) => !activeParts.has(part));
     if (staleParts.length > 0) {
       await mapWithConcurrency(staleParts, R2_MAX_CONCURRENCY, (part) =>
-        tryDeleteDynamicShard(instituteId, `accounts/${part}` as R2ShardName)
+        deleteBestEffortShard(instituteId, `accounts/${part}` as R2ShardName)
       );
     }
   }
@@ -523,7 +468,7 @@ export async function loadAccountsPartitioned(
   let users: StoredUser[] = [];
   if (Array.isArray(manifest?.up) && manifest.up.length > 0) {
     const loaded = await mapWithConcurrency(manifest.up, R2_MAX_CONCURRENCY, (part) =>
-      tryFetchDynamicShard<AccountChunkDoc>(instituteId, `accounts/${part}` as R2ShardName)
+      fetchInstituteShard<AccountChunkDoc>({ instituteId, shardName: `accounts/${part}` as R2ShardName })
     );
     for (const doc of loaded) {
       if (doc?.u) users.push(...unpackUsersTable(instituteId, doc.u));
@@ -546,7 +491,7 @@ interface GradesChunkDoc {
   hw?: ShortTable;
 }
 
-export interface GradesManifest extends GradesChunkDoc {
+export interface GradesManifest {
   m?: Record<string, string[]>; // { '2026-12': ['grades/2026-12'] or ['grades/2026-12/p00', ...] }
   h?: Record<string, string>; // shard hashes to skip unchanged writes
 }
@@ -599,7 +544,6 @@ function buildGradesChunksForMonth(
     return [{ shardName: `grades/${ym}` as R2ShardName, doc: fullDoc }];
   }
 
-  // Split large month into multiple chunks using compact packed row sizes
   const entries: Array<{ kind: 'g' | 't' | 'h'; row: unknown[]; rowBytes: number }> = [];
   if (tTbl) {
     for (const row of tTbl.r) {
@@ -617,8 +561,7 @@ function buildGradesChunksForMonth(
     }
   }
 
-  const headerReserve = 512;
-  const groups = splitCompactRowsIntoChunkBuckets(entries, headerReserve, R2_CHUNK_TARGET_BYTES);
+  const groups = splitCompactRowsIntoChunkBuckets(entries, 512, R2_CHUNK_TARGET_BYTES);
   return groups.map((grp, idx) => {
     const doc: GradesChunkDoc = {};
     const gRows = grp.get('g');
@@ -646,59 +589,45 @@ export async function saveGradesPartitioned(
 
   const manifest: GradesManifest = {};
   const hashes: Record<string, string> = {};
+  const monthMap: Record<string, string[]> = {};
+  const pendingWrites: Array<{ shardName: R2ShardName; doc: GradesChunkDoc }> = [];
 
-  if (months.size > 0 && !isNewDynamicShardUnsupported()) {
-    const monthMap: Record<string, string[]> = {};
-    const pendingWrites: Array<{ shardName: R2ShardName; doc: GradesChunkDoc }> = [];
-
-    for (const ym of Array.from(months).sort()) {
-      const chunks = buildGradesChunksForMonth(
-        ym,
-        gByMonth.get(ym) || [],
-        tByMonth.get(ym) || [],
-        hByMonth.get(ym) || []
-      );
-      if (chunks.length === 0) continue;
-      monthMap[ym] = chunks.map((c) => c.shardName);
-      for (const ch of chunks) {
-        const h = hashJsonFast(ch.doc);
-        hashes[ch.shardName] = h;
-        if (prevHashes?.[ch.shardName] !== h) {
-          pendingWrites.push(ch);
-        }
+  for (const ym of Array.from(months).sort()) {
+    const chunks = buildGradesChunksForMonth(
+      ym,
+      gByMonth.get(ym) || [],
+      tByMonth.get(ym) || [],
+      hByMonth.get(ym) || []
+    );
+    if (chunks.length === 0) continue;
+    monthMap[ym] = chunks.map((c) => c.shardName);
+    for (const ch of chunks) {
+      const h = hashJsonFast(ch.doc);
+      hashes[ch.shardName] = h;
+      if (prevHashes?.[ch.shardName] !== h) {
+        pendingWrites.push(ch);
       }
-    }
-
-    let allOk = true;
-    await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, async (ch) => {
-      const ok = await tryPutDynamicShard(instituteId, ch.shardName, ch.doc);
-      if (!ok) allOk = false;
-    });
-    if (allOk) {
-      manifest.m = monthMap;
-      manifest.h = hashes;
-      await putCheckedShard(instituteId, 'grades', manifest);
-      if (prevHashes) {
-        const staleShards = Object.keys(prevHashes).filter((s) => !(s in hashes));
-        if (staleShards.length > 0) {
-          await mapWithConcurrency(staleShards, R2_MAX_CONCURRENCY, (s) =>
-            tryDeleteDynamicShard(instituteId, s as R2ShardName)
-          );
-        }
-      }
-      return { manifest, hashes };
     }
   }
 
-  // Fallback for older deployed R2 Worker without dynamic grades/{YYYY-MM} pattern
-  const grd = packShortTable(bucket.grades, SPEC_GRADE);
-  const tst = packClassTestsTable(bucket.classTests || []);
-  const hw = packHomeworkTable(bucket.homework);
-  if (grd) manifest.grd = grd;
-  if (tst) manifest.tst = tst;
-  if (hw) manifest.hw = hw;
+  await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, (ch) =>
+    putCheckedShard(instituteId, ch.shardName, ch.doc)
+  );
+  if (Object.keys(monthMap).length > 0) {
+    manifest.m = monthMap;
+    manifest.h = hashes;
+  }
   await putCheckedShard(instituteId, 'grades', manifest);
-  return { manifest, hashes: {} };
+
+  if (prevHashes) {
+    const staleShards = Object.keys(prevHashes).filter((s) => !(s in hashes));
+    if (staleShards.length > 0) {
+      await mapWithConcurrency(staleShards, R2_MAX_CONCURRENCY, (s) =>
+        deleteBestEffortShard(instituteId, s as R2ShardName)
+      );
+    }
+  }
+  return { manifest, hashes };
 }
 
 export async function loadGradesPartitioned(
@@ -710,41 +639,30 @@ export async function loadGradesPartitioned(
   homework: HomeworkAssignment[];
   hashes: Record<string, string>;
 }> {
-  if (!manifest) return { grades: [], classTests: [], homework: [], hashes: {} };
-
-  if (manifest.m && typeof manifest.m === 'object') {
-    const shardNames = Object.values(manifest.m).flat();
-    const docs = await mapWithConcurrency(shardNames, R2_MAX_CONCURRENCY, (name) =>
-      tryFetchDynamicShard<GradesChunkDoc>(instituteId, name as R2ShardName)
-    );
-    const grades: GradeRecord[] = [];
-    const classTests: ClassTest[] = [];
-    const homework: HomeworkAssignment[] = [];
-    for (const doc of docs) {
-      if (!doc) continue;
-      grades.push(
-        ...unpackShortTable<GradeRecord>(doc.grd, SPEC_GRADE, {
-          instituteId,
-          classId: '',
-          remarks: '',
-        })
-      );
-      classTests.push(...unpackClassTestsTable(instituteId, doc.tst));
-      homework.push(...unpackHomeworkTable(instituteId, doc.hw));
-    }
-    return { grades, classTests, homework, hashes: manifest.h || {} };
+  if (!manifest?.m || typeof manifest.m !== 'object') {
+    return { grades: [], classTests: [], homework: [], hashes: {} };
   }
 
-  return {
-    grades: unpackShortTable<GradeRecord>(manifest.grd, SPEC_GRADE, {
-      instituteId,
-      classId: '',
-      remarks: '',
-    }),
-    classTests: unpackClassTestsTable(instituteId, manifest.tst),
-    homework: unpackHomeworkTable(instituteId, manifest.hw),
-    hashes: {},
-  };
+  const shardNames = Object.values(manifest.m).flat();
+  const docs = await mapWithConcurrency(shardNames, R2_MAX_CONCURRENCY, (name) =>
+    fetchInstituteShard<GradesChunkDoc>({ instituteId, shardName: name as R2ShardName })
+  );
+  const grades: GradeRecord[] = [];
+  const classTests: ClassTest[] = [];
+  const homework: HomeworkAssignment[] = [];
+  for (const doc of docs) {
+    if (!doc) continue;
+    grades.push(
+      ...unpackShortTable<GradeRecord>(doc.grd, SPEC_GRADE, {
+        instituteId,
+        classId: '',
+        remarks: '',
+      })
+    );
+    classTests.push(...unpackClassTestsTable(instituteId, doc.tst));
+    homework.push(...unpackHomeworkTable(instituteId, doc.hw));
+  }
+  return { grades, classTests, homework, hashes: manifest.h || {} };
 }
 
 // ── 4. FINANCE (date-partitioned YYYY-MM, auto-chunked /pNN if >1.5 MB) ──────────
@@ -753,7 +671,7 @@ interface FinanceChunkDoc {
   pay?: ShortTable;
 }
 
-export interface FinanceManifest extends FinanceChunkDoc {
+export interface FinanceManifest {
   m?: Record<string, string[]>;
   h?: Record<string, string>;
 }
@@ -811,56 +729,44 @@ export async function saveFinancePartitioned(
 
   const manifest: FinanceManifest = {};
   const hashes: Record<string, string> = {};
+  const monthMap: Record<string, string[]> = {};
+  const pendingWrites: Array<{ shardName: R2ShardName; doc: FinanceChunkDoc }> = [];
 
-  if (months.size > 0 && !isNewDynamicShardUnsupported()) {
-    const monthMap: Record<string, string[]> = {};
-    const pendingWrites: Array<{ shardName: R2ShardName; doc: FinanceChunkDoc }> = [];
-
-    for (const ym of Array.from(months).sort()) {
-      const chunks = buildFinanceChunksForMonth(
-        ym,
-        fByMonth.get(ym) || [],
-        pByMonth.get(ym) || []
-      );
-      if (chunks.length === 0) continue;
-      monthMap[ym] = chunks.map((c) => c.shardName);
-      for (const ch of chunks) {
-        const h = hashJsonFast(ch.doc);
-        hashes[ch.shardName] = h;
-        if (prevHashes?.[ch.shardName] !== h) {
-          pendingWrites.push(ch);
-        }
+  for (const ym of Array.from(months).sort()) {
+    const chunks = buildFinanceChunksForMonth(
+      ym,
+      fByMonth.get(ym) || [],
+      pByMonth.get(ym) || []
+    );
+    if (chunks.length === 0) continue;
+    monthMap[ym] = chunks.map((c) => c.shardName);
+    for (const ch of chunks) {
+      const h = hashJsonFast(ch.doc);
+      hashes[ch.shardName] = h;
+      if (prevHashes?.[ch.shardName] !== h) {
+        pendingWrites.push(ch);
       }
-    }
-
-    let allOk = true;
-    await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, async (ch) => {
-      const ok = await tryPutDynamicShard(instituteId, ch.shardName, ch.doc);
-      if (!ok) allOk = false;
-    });
-    if (allOk) {
-      manifest.m = monthMap;
-      manifest.h = hashes;
-      await putCheckedShard(instituteId, 'finance', manifest);
-      if (prevHashes) {
-        const staleShards = Object.keys(prevHashes).filter((s) => !(s in hashes));
-        if (staleShards.length > 0) {
-          await mapWithConcurrency(staleShards, R2_MAX_CONCURRENCY, (s) =>
-            tryDeleteDynamicShard(instituteId, s as R2ShardName)
-          );
-        }
-      }
-      return { manifest, hashes };
     }
   }
 
-  // Fallback for older deployed R2 Worker without dynamic finance/{YYYY-MM} pattern
-  const fee = packShortTable(bucket.fees, SPEC_FEE);
-  const pay = packShortTable(bucket.payroll, SPEC_PAYROLL);
-  if (fee) manifest.fee = fee;
-  if (pay) manifest.pay = pay;
+  await mapWithConcurrency(pendingWrites, R2_MAX_CONCURRENCY, (ch) =>
+    putCheckedShard(instituteId, ch.shardName, ch.doc)
+  );
+  if (Object.keys(monthMap).length > 0) {
+    manifest.m = monthMap;
+    manifest.h = hashes;
+  }
   await putCheckedShard(instituteId, 'finance', manifest);
-  return { manifest, hashes: {} };
+
+  if (prevHashes) {
+    const staleShards = Object.keys(prevHashes).filter((s) => !(s in hashes));
+    if (staleShards.length > 0) {
+      await mapWithConcurrency(staleShards, R2_MAX_CONCURRENCY, (s) =>
+        deleteBestEffortShard(instituteId, s as R2ShardName)
+      );
+    }
+  }
+  return { manifest, hashes };
 }
 
 export async function loadFinancePartitioned(
@@ -871,38 +777,28 @@ export async function loadFinancePartitioned(
   payroll: PayrollRecord[];
   hashes: Record<string, string>;
 }> {
-  if (!manifest) return { fees: [], payroll: [], hashes: {} };
-
-  if (manifest.m && typeof manifest.m === 'object') {
-    const shardNames = Object.values(manifest.m).flat();
-    const docs = await mapWithConcurrency(shardNames, R2_MAX_CONCURRENCY, (name) =>
-      tryFetchDynamicShard<FinanceChunkDoc>(instituteId, name as R2ShardName)
-    );
-    const fees: FeeInvoice[] = [];
-    const payroll: PayrollRecord[] = [];
-    for (const doc of docs) {
-      if (!doc) continue;
-      fees.push(...unpackShortTable<FeeInvoice>(doc.fee, SPEC_FEE, { instituteId }));
-      payroll.push(
-        ...unpackShortTable<PayrollRecord>(doc.pay, SPEC_PAYROLL, {
-          instituteId,
-          allowances: 0,
-          deductions: 0,
-        })
-      );
-    }
-    return { fees, payroll, hashes: manifest.h || {} };
+  if (!manifest?.m || typeof manifest.m !== 'object') {
+    return { fees: [], payroll: [], hashes: {} };
   }
 
-  return {
-    fees: unpackShortTable<FeeInvoice>(manifest.fee, SPEC_FEE, { instituteId }),
-    payroll: unpackShortTable<PayrollRecord>(manifest.pay, SPEC_PAYROLL, {
-      instituteId,
-      allowances: 0,
-      deductions: 0,
-    }),
-    hashes: {},
-  };
+  const shardNames = Object.values(manifest.m).flat();
+  const docs = await mapWithConcurrency(shardNames, R2_MAX_CONCURRENCY, (name) =>
+    fetchInstituteShard<FinanceChunkDoc>({ instituteId, shardName: name as R2ShardName })
+  );
+  const fees: FeeInvoice[] = [];
+  const payroll: PayrollRecord[] = [];
+  for (const doc of docs) {
+    if (!doc) continue;
+    fees.push(...unpackShortTable<FeeInvoice>(doc.fee, SPEC_FEE, { instituteId }));
+    payroll.push(
+      ...unpackShortTable<PayrollRecord>(doc.pay, SPEC_PAYROLL, {
+        instituteId,
+        allowances: 0,
+        deductions: 0,
+      })
+    );
+  }
+  return { fees, payroll, hashes: manifest.h || {} };
 }
 
 // ── 5. NOTICES (minimal short keys) ──────────────────────────────────────────────
@@ -956,7 +852,7 @@ export async function saveAuditEntryToR2Monthly(
   instituteId: string,
   entry: CompactAuditEntryObj
 ): Promise<boolean> {
-  if (!getR2Config().isConfigured || isNewDynamicShardUnsupported()) {
+  if (!getR2Config().isConfigured) {
     return false;
   }
   const ym = extractYearMonth(entry.createdAt);
@@ -968,8 +864,7 @@ export async function saveAuditEntryToR2Monthly(
     if (cached && Date.now() - cached.loadedAt < AUDIT_CACHE_TTL_MS) {
       prevList = cached.tuples;
     } else {
-      const existing = await tryFetchDynamicShard<AuditMonthShard>(instituteId, shardName);
-      if (isNewDynamicShardUnsupported()) return false;
+      const existing = await fetchInstituteShard<AuditMonthShard>({ instituteId, shardName });
       prevList = Array.isArray(existing?.l) ? existing.l : [];
     }
 
@@ -977,11 +872,9 @@ export async function saveAuditEntryToR2Monthly(
       packAuditTuple(entry),
       ...prevList.filter((t) => Array.isArray(t) && t[0] !== entry.id),
     ].slice(0, R2_MAX_AUDIT_PER_MONTH);
-    const ok = await tryPutDynamicShard(instituteId, shardName, { l: nextList } satisfies AuditMonthShard);
-    if (ok) {
-      auditMonthCache.set(cacheKey, { tuples: nextList, loadedAt: Date.now() });
-    }
-    return ok;
+    await putCheckedShard(instituteId, shardName, { l: nextList } satisfies AuditMonthShard);
+    auditMonthCache.set(cacheKey, { tuples: nextList, loadedAt: Date.now() });
+    return true;
   });
 }
 
@@ -989,13 +882,15 @@ export async function readAuditLogsFromR2Monthly(
   instituteId: string,
   maxItems: number
 ): Promise<CompactAuditEntryObj[] | null> {
-  if (!getR2Config().isConfigured || isNewDynamicShardUnsupported()) {
+  if (!getR2Config().isConfigured) {
     return null;
   }
   const now = new Date();
   const curYm = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-  const cur = await tryFetchDynamicShard<AuditMonthShard>(instituteId, `audit-logs/${curYm}` as R2ShardName);
-  if (isNewDynamicShardUnsupported()) return null;
+  const cur = await fetchInstituteShard<AuditMonthShard>({
+    instituteId,
+    shardName: `audit-logs/${curYm}` as R2ShardName,
+  });
 
   const entries: CompactAuditEntryObj[] = [];
   if (Array.isArray(cur?.l)) {
@@ -1007,7 +902,10 @@ export async function readAuditLogsFromR2Monthly(
   if (entries.length < maxItems) {
     const prevDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     const prevYm = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
-    const prev = await tryFetchDynamicShard<AuditMonthShard>(instituteId, `audit-logs/${prevYm}` as R2ShardName);
+    const prev = await fetchInstituteShard<AuditMonthShard>({
+      instituteId,
+      shardName: `audit-logs/${prevYm}` as R2ShardName,
+    });
     if (Array.isArray(prev?.l)) {
       for (const tuple of prev.l) {
         const u = unpackAuditTuple(tuple);
@@ -1029,36 +927,18 @@ const BUCKET_CACHE_TTL_MS = 30_000;
 export async function lookupAuthInR2Buckets(key: string): Promise<StoredUser[]> {
   if (!getR2Config().isConfigured) return [];
   const bucketShard = authBucketForKey(key);
-
-  if (!isNewDynamicShardUnsupported()) {
-    try {
-      const cached = bucketCache.get(bucketShard);
-      let doc: AuthBucketDoc | null =
-        cached && Date.now() - cached.loadedAt < BUCKET_CACHE_TTL_MS ? cached.doc : null;
-      if (!doc) {
-        const fetched = await tryFetchDynamicShard<AuthBucketDoc>(R2_REGISTRY_TENANT, bucketShard);
-        if (!isNewDynamicShardUnsupported()) {
-          doc = fetched || { a: {} };
-          bucketCache.set(bucketShard, { doc, loadedAt: Date.now() });
-        }
-      }
-      if (isNewDynamicShardUnsupported()) {
-        // Fall through to compact single-shard fallback for older deployed Worker
-      } else {
-        const tuples = doc?.a?.[key] || [];
-        return tuples.map(unpackAuthTuple).filter((u): u is StoredUser => Boolean(u));
-      }
-    } catch (err) {
-      console.warn('[r2PartitionStore] auth bucket read failed:', err instanceof Error ? err.message : err);
-    }
+  const cached = bucketCache.get(bucketShard);
+  let doc: AuthBucketDoc | null =
+    cached && Date.now() - cached.loadedAt < BUCKET_CACHE_TTL_MS ? cached.doc : null;
+  if (!doc) {
+    doc =
+      (await fetchInstituteShard<AuthBucketDoc>({
+        instituteId: R2_REGISTRY_TENANT,
+        shardName: bucketShard,
+      })) || { a: {} };
+    bucketCache.set(bucketShard, { doc, loadedAt: Date.now() });
   }
-
-  // Fallback for older deployed Worker without auth-idx/{hh} dynamic pattern
-  const fallbackDoc = await fetchInstituteShard<AuthBucketDoc>({
-    instituteId: R2_REGISTRY_TENANT,
-    shardName: 'accounts',
-  });
-  const tuples = fallbackDoc?.a?.[key] || [];
+  const tuples = doc.a?.[key] || [];
   return tuples.map(unpackAuthTuple).filter((u): u is StoredUser => Boolean(u));
 }
 
@@ -1069,128 +949,78 @@ export interface AuthBucketMutation {
   upsertUser?: StoredUser;
 }
 
+function applyAuthMutationsToMap(
+  sourceMap: Record<string, AuthTuple[]>,
+  ops: AuthBucketMutation[]
+): { map: Record<string, AuthTuple[]>; dirty: boolean } {
+  const map: Record<string, AuthTuple[]> = { ...sourceMap };
+  let dirty = false;
+
+  for (const op of ops) {
+    const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
+    const rmId = op.removeUserId || op.upsertUser?.id;
+    const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
+    const seenInBucket = new Set<string>();
+    const filtered: AuthTuple[] = [];
+    for (const t of cur) {
+      if (!Array.isArray(t) || !t[0] || !t[1]) continue;
+      if (rmId && rmInst && t[0] === rmId && t[1] === rmInst) continue;
+      const dedupKey = `${t[0]}::${t[1]}`;
+      if (seenInBucket.has(dedupKey)) continue;
+      seenInBucket.add(dedupKey);
+      filtered.push(t);
+    }
+    if (op.upsertUser) {
+      filtered.push(packAuthTuple(op.upsertUser));
+      if (JSON.stringify(cur) !== JSON.stringify(filtered)) {
+        map[op.key] = filtered;
+        dirty = true;
+      }
+    } else if (filtered.length !== cur.length) {
+      if (filtered.length === 0) delete map[op.key];
+      else map[op.key] = filtered;
+      dirty = true;
+    }
+  }
+
+  return { map, dirty };
+}
+
 export async function applyAuthBucketMutations(mutations: AuthBucketMutation[]): Promise<void> {
   if (!mutations.length || !getR2Config().isConfigured) return;
 
-  if (!isNewDynamicShardUnsupported()) {
-    const byBucket = new Map<string, AuthBucketMutation[]>();
-    for (const m of mutations) {
-      const b = authBucketForKey(m.key);
-      const list = byBucket.get(b);
-      if (list) list.push(m);
-      else byBucket.set(b, [m]);
-    }
-
-    let fallbackNeeded = false;
-    await mapWithConcurrency(
-      Array.from(byBucket.entries()),
-      R2_MAX_CONCURRENCY,
-      async ([bucketShard, ops]) => {
-        await withAuthBucketLock(bucketShard, async () => {
-          if (isNewDynamicShardUnsupported()) {
-            fallbackNeeded = true;
-            return;
-          }
-          const existing =
-            (await tryFetchDynamicShard<AuthBucketDoc>(R2_REGISTRY_TENANT, bucketShard as R2ShardName)) ||
-            { a: {} };
-          if (isNewDynamicShardUnsupported()) {
-            fallbackNeeded = true;
-            return;
-          }
-          const map: Record<string, AuthTuple[]> = { ...(existing.a || {}) };
-          let dirty = false;
-
-          for (const op of ops) {
-            const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
-            const rmId = op.removeUserId || op.upsertUser?.id;
-            const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
-            const seenInBucket = new Set<string>();
-            const filtered: AuthTuple[] = [];
-            for (const t of cur) {
-              if (!Array.isArray(t) || !t[0] || !t[1]) continue;
-              if (rmId && rmInst && t[0] === rmId && t[1] === rmInst) continue;
-              const dedupKey = `${t[0]}::${t[1]}`;
-              if (seenInBucket.has(dedupKey)) continue;
-              seenInBucket.add(dedupKey);
-              filtered.push(t);
-            }
-            if (op.upsertUser) {
-              filtered.push(packAuthTuple(op.upsertUser));
-              if (JSON.stringify(cur) !== JSON.stringify(filtered)) {
-                map[op.key] = filtered;
-                dirty = true;
-              }
-            } else if (filtered.length !== cur.length) {
-              if (filtered.length === 0) delete map[op.key];
-              else map[op.key] = filtered;
-              dirty = true;
-            }
-          }
-
-          if (dirty) {
-            const nextDoc: AuthBucketDoc = { a: map };
-            const ok = await tryPutDynamicShard(R2_REGISTRY_TENANT, bucketShard as R2ShardName, nextDoc);
-            if (!ok) {
-              fallbackNeeded = true;
-            } else {
-              bucketCache.set(bucketShard, { doc: nextDoc, loadedAt: Date.now() });
-            }
-          }
-        });
-      }
-    );
-
-    if (!fallbackNeeded) return;
+  const byBucket = new Map<string, AuthBucketMutation[]>();
+  for (const m of mutations) {
+    const b = authBucketForKey(m.key);
+    const list = byBucket.get(b);
+    if (list) list.push(m);
+    else byBucket.set(b, [m]);
   }
 
-  // Fallback for older deployed Worker: compact tuple map in __edunex_registry__/accounts
-  await withAuthBucketLock('__fallback_accounts__', async () => {
-    const existing =
-      (await fetchInstituteShard<AuthBucketDoc>({
-        instituteId: R2_REGISTRY_TENANT,
-        shardName: 'accounts',
-      })) || { a: {} };
-    const map: Record<string, AuthTuple[]> = { ...(existing.a || {}) };
-    let dirty = false;
-
-    for (const op of mutations) {
-      const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
-      const rmId = op.removeUserId || op.upsertUser?.id;
-      const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
-      const seenInBucket = new Set<string>();
-      const filtered: AuthTuple[] = [];
-      for (const t of cur) {
-        if (!Array.isArray(t) || !t[0] || !t[1]) continue;
-        if (rmId && rmInst && t[0] === rmId && t[1] === rmInst) continue;
-        const dedupKey = `${t[0]}::${t[1]}`;
-        if (seenInBucket.has(dedupKey)) continue;
-        seenInBucket.add(dedupKey);
-        filtered.push(t);
-      }
-      if (op.upsertUser) {
-        filtered.push(packAuthTuple(op.upsertUser));
-        if (JSON.stringify(cur) !== JSON.stringify(filtered)) {
-          map[op.key] = filtered;
-          dirty = true;
+  await mapWithConcurrency(
+    Array.from(byBucket.entries()),
+    R2_MAX_CONCURRENCY,
+    async ([bucketShard, ops]) => {
+      await withAuthBucketLock(bucketShard, async () => {
+        const existing =
+          (await fetchInstituteShard<AuthBucketDoc>({
+            instituteId: R2_REGISTRY_TENANT,
+            shardName: bucketShard as R2ShardName,
+          })) || { a: {} };
+        const { map, dirty } = applyAuthMutationsToMap(existing.a || {}, ops);
+        if (dirty) {
+          const nextDoc: AuthBucketDoc = { a: map };
+          await putCheckedShard(R2_REGISTRY_TENANT, bucketShard as R2ShardName, nextDoc);
+          bucketCache.set(bucketShard, { doc: nextDoc, loadedAt: Date.now() });
         }
-      } else if (filtered.length !== cur.length) {
-        if (filtered.length === 0) delete map[op.key];
-        else map[op.key] = filtered;
-        dirty = true;
-      }
+      });
     }
-
-    if (dirty) {
-      await putCheckedShard(R2_REGISTRY_TENANT, 'accounts', { a: map });
-    }
-  });
+  );
 }
 
 export function clearR2PartitionCaches(): void {
   bucketCache.clear();
   auditMonthCache.clear();
-  dynamicWorkerUnsupportedUntil = 0;
 }
 
 export type { SeenReceipt };

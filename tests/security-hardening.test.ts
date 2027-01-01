@@ -423,7 +423,7 @@ test('Revision 2: magic-byte upload checks, storage download RBAC & sandbox head
   );
   assert.equal(workerFileRes.status, 200);
   assert.equal(workerFileRes.headers.get('X-Content-Type-Options'), 'nosniff');
-  assert.equal(workerFileRes.headers.get('Content-Security-Policy'), 'sandbox');
+  assert.equal(workerFileRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
   assert.ok((workerFileRes.headers.get('Content-Disposition') || '').includes('inline; filename='));
 
   // 2. Mutation hardening: cross-tenant R2 keys, unsafe IDs, and cross-class TOGGLE_HOMEWORK_SUBMISSION
@@ -887,7 +887,7 @@ test('Revision 2: magic-byte upload checks, storage download RBAC & sandbox head
   );
   assert.equal(workerFileRes.status, 200);
   assert.equal(workerFileRes.headers.get('X-Content-Type-Options'), 'nosniff');
-  assert.equal(workerFileRes.headers.get('Content-Security-Policy'), 'sandbox');
+  assert.equal(workerFileRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
   assert.ok((workerFileRes.headers.get('Content-Disposition') || '').includes('inline; filename='));
 
   // 2. Mutation hardening: cross-tenant R2 keys, unsafe IDs, and cross-class TOGGLE_HOMEWORK_SUBMISSION

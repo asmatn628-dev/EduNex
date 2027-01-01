@@ -7,7 +7,6 @@ import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import { fetchInstituteShard, probeR2WorkerHealth, putInstituteShard } from './r2Client.ts';
 import { getR2Config } from './r2Config.ts';
 import {
-  isR2PartitionedWorkerUnsupported,
   loadPartitionedAttendanceForSnapshot,
   queryAttendanceOnDemand,
   syncPartitionedAttendanceShards,
@@ -23,7 +22,7 @@ import type {
   TimetableSlot,
   UserRole,
 } from '../src/types/school.ts';
-import { compactRecord, packTable, type PackedTable, unpackTable } from '../src/utils/compact.ts';
+import { compactRecord } from '../src/utils/compact.ts';
 import { normalizePhone, phonesMatch } from '../src/utils/credentials.ts';
 import {
   type AuditActionName,
@@ -120,12 +119,6 @@ interface InstituteMetaDoc {
   updatedAt: string;
 }
 
-interface AttendanceShard {
-  att?: PackedTable;
-  tatt?: PackedTable;
-  lv?: PackedTable;
-}
-
 interface CachedInstituteState {
   versions: ShardVersions;
   bucket: InstituteDataBucket;
@@ -193,10 +186,6 @@ const SNAPSHOT_FRESH_TTL_MS = 3_000;
 const HEALTH_CACHE_TTL_MS = 60_000;
 const IAM_RETRY_COOLDOWN_MS = 20_000;
 
-const COLS_ATTENDANCE = ['id', 'studentId', 'classId', 'date', 'status', 'markedBy', 'note', 'updatedAt'];
-const COLS_TEACHER_ATT = ['id', 'teacherId', 'date', 'status', 'checkInTime', 'note', 'markedBy', 'updatedAt'];
-const COLS_LEAVE = ['id', 'requesterRole', 'studentId', 'teacherId', 'applicantName', 'category', 'startDate', 'endDate', 'reason', 'status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt'];
-
 const auditMemoryCache = new Map<string, StoredAuditLog[]>();
 const instituteCache = new Map<string, CachedInstituteState>();
 const inFlightSnapshots = new Map<
@@ -250,15 +239,25 @@ export function getCachedInstituteSyncVersion(instituteId: string): string | und
   return cached ? formatVersionsKey(cached.versions) : undefined;
 }
 
-// ── Local audit cache (fallback when R2 Worker is older or disabled) ─────────────
-function getSafeAuditFilePath(instituteId: string): string {
-  const safeId = instituteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'default';
+// ── Shared Safe Local Data File Path Helper ─────────────────────────────────────
+function getSafeDataFilePath(fileName: string): string {
+  const safeName = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
   const baseDir = process.env.STORE_DIR
     ? path.resolve(process.env.STORE_DIR)
     : process.env.VERCEL
     ? '/tmp/campus-data'
     : path.resolve(process.cwd(), 'data');
-  return path.join(baseDir, `audit_${safeId}.json`);
+  const resolvedBase = path.resolve(baseDir);
+  const target = path.resolve(resolvedBase, safeName);
+  if (!target.startsWith(resolvedBase + path.sep)) {
+    throw new Error('Invalid local data path');
+  }
+  return target;
+}
+
+function getSafeAuditFilePath(instituteId: string): string {
+  const safeId = instituteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'default';
+  return getSafeDataFilePath(`audit_${safeId}.json`);
 }
 
 function readLocalAuditLogs(instituteId: string): StoredAuditLog[] {
@@ -493,18 +492,10 @@ async function syncR2AuthIndexForInstitute(
     const nextKeys = next ? getAuthKeysForUser(next) : [];
     const nextKeySet = new Set(nextKeys);
 
-    // Also prune any legacy duplicate ea_{email} keys for synced users
-    const legacyAdminKeys = new Set<string>();
-    if (prev?.email && prev.email.trim()) legacyAdminKeys.add(`ea_${prev.email.trim().toLowerCase()}`);
-    if (next?.email && next.email.trim()) legacyAdminKeys.add(`ea_${next.email.trim().toLowerCase()}`);
-
     for (const oldKey of prevKeys) {
       if (!next || !nextKeySet.has(oldKey)) {
         mutations.push({ key: oldKey, removeUserId: uid, removeInstituteId: instituteId });
       }
-    }
-    for (const legacyKey of legacyAdminKeys) {
-      mutations.push({ key: legacyKey, removeUserId: uid, removeInstituteId: instituteId });
     }
     if (next) {
       for (const k of nextKeys) {
@@ -595,51 +586,6 @@ async function saveR2Registry(doc: R2RegistryDoc): Promise<void> {
     data: payload,
   });
   r2RegistryCache = { doc, loadedAt: Date.now() };
-}
-
-// ── Legacy Attendance Shard Helper (used only if Worker lacks dynamic attendance) ─
-function packLegacyAttendance(bucket: InstituteDataBucket): AttendanceShard {
-  return compactRecord({
-    att: packTable(bucket.attendance, COLS_ATTENDANCE),
-    tatt: packTable(bucket.teacherAttendance, COLS_TEACHER_ATT),
-    lv: packTable(bucket.leaveRequests || [], COLS_LEAVE),
-  }) as unknown as AttendanceShard;
-}
-
-function unpackAttendance(instituteId: string, shard: AttendanceShard | null) {
-  return {
-    attendance: unpackTable<AttendanceRecord>(shard?.att, { instituteId }),
-    teacherAttendance: unpackTable<TeacherAttendanceRecord>(shard?.tatt, { instituteId }),
-    leaveRequests: unpackTable<LeaveRequest>(shard?.lv, { instituteId }),
-  };
-}
-
-async function loadAttendanceBucketPreferPartitioned(params: {
-  instituteId: string;
-  useR2: boolean;
-  readLegacyShard: () => Promise<AttendanceShard | null>;
-}): Promise<{
-  attendance: AttendanceRecord[];
-  teacherAttendance: TeacherAttendanceRecord[];
-  leaveRequests: LeaveRequest[];
-  found: boolean;
-}> {
-  const partitioned = await loadPartitionedAttendanceForSnapshot({
-    instituteId: params.instituteId,
-    useR2: params.useR2,
-    maxRecentMonths: 3,
-  });
-  if (partitioned.found) {
-    return {
-      attendance: partitioned.attendance,
-      teacherAttendance: partitioned.teacherAttendance,
-      leaveRequests: partitioned.leaveRequests,
-      found: true,
-    };
-  }
-  const legacyRaw = await params.readLegacyShard();
-  const unpacked = unpackAttendance(params.instituteId, legacyRaw);
-  return { ...unpacked, found: Boolean(legacyRaw) };
 }
 
 const localStoreRevisions = new Map<string, number>();
@@ -1025,15 +971,7 @@ export async function lookupAuthAccountsByEmail(email: string): Promise<StoredUs
         for (const u of matches) dedup.set(`${u.instituteId}:${u.id}`, u);
         return Array.from(dedup.values());
       }
-      // Fallback for legacy pre-optimization admin keys (`ea_{email}`) not yet re-synced
-      const byLegacyAdminEmail = await lookupAuthInR2Buckets(`ea_${normEmail}`);
-      const dedup = new Map<string, StoredUser>();
-      for (const u of byLegacyAdminEmail) {
-        if (u.email && u.email.trim().toLowerCase() === normEmail) {
-          dedup.set(`${u.instituteId}:${u.id}`, u);
-        }
-      }
-      if (dedup.size > 0) return Array.from(dedup.values());
+      return [];
     } catch (err) {
       console.warn('[cloudStore] R2 email lookup failed:', err instanceof Error ? err.message : err);
     }
@@ -1087,11 +1025,8 @@ export async function lookupAdminAccountsByGoogle(
           (u) => u.role === 'admin' && u.email && u.email.toLowerCase() === normEmail
         );
         if (byCanonicalEmail.length > 0) return byCanonicalEmail;
-        const byLegacyEmail = (await lookupAuthInR2Buckets(`ea_${normEmail}`)).filter(
-          (u) => u.role === 'admin' && u.email && u.email.toLowerCase() === normEmail
-        );
-        if (byLegacyEmail.length > 0) return byLegacyEmail;
       }
+      return [];
     } catch (err) {
       console.warn('[cloudStore] R2 Google admin lookup failed:', err instanceof Error ? err.message : err);
     }
@@ -1177,16 +1112,17 @@ async function hydrateFromR2(
           found: true,
         })
       : v.attendance !== 0
-      ? loadAttendanceBucketPreferPartitioned({
+      ? loadPartitionedAttendanceForSnapshot({
           instituteId,
           useR2: true,
-          readLegacyShard: () => fetchInstituteShard<AttendanceShard>({ instituteId, shardName: 'attendance' }),
+          maxRecentMonths: 3,
         })
       : Promise.resolve({
           attendance: [] as AttendanceRecord[],
           teacherAttendance: [] as TeacherAttendanceRecord[],
           leaveRequests: [] as LeaveRequest[],
           found: false,
+          index: null,
         }),
     !reuseGrades && v.grades !== 0
       ? fetchInstituteShard<GradesManifest>({ instituteId, shardName: 'grades' })
@@ -1653,13 +1589,7 @@ export async function saveInstituteSnapshot(params: {
             prevBucket: params.prevBucket || cached?.bucket,
             nextBucket,
             useR2: true,
-          }).then(async () => {
-            if (isR2PartitionedWorkerUnsupported()) {
-              const legacyAtt = packLegacyAttendance(nextBucket);
-              assertR2ShardSizeLimit(instituteId, 'attendance', legacyAtt);
-              await putInstituteShard({ instituteId, shardName: 'attendance', data: legacyAtt });
-            }
-          })
+          }).then(() => undefined)
         );
         break;
       case 'grades':
@@ -2015,12 +1945,7 @@ export async function removeInstitutePushSubscriptions(params: {
 const otpMemoryCache = new Map<string, StoredOtpChallenge>();
 
 function getSafeOtpFilePath(): string {
-  const baseDir = process.env.STORE_DIR
-    ? path.resolve(process.env.STORE_DIR)
-    : process.env.VERCEL
-    ? '/tmp/campus-data'
-    : path.resolve(process.cwd(), 'data');
-  return path.join(baseDir, 'email_otp_challenges.json');
+  return getSafeDataFilePath('email_otp_challenges.json');
 }
 
 function readLocalOtpMap(): Record<string, StoredOtpChallenge> {
@@ -2167,21 +2092,11 @@ function withOwnerAlertsLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function getSafeOwnerFcmFilePath(): string {
-  const baseDir = process.env.STORE_DIR
-    ? path.resolve(process.env.STORE_DIR)
-    : process.env.VERCEL
-    ? '/tmp/campus-data'
-    : path.resolve(process.cwd(), 'data');
-  return path.join(baseDir, 'owner_fcm_tokens.json');
+  return getSafeDataFilePath('owner_fcm_tokens.json');
 }
 
 function getSafeOwnerWebPushFilePath(): string {
-  const baseDir = process.env.STORE_DIR
-    ? path.resolve(process.env.STORE_DIR)
-    : process.env.VERCEL
-    ? '/tmp/campus-data'
-    : path.resolve(process.cwd(), 'data');
-  return path.join(baseDir, 'owner_web_push.json');
+  return getSafeDataFilePath('owner_web_push.json');
 }
 
 function hashOwnerFcmToken(token: string): string {
@@ -2460,7 +2375,7 @@ export async function upsertOwnerFcmToken(params: {
     const existing =
       currentDoc.fcm.find((r) => r.id === id) ||
       ownerFcmMemoryCache.get(id) ||
-      readLocalOwnerFcmMap()[id];
+      (!r2Configured ? readLocalOwnerFcmMap()[id] : undefined);
 
     const record: StoredOwnerFcmToken = {
       id,
@@ -2580,7 +2495,7 @@ export async function deactivateOwnerFcmTokens(
       }
     }
 
-    const localMap = readLocalOwnerFcmMap();
+    const localMap = r2Configured ? {} : readLocalOwnerFcmMap();
     for (const id of idSet) {
       const cached = ownerFcmMemoryCache.get(id) || localMap[id];
       if (cached && cached.active) {
@@ -2652,7 +2567,7 @@ export async function markOwnerFcmTokensNotified(tokens: string[]): Promise<void
       }
     }
 
-    const localMap = readLocalOwnerFcmMap();
+    const localMap = r2Configured ? {} : readLocalOwnerFcmMap();
     for (const id of idSet) {
       const cached = ownerFcmMemoryCache.get(id) || localMap[id];
       if (cached) {
@@ -2718,11 +2633,13 @@ export async function removeOwnerFcmTokenById(id: string): Promise<boolean> {
       removed = true;
     }
 
-    const localMap = readLocalOwnerFcmMap();
-    if (localMap[cleanId]) {
-      delete localMap[cleanId];
-      if (!r2Configured) writeLocalOwnerFcmMap(localMap);
-      removed = true;
+    if (!r2Configured) {
+      const localMap = readLocalOwnerFcmMap();
+      if (localMap[cleanId]) {
+        delete localMap[cleanId];
+        writeLocalOwnerFcmMap(localMap);
+        removed = true;
+      }
     }
     if (canUseCloud()) {
       const db = getAdminFirestore()!;
