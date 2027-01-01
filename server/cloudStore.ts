@@ -445,9 +445,6 @@ export function getAuthKeysForUser(
     const normEmail = u.email.trim().toLowerCase();
     if (normEmail) {
       keys.push(`em_${normEmail}`);
-      if (u.role === 'admin') {
-        keys.push(`ea_${normEmail}`);
-      }
     }
   }
   return Array.from(new Set(keys));
@@ -496,10 +493,18 @@ async function syncR2AuthIndexForInstitute(
     const nextKeys = next ? getAuthKeysForUser(next) : [];
     const nextKeySet = new Set(nextKeys);
 
+    // Also prune any legacy duplicate ea_{email} keys for synced users
+    const legacyAdminKeys = new Set<string>();
+    if (prev?.email && prev.email.trim()) legacyAdminKeys.add(`ea_${prev.email.trim().toLowerCase()}`);
+    if (next?.email && next.email.trim()) legacyAdminKeys.add(`ea_${next.email.trim().toLowerCase()}`);
+
     for (const oldKey of prevKeys) {
       if (!next || !nextKeySet.has(oldKey)) {
         mutations.push({ key: oldKey, removeUserId: uid, removeInstituteId: instituteId });
       }
+    }
+    for (const legacyKey of legacyAdminKeys) {
+      mutations.push({ key: legacyKey, removeUserId: uid, removeInstituteId: instituteId });
     }
     if (next) {
       for (const k of nextKeys) {
@@ -639,17 +644,40 @@ async function loadAttendanceBucketPreferPartitioned(params: {
 
 const localStoreRevisions = new Map<string, number>();
 
+function dedupeTailIds(ids: string[], limitCount: number = R2_MAX_MUTATION_IDS): string[] {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const seen = new Set<string>();
+  const reversed: string[] = [];
+  for (let i = ids.length - 1; i >= 0; i--) {
+    const id = ids[i];
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    reversed.push(id);
+    if (reversed.length >= limitCount) break;
+  }
+  return reversed.reverse();
+}
+
+function shouldMirrorLocalWhenCloudActive(): boolean {
+  return (
+    process.env.DISABLE_R2 === 'true' ||
+    !getR2Config().isConfigured ||
+    process.env.MIRROR_LOCAL_STORE === 'true'
+  );
+}
+
 function mirrorLocalStoreSnapshot(
   instituteId: string,
   bucket: InstituteDataBucket,
   users: StoredUser[]
 ): void {
   localStoreRevisions.set(instituteId, (localStoreRevisions.get(instituteId) || 0) + 1);
+  if (!shouldMirrorLocalWhenCloudActive()) return;
   try {
     const local = loadLocalStore();
     local.institutes[instituteId] = {
       ...bucket,
-      processedMutationIds: bucket.processedMutationIds.slice(-R2_MAX_MUTATION_IDS),
+      processedMutationIds: dedupeTailIds(bucket.processedMutationIds),
     };
     local.users = [
       ...local.users.filter((u) => u.instituteId !== instituteId),
@@ -988,12 +1016,19 @@ export async function lookupAuthAccountsByEmail(email: string): Promise<StoredUs
 
   if (getR2Config().isConfigured) {
     try {
-      const [byUserEmail, byAdminEmail] = await Promise.all([
-        lookupAuthInR2Buckets(`em_${normEmail}`),
-        lookupAuthInR2Buckets(`ea_${normEmail}`),
-      ]);
+      const byCanonicalEmail = await lookupAuthInR2Buckets(`em_${normEmail}`);
+      const matches = byCanonicalEmail.filter(
+        (u) => u.email && u.email.trim().toLowerCase() === normEmail
+      );
+      if (matches.length > 0) {
+        const dedup = new Map<string, StoredUser>();
+        for (const u of matches) dedup.set(`${u.instituteId}:${u.id}`, u);
+        return Array.from(dedup.values());
+      }
+      // Fallback for legacy pre-optimization admin keys (`ea_{email}`) not yet re-synced
+      const byLegacyAdminEmail = await lookupAuthInR2Buckets(`ea_${normEmail}`);
       const dedup = new Map<string, StoredUser>();
-      for (const u of [...byUserEmail, ...byAdminEmail]) {
+      for (const u of byLegacyAdminEmail) {
         if (u.email && u.email.trim().toLowerCase() === normEmail) {
           dedup.set(`${u.instituteId}:${u.id}`, u);
         }
@@ -1041,18 +1076,21 @@ export async function lookupAdminAccountsByGoogle(
 ): Promise<StoredUser[]> {
   const uidKey = `g_${firebaseUid.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
   const normEmail = email.trim().toLowerCase();
-  const emailKey = normEmail ? `ea_${normEmail}` : '';
   if (getR2Config().isConfigured) {
     try {
       const byUid = (await lookupAuthInR2Buckets(uidKey)).filter(
         (u) => u.role === 'admin' && u.firebaseUid === firebaseUid
       );
       if (byUid.length > 0) return byUid;
-      if (emailKey) {
-        const byEmail = (await lookupAuthInR2Buckets(emailKey)).filter(
+      if (normEmail) {
+        const byCanonicalEmail = (await lookupAuthInR2Buckets(`em_${normEmail}`)).filter(
           (u) => u.role === 'admin' && u.email && u.email.toLowerCase() === normEmail
         );
-        if (byEmail.length > 0) return byEmail;
+        if (byCanonicalEmail.length > 0) return byCanonicalEmail;
+        const byLegacyEmail = (await lookupAuthInR2Buckets(`ea_${normEmail}`)).filter(
+          (u) => u.role === 'admin' && u.email && u.email.toLowerCase() === normEmail
+        );
+        if (byLegacyEmail.length > 0) return byLegacyEmail;
       }
     } catch (err) {
       console.warn('[cloudStore] R2 Google admin lookup failed:', err instanceof Error ? err.message : err);
@@ -1578,7 +1616,13 @@ export async function saveInstituteSnapshot(params: {
     shardsToWrite.add('accounts');
   }
 
-  if (shardsToWrite.size === 0 && !auditEvent) {
+  if (shardsToWrite.size === 0) {
+    if (auditEvent) {
+      const entry = appendLocalAuditLog(instituteId, auditEvent);
+      await saveAuditEntryToR2Monthly(instituteId, entry).catch((err) => {
+        console.warn('[cloudStore] R2 monthly audit write failed:', err instanceof Error ? err.message : err);
+      });
+    }
     if (cached) {
       cached.lastCheckedAt = Date.now();
       cached.bucket = nextBucket;
@@ -1667,14 +1711,34 @@ export async function saveInstituteSnapshot(params: {
       classes: nextBucket.classes.length,
     },
     versions: nextVersions,
-    processedMutationIds: nextBucket.processedMutationIds.slice(-R2_MAX_MUTATION_IDS),
+    processedMutationIds: dedupeTailIds(nextBucket.processedMutationIds),
     storageBackend: 'r2-worker',
     updatedAt: new Date().toISOString(),
   };
 
+  const prevCode = (params.prevBucket?.institute?.code || cached?.bucket.institute?.code || '')
+    .trim()
+    .toUpperCase();
+  const nextCode = (nextBucket.institute.code || '').trim().toUpperCase();
+
   if (useFirestoreMeta) {
     try {
-      await getAdminFirestore()!.collection('institutes').doc(instituteId).set(metaDoc);
+      const db = getAdminFirestore()!;
+      if (nextCode && prevCode !== nextCode) {
+        const batch = db.batch();
+        batch.set(db.collection('institutes').doc(instituteId), metaDoc);
+        batch.set(db.collection('codeIndex').doc(nextCode), {
+          instituteId,
+          name: nextBucket.institute.name,
+          instituteType: nextBucket.institute.instituteType || 'School',
+        });
+        if (prevCode) {
+          batch.delete(db.collection('codeIndex').doc(prevCode));
+        }
+        await batch.commit();
+      } else {
+        await db.collection('institutes').doc(instituteId).set(metaDoc);
+      }
     } catch (err) {
       if (!isFirestoreAccessError(err)) throw err;
       markCloudError(err);
@@ -1686,8 +1750,11 @@ export async function saveInstituteSnapshot(params: {
     await withInstituteLock('__edunex_registry__', async () => {
       const reg = await loadR2Registry(true);
       reg.institutes[instituteId] = metaDoc;
-      if (nextBucket.institute.code) {
-        reg.codeIndex[nextBucket.institute.code] = {
+      if (prevCode && nextCode && prevCode !== nextCode) {
+        delete reg.codeIndex[prevCode];
+      }
+      if (nextCode) {
+        reg.codeIndex[nextCode] = {
           instituteId,
           name: nextBucket.institute.name,
           instituteType: nextBucket.institute.instituteType || 'School',

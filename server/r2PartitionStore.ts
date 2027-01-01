@@ -1105,12 +1105,22 @@ export async function applyAuthBucketMutations(mutations: AuthBucketMutation[]):
             const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
             const rmId = op.removeUserId || op.upsertUser?.id;
             const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
-            const filtered =
-              rmId && rmInst ? cur.filter((t) => !(t[0] === rmId && t[1] === rmInst)) : cur;
+            const seenInBucket = new Set<string>();
+            const filtered: AuthTuple[] = [];
+            for (const t of cur) {
+              if (!Array.isArray(t) || !t[0] || !t[1]) continue;
+              if (rmId && rmInst && t[0] === rmId && t[1] === rmInst) continue;
+              const dedupKey = `${t[0]}::${t[1]}`;
+              if (seenInBucket.has(dedupKey)) continue;
+              seenInBucket.add(dedupKey);
+              filtered.push(t);
+            }
             if (op.upsertUser) {
               filtered.push(packAuthTuple(op.upsertUser));
-              map[op.key] = filtered;
-              dirty = true;
+              if (JSON.stringify(cur) !== JSON.stringify(filtered)) {
+                map[op.key] = filtered;
+                dirty = true;
+              }
             } else if (filtered.length !== cur.length) {
               if (filtered.length === 0) delete map[op.key];
               else map[op.key] = filtered;
@@ -1148,12 +1158,22 @@ export async function applyAuthBucketMutations(mutations: AuthBucketMutation[]):
       const cur = Array.isArray(map[op.key]) ? [...map[op.key]] : [];
       const rmId = op.removeUserId || op.upsertUser?.id;
       const rmInst = op.removeInstituteId || op.upsertUser?.instituteId;
-      const filtered =
-        rmId && rmInst ? cur.filter((t) => !(t[0] === rmId && t[1] === rmInst)) : cur;
+      const seenInBucket = new Set<string>();
+      const filtered: AuthTuple[] = [];
+      for (const t of cur) {
+        if (!Array.isArray(t) || !t[0] || !t[1]) continue;
+        if (rmId && rmInst && t[0] === rmId && t[1] === rmInst) continue;
+        const dedupKey = `${t[0]}::${t[1]}`;
+        if (seenInBucket.has(dedupKey)) continue;
+        seenInBucket.add(dedupKey);
+        filtered.push(t);
+      }
       if (op.upsertUser) {
         filtered.push(packAuthTuple(op.upsertUser));
-        map[op.key] = filtered;
-        dirty = true;
+        if (JSON.stringify(cur) !== JSON.stringify(filtered)) {
+          map[op.key] = filtered;
+          dirty = true;
+        }
       } else if (filtered.length !== cur.length) {
         if (filtered.length === 0) delete map[op.key];
         else map[op.key] = filtered;

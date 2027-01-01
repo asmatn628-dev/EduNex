@@ -1248,7 +1248,7 @@ describe('Express API surface', () => {
 });
 
 describe('Phone + email auth index and account phone sync', () => {
-  it('indexes phone and em_ email auth keys for all roles and ea_ for admins, and handles student/sibling parent phone updates', async () => {
+  it('indexes phone and single canonical em_ email auth keys for all roles without duplicate ea_ buckets, and handles student/sibling parent phone updates', async () => {
     const { getAuthKeysForUser } = await import('../server/cloudStore.ts');
     const { syncInstituteAccounts } = await import('../server/accountSync.ts');
 
@@ -1266,7 +1266,7 @@ describe('Phone + email auth index and account phone sync', () => {
       firebaseUid: undefined,
       role: 'admin',
     });
-    assert.deepEqual(adminKeys, ['p10_3341234567', 'em_admin@example.com', 'ea_admin@example.com']);
+    assert.deepEqual(adminKeys, ['p10_3341234567', 'em_admin@example.com']);
 
     const { bucket, store } = createFixtures();
     // Point both students to the same parent phone initially

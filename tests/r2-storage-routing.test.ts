@@ -1066,8 +1066,8 @@ test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scal
   }
 });
 
-test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scale, and pre-registered admin email Google lookup', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-r2-scale-'));
+test('R2 Audit & Optimization: deduplicates auth tuples, prunes legacy ea_ admin keys, skips no-op PUTs, and supports audit-only saves', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edunex-r2-audit-opt-'));
   const prevStoreDir = process.env.STORE_DIR;
   const prevR2Url = process.env.R2_URL;
   const prevR2Token = process.env.R2_SYNC_TOKEN;
@@ -1082,7 +1082,8 @@ test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scal
   delete process.env.DISABLE_R2;
 
   const r2Shards = new Map<string, unknown>();
-  const deleteCalls: string[] = [];
+  const putCounts = new Map<string, number>();
+  const getCounts = new Map<string, number>();
 
   globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
@@ -1091,14 +1092,15 @@ test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scal
     const key = `${instId}:${shardName}`;
 
     if (init?.method === 'PUT') {
+      putCounts.set(key, (putCounts.get(key) || 0) + 1);
       r2Shards.set(key, JSON.parse(String(init.body || '{}')));
       return new Response(JSON.stringify({ ok: true, key }), { status: 200 });
     }
     if (init?.method === 'DELETE') {
-      deleteCalls.push(shardName);
       r2Shards.delete(key);
       return new Response(JSON.stringify({ deleted: true, key }), { status: 200 });
     }
+    getCounts.set(key, (getCounts.get(key) || 0) + 1);
     if (!r2Shards.has(key)) {
       return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
     }
@@ -1109,59 +1111,105 @@ test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scal
     const partitionStore = await import('../server/r2PartitionStore.ts');
     partitionStore.clearR2PartitionCaches();
     const cloudStore = await import('../server/cloudStore.ts');
-    const { syncInstituteAccounts } = await import('../server/accountSync.ts');
 
-    const instId = 'inst-scale-rev2';
-    const baseInst = {
-      id: instId,
-      name: 'Scale Academy',
-      instituteType: 'School' as const,
-      code: 'SCALE1',
-      tagline: '',
-      address: '',
-      phone: '',
-      email: '',
-      createdAt: '2026-12-21T00:00:00.000Z',
-    };
-
-    // 1. Admin registered via email+phone (no firebaseUid yet) can be discovered via Google email lookup
-    const preRegAdmin = {
-      id: 'u-adm-pre',
+    // 1. Pre-seed duplicate tuples and a legacy ea_ key for an admin
+    const instId = 'inst-audit-opt';
+    const adminUser = {
+      id: 'u-adm-opt',
       instituteId: instId,
       role: 'admin' as const,
-      displayName: 'Principal PreReg',
-      email: 'principal@scale.edu',
-      phone: '+923007001122',
-      passwordHash: 'salt:hash',
+      displayName: 'Principal Opt',
+      email: 'optadmin@school.edu',
+      phone: '+923001112233',
+      passwordHash: 's:h',
       linkedStudentIds: [],
-      tokenVersion: 2,
       createdAt: '2026-12-21T00:00:00.000Z',
     };
 
-    const bigStudents = Array.from({ length: 9000 }, (_, i) => ({
-      id: `stu-${i}`,
-      instituteId: instId,
-      admissionNo: `ADM-${10000 + i}`,
-      fullName: `Student Full Name Number ${i}`,
-      classId: `cls-${i % 10}`,
-      section: 'A',
-      rollNo: String((i % 50) + 1),
-      guardianRelation: 'parent' as const,
-      guardianName: `Guardian Name ${i}`,
-      guardianEmail: '',
-      guardianPhone: `0300${String(2000000 + i)}`,
-      bloodGroup: 'O+',
-      dob: '2012-05-14',
-      address: `Street ${i}, Block ${(i % 20) + 1}, Sector G-11, Educational Enclave Campus Road District City`,
-      status: 'active' as const,
-    }));
+    const legacyKey = 'ea_optadmin@school.edu';
+    const canonicalKey = 'em_optadmin@school.edu';
+    const legacyBucketShard = authBucketForKey(legacyKey);
+    const canonicalBucketShard = authBucketForKey(canonicalKey);
+    r2Shards.set(`__edunex_registry__:${legacyBucketShard}`, {
+      a: {
+        [legacyKey]: [
+          [adminUser.id, instId, 'A', adminUser.displayName, adminUser.passwordHash, adminUser.phone, adminUser.email, '', [], '', '', 0, 0],
+        ],
+      },
+    });
+    // Also seed a duplicate tuple in a phone auth bucket and confirm it gets deduplicated and no-op skipped
+    const dupPhoneKey = 'p10_3009876543';
+    const dupPhoneBucket = authBucketForKey(dupPhoneKey);
+    r2Shards.set(`__edunex_registry__:${dupPhoneBucket}`, {
+      a: {
+        [dupPhoneKey]: [
+          ['u-dup-1', instId, 'T', 'Teacher One', 's:h', '03009876543', '', '', [], '', '', 0, 0],
+          ['u-dup-1', instId, 'T', 'Teacher One', 's:h', '03009876543', '', '', [], '', '', 0, 0],
+        ],
+      },
+    });
 
+    // Legacy fallback works BEFORE admin re-syncs
+    const legacyHit = await cloudStore.lookupAuthAccountsByEmail('optadmin@school.edu');
+    assert.equal(legacyHit.length, 1);
+    assert.equal(legacyHit[0].id, adminUser.id);
+
+    // Deduplicate phone tuple on mutation, then re-run identical upsert -> second run must skip PUT
+    const dupPhoneFullKey = `__edunex_registry__:${dupPhoneBucket}`;
+    await partitionStore.applyAuthBucketMutations([
+      {
+        key: dupPhoneKey,
+        upsertUser: {
+          id: 'u-dup-1',
+          instituteId: instId,
+          role: 'teacher',
+          displayName: 'Teacher One',
+          email: '',
+          phone: '03009876543',
+          passwordHash: 's:h',
+          linkedStudentIds: [],
+        },
+      },
+    ]);
+    assert.equal(putCounts.get(dupPhoneFullKey), 1);
+    const afterDedup = r2Shards.get(dupPhoneFullKey) as { a: Record<string, unknown[][]> };
+    assert.equal(afterDedup.a[dupPhoneKey].length, 1, 'Duplicate (userId, instituteId) tuple must be collapsed to 1');
+
+    // Identical second upsert should not trigger another PUT
+    await partitionStore.applyAuthBucketMutations([
+      {
+        key: dupPhoneKey,
+        upsertUser: {
+          id: 'u-dup-1',
+          instituteId: instId,
+          role: 'teacher',
+          displayName: 'Teacher One',
+          email: '',
+          phone: '03009876543',
+          passwordHash: 's:h',
+          linkedStudentIds: [],
+        },
+      },
+    ]);
+    assert.equal(putCounts.get(dupPhoneFullKey), 1, 'Unchanged auth bucket upsert must skip R2 PUT');
+
+    // 2. Saving institute snapshot migrates admin to canonical em_ key, prunes legacy ea_ key, and deduplicates processedMutationIds
     const bucket: InstituteDataBucket = {
-      institute: baseInst,
+      institute: {
+        id: instId,
+        name: 'Audit Opt Academy',
+        instituteType: 'School',
+        code: 'AUD01',
+        tagline: '',
+        address: '',
+        phone: '',
+        email: '',
+        createdAt: '2026-12-21T00:00:00.000Z',
+      },
       classes: [],
       subjects: [],
       teachers: [],
-      students: bigStudents,
+      students: [],
       timetable: [],
       attendance: [],
       teacherAttendance: [],
@@ -1173,92 +1221,67 @@ test('Revision 2 Scaling: orphan chunk cleanup, hinted O(N) account sync at scal
       payroll: [],
       calendarEvents: [],
       announcements: [],
-      processedMutationIds: [],
+      processedMutationIds: ['m-1', 'm-2', 'm-1', 'm-3', 'm-2'],
     };
 
-    // Verify chunk shrinking deletes orphaned chunks (p01, etc.)
-    const firstRoster = await partitionStore.saveRosterPartitioned(instId, baseInst, bucket);
-    assert.ok((firstRoster.manifest.sp?.length || 0) >= 2);
-    bucket.students = bucket.students.slice(0, 10);
-    const shrunkRoster = await partitionStore.saveRosterPartitioned(
-      instId,
-      baseInst,
-      bucket,
-      firstRoster.hashes
-    );
-    assert.equal(shrunkRoster.manifest.sp, undefined);
-    assert.ok(deleteCalls.includes('roster/students/p00'));
-    assert.ok(deleteCalls.includes('roster/students/p01'));
-
-    // Save snapshot with admin & verify tokenVersion round-trip + admin email lookup
-    await cloudStore.saveInstituteSnapshot({
+    const initialVersion = await cloudStore.saveInstituteSnapshot({
       instituteId: instId,
       nextBucket: bucket,
       prevUsers: [],
-      nextUsers: [preRegAdmin],
+      nextUsers: [adminUser],
       changedShards: ['roster', 'accounts'],
     });
-    const foundByEmail = await cloudStore.lookupAdminAccountsByGoogle('new-google-uid', 'principal@scale.edu');
-    assert.equal(foundByEmail.length, 1);
-    assert.equal(foundByEmail[0].id, preRegAdmin.id);
-    assert.equal(foundByEmail[0].tokenVersion, 2);
+    assert.ok(initialVersion);
 
-    // 2. Verify syncInstituteAccounts with hints skips re-hashing untouched mustChangePassword accounts
-    const perfBucket: InstituteDataBucket = {
-      ...bucket,
-      classes: [
-        {
-          id: 'c-fast',
-          instituteId: instId,
-          name: 'Grade 1 - A',
-          gradeLevel: 'Grade 1',
-          section: 'A',
-          classTeacherId: '',
-          room: '1',
-          subjects: [],
-          academicYear: '2026',
-        },
-      ],
-      students: Array.from({ length: 2000 }, (_, i) => ({
-        id: `s-perf-${i}`,
-        instituteId: instId,
-        admissionNo: `P-${i}`,
-        fullName: `Student ${i}`,
-        classId: 'c-fast',
-        section: 'A',
-        rollNo: String(i + 1),
-        guardianRelation: 'parent' as const,
-        guardianName: `Parent ${i}`,
-        guardianEmail: '',
-        guardianPhone: `0312${String(1000000 + i)}`,
-        bloodGroup: 'A+',
-        dob: '2014-01-01',
-        address: '',
-        status: 'active' as const,
-      })),
-    };
-    const perfStore = {
-      schemaVersion: 3,
-      institutes: { [instId]: perfBucket },
-      users: [] as typeof preRegAdmin[],
-    };
-    syncInstituteAccounts(perfStore, perfBucket, (pw) => `h:${pw}`);
-    let hashCalls = 0;
-    perfBucket.students[0].fullName = 'Updated Student Zero';
-    syncInstituteAccounts(
-      perfStore,
-      perfBucket,
-      (pw) => {
-        hashCalls += 1;
-        return `h:${pw}`;
+    // Canonical key is populated; legacy ea_ key is removed
+    const canonicalDoc = r2Shards.get(`__edunex_registry__:${canonicalBucketShard}`) as { a: Record<string, unknown[][]> };
+    assert.equal(canonicalDoc?.a?.[canonicalKey]?.length, 1);
+    const prunedLegacyDoc = r2Shards.get(`__edunex_registry__:${legacyBucketShard}`) as { a: Record<string, unknown[][]> };
+    assert.equal(prunedLegacyDoc?.a?.[legacyKey], undefined, 'Legacy ea_ key must be pruned on sync');
+
+    // Email lookup finds admin via canonical em_ key in 1 read (does not hit legacy ea_ key)
+    partitionStore.clearR2PartitionCaches();
+    const legacyGetsBefore = getCounts.get(`__edunex_registry__:${legacyBucketShard}`) || 0;
+    const canonicalHit = await cloudStore.lookupAuthAccountsByEmail('optadmin@school.edu');
+    assert.equal(canonicalHit.length, 1);
+    assert.equal(canonicalHit[0].id, adminUser.id);
+    if (canonicalBucketShard !== legacyBucketShard) {
+      assert.equal(
+        getCounts.get(`__edunex_registry__:${legacyBucketShard}`) || 0,
+        legacyGetsBefore,
+        'Should not read legacy ea_ bucket when canonical em_ key matches'
+      );
+    }
+
+    // Registry stores deduplicated tail IDs preserving newest occurrences at tail
+    const regShard = r2Shards.get('__edunex_registry__:roster') as { ins: Record<string, unknown[]> };
+    const instTuple = regShard.ins[instId];
+    const storedMutationIds = instTuple[5] as string[];
+    assert.deepEqual(storedMutationIds, ['m-1', 'm-3', 'm-2']);
+
+    // 3. Audit-only snapshot save (changedShards: []) writes monthly audit log without rewriting data shards or registry
+    const regPutsBefore = putCounts.get('__edunex_registry__:roster') || 0;
+    const rosterPutsBefore = putCounts.get(`${instId}:roster`) || 0;
+    const auditOnlyVersion = await cloudStore.saveInstituteSnapshot({
+      instituteId: instId,
+      nextBucket: bucket,
+      prevUsers: [adminUser],
+      nextUsers: [adminUser],
+      changedShards: [],
+      auditEvent: {
+        action: 'DATA_UPDATED',
+        actorId: adminUser.id,
+        actorName: adminUser.displayName,
+        actorRole: 'admin',
+        summary: 'Admin signed in',
       },
-      {
-        touchedStudentIds: new Set(['s-perf-0']),
-        touchedTeacherIds: new Set(),
-        touchedClassIds: new Set(),
-      }
-    );
-    assert.equal(hashCalls, 2, 'Only touched student + parent should re-hash temp passwords');
+    });
+    assert.equal(auditOnlyVersion, initialVersion);
+    assert.equal(putCounts.get('__edunex_registry__:roster'), regPutsBefore);
+    assert.equal(putCounts.get(`${instId}:roster`), rosterPutsBefore);
+    const logs = await cloudStore.listAuditLogs(instId, 5);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].action, 'DATA_UPDATED');
   } finally {
     globalThis.fetch = prevFetch;
     if (prevStoreDir === undefined) delete process.env.STORE_DIR;

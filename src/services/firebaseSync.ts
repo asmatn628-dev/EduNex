@@ -494,7 +494,9 @@ export async function loadBundleFromFirestore(
       leaveQuery,
       gradesQuery,
       classTestsQuery,
-      getDocs(query(collection(db, `${base}/homework`), limit(60))),
+      isRestricted
+        ? emptySnap()
+        : getDocs(query(collection(db, `${base}/homework`), limit(60))),
       feesQuery,
       getDocs(query(collection(db, `${base}/teachers`), limit(50))),
       payrollQuery,
@@ -516,18 +518,28 @@ export async function loadBundleFromFirestore(
     const myClassIds = new Set(scopedStudents.map((s) => s.classId));
     const myClassList = Array.from(myClassIds).slice(0, 30);
 
-    const restrictedClassTestsSnap =
+    const [restrictedClassTestsSnap, restrictedHomeworkSnap] =
       isRestricted && myClassList.length > 0
-        ? await getDocs(
-            query(
-              collection(db, `${base}/classTests`),
-              where('classId', 'in', myClassList),
-              limit(60)
-            )
-          )
-        : null;
+        ? await Promise.all([
+            getDocs(
+              query(
+                collection(db, `${base}/classTests`),
+                where('classId', 'in', myClassList),
+                limit(60)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, `${base}/homework`),
+                where('classId', 'in', myClassList),
+                limit(60)
+              )
+            ),
+          ])
+        : [null, null];
 
     const finalClassTestsSnap = restrictedClassTestsSnap ?? classTestsSnap;
+    const finalHomeworkSnap = restrictedHomeworkSnap ?? homeworkSnap;
 
     return {
       institute,
@@ -579,7 +591,7 @@ export async function loadBundleFromFirestore(
           }
           return { ...t, seenBy: scopedSeen };
         }),
-      homework: homeworkSnap.docs
+      homework: finalHomeworkSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<HomeworkAssignment, 'id'>) }))
         .filter((h) => !isRestricted || myClassIds.has(h.classId))
         .map((h) => {
@@ -729,7 +741,13 @@ export async function syncMutationToFirestore(
             const stuRef = doc(db, `${base}/students`, leaveData.studentId);
             const [stuSnap, calSnap] = await Promise.all([
               getDoc(stuRef),
-              getDocs(query(collection(db, `${base}/calendarEvents`), where('category', '==', 'holiday'))),
+              getDocs(
+                query(
+                  collection(db, `${base}/calendarEvents`),
+                  where('category', '==', 'holiday'),
+                  limit(200)
+                )
+              ),
             ]);
             const classId = stuSnap.exists() ? String((stuSnap.data() as Partial<StudentRecord>).classId || '') : '';
             if (classId) {
@@ -1210,7 +1228,12 @@ export async function syncMutationToFirestore(
         );
         const allStudents = allStudentsSnap.docs.map((d) => {
           const data = d.data() as Partial<StudentRecord>;
-          return { id: d.id, admissionNo: String(data.admissionNo || '') };
+          return {
+            id: d.id,
+            admissionNo: String(data.admissionNo || ''),
+            classId: String(data.classId || ''),
+            rollNo: String(data.rollNo || ''),
+          };
         });
         const existingSelf = allStudents.find((s) => s.id === id);
         const resolvedAdmissionNo = resolveStudentAdmissionNo({
@@ -1220,21 +1243,28 @@ export async function syncMutationToFirestore(
           excludeStudentId: existingSelf ? id : undefined,
         });
         if (targetClassId) {
-          const sectionSnap = await getDocs(
-            query(
-              collection(db, `${base}/students`),
-              where('classId', '==', targetClassId),
-              limit(500)
-            )
-          );
-          const sectionStudents = sectionSnap.docs.map((d) => {
-            const data = d.data() as Partial<StudentRecord>;
-            return {
-              id: d.id,
-              classId: String(data.classId || targetClassId),
-              rollNo: String(data.rollNo || ''),
-            };
-          });
+          let sectionStudents: Array<{ id: string; classId: string; rollNo: string }>;
+          if (allStudentsSnap.size < 1000) {
+            sectionStudents = allStudents
+              .filter((s) => s.classId === targetClassId)
+              .map((s) => ({ id: s.id, classId: s.classId, rollNo: s.rollNo }));
+          } else {
+            const sectionSnap = await getDocs(
+              query(
+                collection(db, `${base}/students`),
+                where('classId', '==', targetClassId),
+                limit(500)
+              )
+            );
+            sectionStudents = sectionSnap.docs.map((d) => {
+              const data = d.data() as Partial<StudentRecord>;
+              return {
+                id: d.id,
+                classId: String(data.classId || targetClassId),
+                rollNo: String(data.rollNo || ''),
+              };
+            });
+          }
           const existingDoc = sectionStudents.find((s) => s.id === id);
           const requestedRoll = String(rec.rollNo ?? '').trim();
           const rollValidation = validateSectionRollNo({
