@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  Crop,
   FileDown,
   FileSpreadsheet,
   Loader2,
@@ -24,6 +25,8 @@ import { exportEmptyMarkSheetPdf, resolveInstituteLogoDataUrl } from '../service
 import { usePdfDesign } from '../context/PdfDesignContext';
 import { FeatureUnavailableBanner } from './FeatureUnavailableBanner';
 import { getFeatureUnavailableMessage } from '../utils/billing';
+import { LogoCropModal } from './LogoCropModal';
+import { validateLogoFile } from '../utils/logoCrop';
 import type { ResolvedClassTest } from '../utils/classTests';
 import {
   buildBatchGradesFromDetectedReview,
@@ -257,6 +260,18 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
   const [extraBlankRowsBySection, setExtraBlankRowsBySection] = useState<Record<string, number>>({});
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [resolvedLogoPreview, setResolvedLogoPreview] = useState<string | null>(null);
+  const [cropState, setCropState] = useState<{
+    sourceUrl: string;
+    fileName: string;
+    isObjectUrl: boolean;
+  } | null>(null);
+
+  const closeCropModal = () => {
+    setCropState((prev) => {
+      if (prev?.isObjectUrl) URL.revokeObjectURL(prev.sourceUrl);
+      return null;
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -270,16 +285,17 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
 
   const handlePickCustomLogo = (file: File | null) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      onNotify?.('Please select an image file (PNG, JPG, WebP, or SVG) for the logo.');
+    const error = validateLogoFile(file);
+    if (error) {
+      onNotify?.(error);
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setCustomLogoOverride(String(reader.result));
-      setIncludeLogo(true);
-    };
-    reader.readAsDataURL(file);
+    const objUrl = URL.createObjectURL(file);
+    setCropState((prev) => {
+      if (prev?.isObjectUrl) URL.revokeObjectURL(prev.sourceUrl);
+      return { sourceUrl: objUrl, fileName: file.name || 'marksheet-logo.png', isObjectUrl: true };
+    });
+    if (logoInputRef.current) logoInputRef.current.value = '';
   };
 
   // Reset subject selection & section blank rows cleanly whenever the scope changes
@@ -1424,26 +1440,48 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                       </span>
                     )}
                     <span className="text-[11px] text-[#526071] truncate max-w-[160px]">
-                      {customLogoOverride ? 'Custom PDF logo' : bundle.institute.logoUrl ? 'Saved institute logo' : 'Initials badge'}
+                      {customLogoOverride
+                        ? 'Custom PDF logo'
+                        : bundle.institute.logoKey
+                        ? 'Saved institute crest'
+                        : bundle.institute.logoUrl
+                        ? 'Saved institute logo'
+                        : 'Initials badge'}
                     </span>
                   </div>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <input
                   ref={logoInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp"
                   className="hidden"
                   onChange={(e) => handlePickCustomLogo(e.target.files?.[0] || null)}
                 />
                 <button
                   type="button"
                   onClick={() => logoInputRef.current?.click()}
-                  className="px-2.5 py-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#1B4332]"
+                  className="px-2.5 py-1 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#1B4332] whitespace-nowrap cursor-pointer"
                 >
-                  {customLogoOverride ? 'Change Logo' : 'Select Logo'}
+                  {customLogoOverride ? 'Change Logo' : 'Select & Crop'}
                 </button>
+                {resolvedLogoPreview && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCropState({
+                        sourceUrl: customLogoOverride || resolvedLogoPreview,
+                        fileName: 'marksheet-logo.png',
+                        isObjectUrl: false,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#1E293B] whitespace-nowrap cursor-pointer"
+                  >
+                    <Crop className="w-3 h-3" />
+                    Crop
+                  </button>
+                )}
                 {customLogoOverride && (
                   <button
                     type="button"
@@ -1451,7 +1489,7 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
                       setCustomLogoOverride(null);
                       if (logoInputRef.current) logoInputRef.current.value = '';
                     }}
-                    className="px-2 py-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#526071]"
+                    className="px-2 py-1 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#526071] whitespace-nowrap cursor-pointer"
                   >
                     Use Saved
                   </button>
@@ -2226,6 +2264,20 @@ export const MarkSheetsTab: React.FC<MarkSheetsTabProps> = ({
           )}
         </div>
       )}
+      <LogoCropModal
+        isOpen={Boolean(cropState)}
+        sourceUrl={cropState?.sourceUrl ?? null}
+        fileName={cropState?.fileName}
+        instituteName={bundle.institute.name}
+        confirmLabel="Apply to Marksheet"
+        onCancel={closeCropModal}
+        onApply={(result) => {
+          setCustomLogoOverride(result.dataUrl);
+          setIncludeLogo(true);
+          closeCropModal();
+          onNotify?.('Cropped logo applied to marksheet PDF.');
+        }}
+      />
     </div>
   );
 };

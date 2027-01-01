@@ -42,8 +42,23 @@ import { NotificationCenterButton } from './components/NotificationCenterButton'
 import { PersonOverviewModal, type OverviewTarget } from './components/PersonOverviewModal';
 import { FeatureUnavailableCard } from './components/FeatureUnavailableBanner';
 import { WhatsAppSupportButton } from './components/WhatsAppSupportButton';
-import { PdfDesignProvider } from './context/PdfDesignContext';
+import { PdfDesignProvider, usePdfDesign } from './context/PdfDesignContext';
 import { EduNexLogo } from './components/EduNexLogo';
+
+const InstituteCrestImg: React.FC<{ name: string; fallbackUrl?: string }> = ({
+  name,
+  fallbackUrl,
+}) => {
+  const { logoDataUrl } = usePdfDesign();
+  return (
+    <img
+      src={logoDataUrl || fallbackUrl || '/edunex-logo.png'}
+      alt={name}
+      referrerPolicy="no-referrer"
+      className="w-9 h-9 rounded-xl object-contain bg-white border border-[#E5DFD3] shrink-0 p-0.5"
+    />
+  );
+};
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   QuickAddEntityModal,
@@ -3287,7 +3302,9 @@ export default function App() {
 
   return (
     <PdfDesignProvider
+      institute={bundle.institute}
       instituteName={bundle.institute.name}
+      token={token}
       proDesignActive={isProDesignActive(bundle.institute.subscription)}
       proDesignEnabled={isFeatureEnabled(platformBillingConfig, 'proDesign')}
       onOpenBilling={effectiveRole === 'admin' ? openBillingSettings : undefined}
@@ -3299,11 +3316,9 @@ export default function App() {
       {/* Desktop Left Sidebar (256px) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 border-r border-[#E5DFD3] bg-white z-30 no-print">
         <div className="p-5 border-b border-[#E5DFD3] flex items-center gap-3">
-          <img
-            src={bundle.institute.logoUrl || '/edunex-logo.png'}
-            alt={bundle.institute.name}
-            referrerPolicy="no-referrer"
-            className="w-9 h-9 rounded-xl object-cover border border-[#E5DFD3] shrink-0"
+          <InstituteCrestImg
+            name={bundle.institute.name}
+            fallbackUrl={bundle.institute.logoUrl}
           />
           <div className="min-w-0">
             <div className="font-display text-base font-semibold text-[#1E293B] truncate">

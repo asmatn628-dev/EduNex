@@ -11,6 +11,12 @@ export type PdfFontFamily = 'helvetica' | 'times' | 'courier';
 
 export type PdfBorderStyle = 'subtle' | 'grid' | 'none';
 
+export type PdfLogoStyle = 'rounded' | 'circle' | 'square';
+
+export type PdfLogoSize = 'sm' | 'md' | 'lg';
+
+export type PdfDensity = 'compact' | 'comfortable' | 'spacious';
+
 export interface PdfColorPalette {
   id: string;
   name: string;
@@ -46,6 +52,10 @@ export interface PdfDesignSettings {
   headerBadgeText: string;
   showStudentPositions: boolean;
   highlightFailedRed: boolean;
+  showLogo: boolean;
+  logoStyle: PdfLogoStyle;
+  logoSize: PdfLogoSize;
+  density: PdfDensity;
 }
 
 export const PDF_COLOR_PALETTES: ReadonlyArray<PdfColorPalette> = [
@@ -162,6 +172,36 @@ export const PDF_BORDER_OPTIONS: ReadonlyArray<{
   { id: 'none', label: 'Borderless' },
 ];
 
+export const PDF_LOGO_STYLE_OPTIONS: ReadonlyArray<{
+  id: PdfLogoStyle;
+  label: string;
+}> = [
+  { id: 'rounded', label: 'Rounded' },
+  { id: 'circle', label: 'Circle' },
+  { id: 'square', label: 'Square' },
+];
+
+export const PDF_LOGO_SIZE_OPTIONS: ReadonlyArray<{
+  id: PdfLogoSize;
+  label: string;
+  pt: number;
+}> = [
+  { id: 'sm', label: 'Small', pt: 30 },
+  { id: 'md', label: 'Medium', pt: 40 },
+  { id: 'lg', label: 'Large', pt: 50 },
+];
+
+export const PDF_DENSITY_OPTIONS: ReadonlyArray<{
+  id: PdfDensity;
+  label: string;
+  cellPadding: number;
+  fontDelta: number;
+}> = [
+  { id: 'compact', label: 'Compact', cellPadding: 4.5, fontDelta: -0.5 },
+  { id: 'comfortable', label: 'Balanced', cellPadding: 6, fontDelta: 0 },
+  { id: 'spacious', label: 'Spacious', cellPadding: 8, fontDelta: 0.4 },
+];
+
 export const DEFAULT_PDF_DESIGN: PdfDesignSettings = {
   mode: 'standard',
   paletteId: 'forest-gold',
@@ -186,6 +226,10 @@ export const DEFAULT_PDF_DESIGN: PdfDesignSettings = {
   headerBadgeText: 'OFFICIAL',
   showStudentPositions: true,
   highlightFailedRed: true,
+  showLogo: true,
+  logoStyle: 'rounded',
+  logoSize: 'md',
+  density: 'comfortable',
 };
 
 const STORAGE_KEY = 'edunex_pdf_design_settings_v1';
@@ -238,6 +282,9 @@ export function sanitizePdfDesignSettings(
   ];
   const validFonts: PdfFontFamily[] = ['helvetica', 'times', 'courier'];
   const validBorders: PdfBorderStyle[] = ['subtle', 'grid', 'none'];
+  const validLogoStyles: PdfLogoStyle[] = ['rounded', 'circle', 'square'];
+  const validLogoSizes: PdfLogoSize[] = ['sm', 'md', 'lg'];
+  const validDensities: PdfDensity[] = ['compact', 'comfortable', 'spacious'];
 
   return {
     mode: input.mode === 'pro' ? 'pro' : 'standard',
@@ -308,6 +355,17 @@ export function sanitizePdfDesignSettings(
       typeof input.highlightFailedRed === 'boolean'
         ? input.highlightFailedRed
         : DEFAULT_PDF_DESIGN.highlightFailedRed,
+    showLogo:
+      typeof input.showLogo === 'boolean' ? input.showLogo : DEFAULT_PDF_DESIGN.showLogo,
+    logoStyle: validLogoStyles.includes(input.logoStyle as PdfLogoStyle)
+      ? (input.logoStyle as PdfLogoStyle)
+      : DEFAULT_PDF_DESIGN.logoStyle,
+    logoSize: validLogoSizes.includes(input.logoSize as PdfLogoSize)
+      ? (input.logoSize as PdfLogoSize)
+      : DEFAULT_PDF_DESIGN.logoSize,
+    density: validDensities.includes(input.density as PdfDensity)
+      ? (input.density as PdfDensity)
+      : DEFAULT_PDF_DESIGN.density,
   };
 }
 
@@ -331,6 +389,13 @@ export function resolveEffectivePdfDesign(
       customFooterText: '',
       showStudentPositions: false,
       highlightFailedRed: false,
+      showLogo: source.showLogo,
+      logoStyle: source.logoStyle,
+      logoSize: source.logoSize,
+      density: 'comfortable',
+      showHeaderDate: source.showHeaderDate,
+      showPageNumbers: source.showPageNumbers,
+      showSignatures: source.showSignatures,
     };
   }
   return source;

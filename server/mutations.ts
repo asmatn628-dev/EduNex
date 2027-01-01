@@ -1750,12 +1750,22 @@ export function applyInstituteMutation(
         if (rec.phone !== undefined) bucket.institute.phone = String(rec.phone).slice(0, 40);
         if (rec.academicYear) bucket.institute.academicYear = String(rec.academicYear).slice(0, 30);
         if (rec.logoKey !== undefined) {
-          const validLogoKey = assertOwnedR2Key(rec.logoKey, bucket.institute.id, 'institute logo');
-          if (validLogoKey) bucket.institute.logoKey = validLogoKey;
+          const rawKey = String(rec.logoKey ?? '').trim();
+          if (!rawKey) {
+            bucket.institute.logoKey = '';
+          } else {
+            const validLogoKey = assertOwnedR2Key(rawKey, bucket.institute.id, 'institute logo');
+            if (validLogoKey) bucket.institute.logoKey = validLogoKey;
+          }
         }
         if (rec.logoUrl !== undefined) {
-          const safeLogo = sanitizeSafeMediaUrl(rec.logoUrl);
-          if (safeLogo) bucket.institute.logoUrl = safeLogo;
+          const rawUrl = String(rec.logoUrl ?? '').trim();
+          if (!rawUrl) {
+            bucket.institute.logoUrl = '';
+          } else {
+            const safeLogo = sanitizeSafeMediaUrl(rawUrl);
+            if (safeLogo) bucket.institute.logoUrl = safeLogo;
+          }
         }
         if (Array.isArray(rec.classCatalog)) {
           bucket.institute.classCatalog = normalizeClassCatalog(rec.classCatalog);

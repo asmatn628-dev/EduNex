@@ -4,6 +4,7 @@ import {
   Building2,
   Check,
   Copy,
+  Crop,
   Download,
   Edit3,
   Eye,
@@ -13,6 +14,7 @@ import {
   History,
   KeyRound,
   RefreshCw,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import type {
@@ -40,6 +42,9 @@ import type {
 import { FormModal } from './FormModal';
 import { BillingAndPlansPanel } from './BillingAndPlansPanel';
 import type { PlatformBillingConfig } from '../types/billing';
+import { LogoCropModal, type LogoCropResult } from './LogoCropModal';
+import { validateLogoFile } from '../utils/logoCrop';
+import { usePdfDesign } from '../context/PdfDesignContext';
 
 interface AuditLogEntry {
   id: string;
@@ -105,7 +110,14 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
   const [tagline, setTagline] = useState(bundle.institute.tagline);
   const [phone, setPhone] = useState(bundle.institute.phone);
   const [address, setAddress] = useState(bundle.institute.address);
+  const { logoDataUrl, setLogoPreview } = usePdfDesign();
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [isDraggingLogo, setIsDraggingLogo] = useState(false);
+  const [cropState, setCropState] = useState<{
+    sourceUrl: string;
+    fileName: string;
+    isObjectUrl: boolean;
+  } | null>(null);
   const [logoStatus, setLogoStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -317,15 +329,52 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     setTimeout(() => setCopiedCode(false), 1800);
   };
 
-  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const closeCropModal = useCallback(() => {
+    setCropState((prev) => {
+      if (prev?.isObjectUrl) {
+        URL.revokeObjectURL(prev.sourceUrl);
+      }
+      return null;
+    });
+  }, []);
+
+  const openLogoCropForFile = (file: File | null | undefined) => {
+    if (!file) return;
+    setLogoStatus(null);
+    const error = validateLogoFile(file);
+    if (error) {
+      setLogoStatus({ kind: 'error', text: error });
+      return;
+    }
+    const objUrl = URL.createObjectURL(file);
+    setCropState((prev) => {
+      if (prev?.isObjectUrl) URL.revokeObjectURL(prev.sourceUrl);
+      return { sourceUrl: objUrl, fileName: file.name || 'institute-logo.png', isObjectUrl: true };
+    });
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !token) return;
+    e.target.value = '';
+    openLogoCropForFile(file);
+  };
+
+  const handleLogoDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingLogo(false);
+    const file = e.dataTransfer.files?.[0];
+    openLogoCropForFile(file);
+  };
+
+  const handleConfirmCroppedLogo = async (result: LogoCropResult) => {
+    if (!token) return;
+    closeCropModal();
     setUploadingLogo(true);
     setLogoStatus(null);
     try {
       const form = new FormData();
       form.append('category', 'logos');
-      form.append('file', file);
+      form.append('file', result.file);
       const res = await fetch('/api/storage/upload', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
@@ -336,8 +385,12 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
         throw new Error(data.error || 'Could not upload institute crest');
       }
       if (data.key) {
-        onUpdateInstitute({ logoKey: data.key });
-        setLogoStatus({ kind: 'success', text: 'Institute crest updated.' });
+        setLogoPreview(result.dataUrl);
+        onUpdateInstitute({ logoKey: data.key, logoUrl: '' });
+        setLogoStatus({
+          kind: 'success',
+          text: 'Institute crest updated for PDFs, roll slips, ID cards, and sidebar.',
+        });
       }
     } catch (err) {
       setLogoStatus({
@@ -347,6 +400,15 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
     } finally {
       setUploadingLogo(false);
     }
+  };
+
+  const handleRemoveCustomLogo = () => {
+    setLogoPreview(null);
+    onUpdateInstitute({ logoKey: '', logoUrl: '' });
+    setLogoStatus({
+      kind: 'success',
+      text: 'Custom crest removed. Documents now show your institute initials badge.',
+    });
   };
 
   const handlePasswordUpdate = async (e: React.FormEvent) => {
@@ -601,20 +663,102 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
           </div>
 
           <div className="pt-1 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex items-center gap-2 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F3EFE6] px-3.5 py-2 text-xs font-semibold text-[#1E293B] cursor-pointer">
-                <Upload className="w-3.5 h-3.5 text-[#1B4332]" />
-                <span>{uploadingLogo ? 'Uploading...' : 'Upload Institute Crest'}</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleLogoUpload}
-                  className="sr-only"
-                />
-              </label>
-              <span className="text-xs text-[#526071]">
-                {bundle.institute.logoKey ? 'Custom crest active' : 'Default campus crest active'}
-              </span>
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingLogo(true);
+              }}
+              onDragLeave={() => setIsDraggingLogo(false)}
+              onDrop={handleLogoDrop}
+              className={`rounded-xl border border-dashed p-3.5 transition ${
+                isDraggingLogo
+                  ? 'border-[#1B4332] bg-[#1B4332]/5'
+                  : 'border-[#E5DFD3] bg-[#FAF8F4]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-14 h-14 rounded-xl border border-[#E5DFD3] bg-white flex items-center justify-center shrink-0 overflow-hidden p-1">
+                    {logoDataUrl ? (
+                      <img
+                        src={logoDataUrl}
+                        alt={`${bundle.institute.name} crest`}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <span className="text-sm font-bold text-[#1B4332]">
+                        {(bundle.institute.name || 'EN')
+                          .split(/\s+/)
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((w) => w[0]?.toUpperCase() || '')
+                          .join('')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#1E293B]">
+                      {bundle.institute.logoKey
+                        ? 'Custom crest active'
+                        : bundle.institute.logoUrl && !bundle.institute.logoUrl.includes('edunex-logo')
+                        ? 'Saved institute logo'
+                        : 'Initials monogram active'}
+                    </div>
+                    <p className="text-[11px] text-[#526071] mt-0.5">
+                      PNG, JPG, or WebP up to 5 MB · Crop &amp; shape before saving · Used across all PDFs.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-[#FAF8F4] px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap transition">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>
+                      {uploadingLogo
+                        ? 'Uploading...'
+                        : bundle.institute.logoKey
+                        ? 'Replace Logo'
+                        : 'Upload & Crop'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleLogoUpload}
+                      disabled={uploadingLogo}
+                      className="sr-only"
+                    />
+                  </label>
+                  {logoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCropState({
+                          sourceUrl: logoDataUrl,
+                          fileName: 'institute-logo.png',
+                          isObjectUrl: false,
+                        })
+                      }
+                      disabled={uploadingLogo}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#F3EFE6] px-3 py-2 text-xs font-semibold text-[#1E293B] whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      Re-crop
+                    </button>
+                  )}
+                  {(bundle.institute.logoKey ||
+                    (bundle.institute.logoUrl &&
+                      !bundle.institute.logoUrl.includes('edunex-logo'))) && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveCustomLogo}
+                      disabled={uploadingLogo}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-white hover:bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
             {logoStatus && (
               <div
@@ -1073,6 +1217,14 @@ export const InstituteSettingsModule: React.FC<InstituteSettingsModuleProps> = (
       )}
       </>
       )}
+      <LogoCropModal
+        isOpen={Boolean(cropState)}
+        sourceUrl={cropState?.sourceUrl ?? null}
+        fileName={cropState?.fileName}
+        instituteName={bundle.institute.name}
+        onCancel={closeCropModal}
+        onApply={(result) => void handleConfirmCroppedLogo(result)}
+      />
     </div>
   );
 };

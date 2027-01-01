@@ -1213,13 +1213,18 @@ export function applyOptimisticMutation(
     case 'UPDATE_INSTITUTE': {
       const patch = p as Partial<Institute>;
       const safePatchLogoUrl =
-        patch.logoUrl !== undefined ? sanitizeSafeMediaUrl(patch.logoUrl) : undefined;
+        patch.logoUrl !== undefined
+          ? patch.logoUrl.trim() === ''
+            ? ''
+            : sanitizeSafeMediaUrl(patch.logoUrl)
+          : undefined;
       next.institute = {
         ...next.institute,
         ...patch,
         ...(patch.logoUrl !== undefined
-          ? { logoUrl: safePatchLogoUrl ?? next.institute.logoUrl }
+          ? { logoUrl: safePatchLogoUrl !== undefined ? safePatchLogoUrl : next.institute.logoUrl }
           : {}),
+        ...(patch.logoKey !== undefined ? { logoKey: patch.logoKey.trim() } : {}),
         ...(Array.isArray(patch.classCatalog)
           ? { classCatalog: normalizeClassCatalog(patch.classCatalog) }
           : {}),

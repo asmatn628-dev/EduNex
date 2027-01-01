@@ -11,6 +11,8 @@ import type {
   TeacherProfile,
 } from '../types/school';
 import {
+  PDF_DENSITY_OPTIONS,
+  PDF_LOGO_SIZE_OPTIONS,
   type PdfDesignSettings,
   type RgbTuple,
   hexToRgb,
@@ -49,6 +51,59 @@ const TOP_1_BG_RGB: RgbTuple = [254, 243, 199];
 const TOP_1_TEXT_RGB: RgbTuple = [146, 64, 14];
 const TOP_2_BG_RGB: RgbTuple = [241, 245, 249];
 const TOP_3_BG_RGB: RgbTuple = [255, 237, 213];
+const OK_TEXT_RGB: RgbTuple = [22, 101, 52];
+const OK_BG_RGB: RgbTuple = [240, 253, 244];
+const WARN_TEXT_RGB: RgbTuple = [146, 64, 14];
+const WARN_BG_RGB: RgbTuple = [255, 251, 235];
+const SIMPLE_BORDER_RGB: RgbTuple = [203, 213, 225];
+const SIMPLE_RULE_RGB: RgbTuple = [30, 41, 59];
+const SIMPLE_SOFT_RGB: RgbTuple = [248, 250, 252];
+
+const cachedInstituteLogos = new Map<string, string>();
+
+export function setCachedInstituteLogoDataUrl(instituteId: string, dataUrl: string | null): void {
+  const key = (instituteId || '').trim();
+  if (!key) return;
+  if (dataUrl && dataUrl.startsWith('data:image/')) {
+    cachedInstituteLogos.set(key, dataUrl);
+  } else {
+    cachedInstituteLogos.delete(key);
+  }
+}
+
+export function getCachedInstituteLogoDataUrl(
+  institute?: Pick<Institute, 'id' | 'logoUrl'> | null
+): string | null {
+  if (!institute) return null;
+  const cached = cachedInstituteLogos.get(institute.id);
+  if (cached) return cached;
+  if (institute.logoUrl && institute.logoUrl.startsWith('data:image/')) {
+    return institute.logoUrl;
+  }
+  return null;
+}
+
+function getLogoSizePt(theme: PdfThemePalette, compact?: boolean): number {
+  const found = PDF_LOGO_SIZE_OPTIONS.find((o) => o.id === theme.settings.logoSize);
+  const base = theme.isPro ? (found?.pt ?? 40) : 36;
+  return compact ? Math.max(26, Math.round(base * 0.78)) : base;
+}
+
+function getStatusColorPair(
+  rawStatus: string
+): { text: RgbTuple; fill: RgbTuple } | null {
+  const s = (rawStatus || '').trim().toUpperCase();
+  if (s === 'PAID' || s === 'PRESENT' || s === 'PASS' || s === 'WAIVED') {
+    return { text: OK_TEXT_RGB, fill: OK_BG_RGB };
+  }
+  if (s === 'OVERDUE' || s === 'UNPAID' || s === 'ABSENT' || s === 'FAIL') {
+    return { text: FAIL_TEXT_RGB, fill: FAIL_ROW_BG_RGB };
+  }
+  if (s === 'PARTIAL' || s === 'LATE' || s === 'LEAVE' || s === 'EXCUSED' || s === 'PENDING') {
+    return { text: WARN_TEXT_RGB, fill: WARN_BG_RGB };
+  }
+  return null;
+}
 
 interface PdfThemePalette {
   settings: PdfDesignSettings;
@@ -130,16 +185,35 @@ function drawHeader(params: {
   metaLine?: string;
   marginX: number;
   compact?: boolean;
+  institute?: Pick<Institute, 'id' | 'name' | 'logoUrl' | 'logoKey' | 'phone' | 'code'>;
+  logoDataUrl?: string | null;
+  documentLabel?: string;
 }): number {
-  const { doc, theme, title, subtitle, metaLine, marginX, compact } = params;
+  const {
+    doc,
+    theme,
+    title,
+    subtitle,
+    metaLine,
+    marginX,
+    compact,
+    institute,
+    logoDataUrl,
+    documentLabel,
+  } = params;
   const pageW = doc.internal.pageSize.getWidth();
   const { layout, showCornerShapes, multiColorRibbon, headerBadgeText, showHeaderDate } =
     theme.settings;
 
-  const dateSuffix = showHeaderDate && !compact ? new Date().toLocaleDateString() : '';
+  const resolvedLogo = logoDataUrl ?? getCachedInstituteLogoDataUrl(institute);
+  const showLogo = theme.settings.showLogo && Boolean(institute || resolvedLogo);
+  const logoSize = showLogo ? getLogoSizePt(theme, compact) : 0;
+  const logoGap = showLogo ? (compact ? 9 : 12) : 0;
+
+  const dateSuffix = showHeaderDate ? new Date().toLocaleDateString() : '';
   const finalSubtitle =
     theme.isPro && theme.settings.customHeaderTagline.trim()
-      ? `${theme.settings.customHeaderTagline.trim()}  ·  ${subtitle}`
+      ? `${theme.settings.customHeaderTagline.trim()}${subtitle ? `  ·  ${subtitle}` : ''}`
       : subtitle;
 
   // Watermark drawn behind content on first page
@@ -148,41 +222,159 @@ function drawHeader(params: {
   // Outer executive frame
   if (theme.isPro && layout === 'executive') {
     doc.setDrawColor(...theme.primary);
-    doc.setLineWidth(1.5);
+    doc.setLineWidth(1.4);
     doc.rect(14, 14, pageW - 28, doc.internal.pageSize.getHeight() - 28);
     doc.setDrawColor(...theme.accent);
     doc.setLineWidth(0.6);
     doc.rect(18, 18, pageW - 36, doc.internal.pageSize.getHeight() - 36);
   }
 
-  const headerH = compact ? 74 : layout === 'bold-ribbon' ? 104 : 88;
+  // Standard (Simple) PDF: clean, print-friendly white header with crisp ink rule & logo
+  if (!theme.isPro) {
+    const topBarY = compact ? 16 : 20;
+    const contentTop = topBarY + (compact ? 9 : 12);
+    const rightColW = documentLabel || dateSuffix ? (compact ? 112 : 140) : 0;
+    const textX = marginX + logoSize + logoGap;
+    const textMaxW = Math.max(120, pageW - marginX * 2 - logoSize - logoGap - rightColW - 8);
 
-  if (!theme.isPro || layout === 'classic') {
+    doc.setFillColor(...SIMPLE_RULE_RGB);
+    doc.rect(marginX, topBarY, pageW - marginX * 2, 2.2, 'F');
+
+    doc.setFont(theme.font, 'bold');
+    doc.setFontSize(compact ? 12.5 : 15.5);
+    const titleLines = doc.splitTextToSize(title, textMaxW) as string[];
+    doc.setFont(theme.font, 'normal');
+    doc.setFontSize(compact ? 7.8 : 8.8);
+    const subLines = finalSubtitle ? (doc.splitTextToSize(finalSubtitle, textMaxW) as string[]) : [];
+    doc.setFontSize(compact ? 7.4 : 8.2);
+    const metaLines = metaLine ? (doc.splitTextToSize(metaLine, textMaxW) as string[]) : [];
+
+    const titleLineH = compact ? 14 : 17.5;
+    const subLineH = compact ? 10 : 11.5;
+    const metaLineH = compact ? 9.5 : 10.5;
+    const stackH =
+      titleLines.length * titleLineH +
+      subLines.length * subLineH +
+      metaLines.length * metaLineH;
+    const innerH = Math.max(logoSize, stackH);
+    const bottomLineY = contentTop + innerH + (compact ? 7 : 10);
+
+    if (showLogo) {
+      drawInstituteBadgeLogo({
+        doc,
+        x: marginX,
+        y: contentTop + Math.max(0, (innerH - logoSize) / 2),
+        size: logoSize,
+        logoDataUrl: resolvedLogo,
+        instituteName: institute?.name || title,
+        isSimple: true,
+        theme,
+      });
+    }
+
+    let cy = contentTop + (compact ? 10.5 : 12.5);
+    doc.setTextColor(...SIMPLE_RULE_RGB);
+    doc.setFont(theme.font, 'bold');
+    doc.setFontSize(compact ? 12.5 : 15.5);
+    titleLines.forEach((line, i) => doc.text(line, textX, cy + i * titleLineH));
+    cy += titleLines.length * titleLineH;
+
+    if (subLines.length > 0) {
+      doc.setFont(theme.font, 'normal');
+      doc.setFontSize(compact ? 7.8 : 8.8);
+      doc.setTextColor(...MUTED_RGB);
+      subLines.forEach((line, i) => doc.text(line, textX, cy + i * subLineH));
+      cy += subLines.length * subLineH;
+    }
+
+    if (metaLines.length > 0) {
+      doc.setFont(theme.font, 'normal');
+      doc.setFontSize(compact ? 7.4 : 8.2);
+      doc.setTextColor(71, 85, 105);
+      metaLines.forEach((line, i) => doc.text(line, textX, cy + i * metaLineH));
+    }
+
+    if (documentLabel) {
+      doc.setFont(theme.font, 'bold');
+      doc.setFontSize(compact ? 7.8 : 8.8);
+      doc.setTextColor(...SIMPLE_RULE_RGB);
+      doc.text(documentLabel.toUpperCase(), pageW - marginX, contentTop + 12, {
+        align: 'right',
+        maxWidth: rightColW,
+      });
+    }
+    if (dateSuffix) {
+      doc.setFont(theme.font, 'normal');
+      doc.setFontSize(compact ? 7.2 : 8);
+      doc.setTextColor(...MUTED_RGB);
+      doc.text(
+        `Date: ${dateSuffix}`,
+        pageW - marginX,
+        contentTop + (documentLabel ? 25 : 13),
+        { align: 'right' }
+      );
+    }
+
+    doc.setDrawColor(...SIMPLE_BORDER_RGB);
+    doc.setLineWidth(0.75);
+    doc.line(marginX, bottomLineY, pageW - marginX, bottomLineY);
+    return bottomLineY + (compact ? 11 : 14);
+  }
+
+  // Pro PDF Layouts (classic, modern-split, executive, bold-ribbon, minimal)
+  const rightReserve =
+    layout === 'modern-split'
+      ? Math.round(pageW * 0.3)
+      : headerBadgeText.trim() || dateSuffix
+        ? compact
+          ? 76
+          : 108
+        : 0;
+  const contentLeft = layout === 'executive' ? marginX + 6 : marginX;
+  const textX = contentLeft + logoSize + logoGap;
+  const textMaxW = Math.max(
+    140,
+    pageW - contentLeft - marginX - logoSize - logoGap - rightReserve - (layout === 'modern-split' ? 14 : 6)
+  );
+
+  const titleFontSize = compact ? 13 : layout === 'bold-ribbon' ? 18 : layout === 'minimal' ? 17.5 : 16.5;
+  const subFontSize = compact ? 8 : 9;
+  const metaFontSize = compact ? 7.5 : 8.3;
+  const titleLH = compact ? 15 : Math.round(titleFontSize * 1.18);
+  const subLH = compact ? 10.5 : 12;
+  const metaLH = compact ? 10 : 11;
+
+  doc.setFont(theme.font, 'bold');
+  doc.setFontSize(titleFontSize);
+  const titleLines = doc.splitTextToSize(title, textMaxW) as string[];
+  doc.setFont(theme.font, 'normal');
+  doc.setFontSize(subFontSize);
+  const subLines = finalSubtitle ? (doc.splitTextToSize(finalSubtitle, textMaxW) as string[]) : [];
+  doc.setFontSize(metaFontSize);
+  const metaLines = metaLine ? (doc.splitTextToSize(metaLine, textMaxW) as string[]) : [];
+
+  const textStackH =
+    titleLines.length * titleLH +
+    subLines.length * subLH +
+    (metaLines.length > 0 ? metaLines.length * metaLH + 2 : 0);
+  const minHeaderH = compact ? 64 : layout === 'bold-ribbon' ? 96 : 80;
+  const padTop = layout === 'executive' ? 18 : layout === 'minimal' ? 16 : 0;
+  const headerH = Math.max(minHeaderH, Math.max(logoSize, textStackH) + (compact ? 26 : 36));
+  const innerTop = padTop + Math.max(12, Math.round((headerH - Math.max(logoSize, textStackH)) / 2));
+
+  if (layout === 'classic') {
     doc.setFillColor(...theme.primary);
     doc.rect(0, 0, pageW, headerH, 'F');
 
-    if (theme.isPro && showCornerShapes) {
+    if (showCornerShapes) {
       doc.setFillColor(...theme.secondary);
       doc.triangle(pageW - 140, 0, pageW, 0, pageW, headerH, 'F');
       doc.setFillColor(...theme.accent);
       doc.triangle(pageW - 56, 0, pageW, 0, pageW, headerH * 0.65, 'F');
     }
 
-    if (theme.isPro && multiColorRibbon) {
-      drawMultiColorRibbon(doc, 0, headerH, pageW, 5, theme);
-    }
-
-    doc.setTextColor(...theme.headerText);
-    doc.setFont(theme.font, 'bold');
-    doc.setFontSize(compact ? 14 : 18);
-    doc.text(title, marginX, compact ? 33 : 38, { maxWidth: pageW - marginX * 2 - 90 });
-
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(compact ? 8.5 : 9.5);
-    doc.text(finalSubtitle, marginX, compact ? 52 : 57, { maxWidth: pageW - marginX * 2 - 90 });
-    if (metaLine && !compact) {
-      doc.setFontSize(8.5);
-      doc.text(metaLine, marginX, 72, { maxWidth: pageW - marginX * 2 - 90 });
+    if (multiColorRibbon) {
+      drawMultiColorRibbon(doc, 0, headerH, pageW, 4.5, theme);
     }
   } else if (layout === 'modern-split') {
     const splitX = Math.round(pageW * 0.68);
@@ -191,7 +383,7 @@ function drawHeader(params: {
     doc.setFillColor(...theme.secondary);
     doc.rect(splitX, 0, pageW - splitX, headerH, 'F');
     doc.setFillColor(...theme.accent);
-    doc.rect(splitX - 3, 0, 6, headerH, 'F');
+    doc.rect(splitX - 3, 0, 5, headerH, 'F');
 
     if (multiColorRibbon) {
       drawMultiColorRibbon(doc, 0, headerH, pageW, 4, theme);
@@ -199,135 +391,131 @@ function drawHeader(params: {
 
     doc.setTextColor(...theme.headerText);
     doc.setFont(theme.font, 'bold');
-    doc.setFontSize(compact ? 13 : 17);
-    doc.text(title, marginX, compact ? 33 : 38, { maxWidth: splitX - marginX - 18 });
-    doc.setFont(theme.font, 'normal');
     doc.setFontSize(compact ? 8 : 9);
-    doc.text(finalSubtitle, marginX, compact ? 52 : 58, { maxWidth: splitX - marginX - 18 });
-    if (metaLine && !compact) {
-      doc.setFontSize(8.2);
-      doc.text(metaLine, marginX, 74, { maxWidth: splitX - marginX - 18 });
-    }
-
-    // Right panel info
-    doc.setTextColor(...theme.headerText);
-    doc.setFont(theme.font, 'bold');
-    doc.setFontSize(9);
-    if (headerBadgeText.trim()) {
-      doc.text(headerBadgeText.trim().toUpperCase(), pageW - marginX, compact ? 34 : 40, {
+    const rightLabel = headerBadgeText.trim() || documentLabel || '';
+    if (rightLabel) {
+      doc.text(rightLabel.toUpperCase(), pageW - marginX, headerH / 2 - (dateSuffix ? 3 : -3), {
         align: 'right',
+        maxWidth: pageW - splitX - marginX - 10,
       });
     }
     if (dateSuffix) {
       doc.setFont(theme.font, 'normal');
-      doc.setFontSize(8.5);
-      doc.text(`Issued ${dateSuffix}`, pageW - marginX, compact ? 52 : 58, { align: 'right' });
+      doc.setFontSize(compact ? 7.2 : 8.2);
+      doc.text(`Issued ${dateSuffix}`, pageW - marginX, headerH / 2 + (rightLabel ? 11 : 3), {
+        align: 'right',
+      });
     }
   } else if (layout === 'executive') {
     doc.setFillColor(...theme.primary);
-    doc.rect(18, 18, pageW - 36, headerH - 12, 'F');
+    doc.rect(18, 18, pageW - 36, headerH, 'F');
     doc.setFillColor(...theme.accent);
-    doc.rect(18, 18, 10, headerH - 12, 'F');
+    doc.rect(18, 18, 8, headerH, 'F');
 
     if (multiColorRibbon) {
-      drawMultiColorRibbon(doc, 18, 18 + headerH - 12, pageW - 36, 4, theme);
-    }
-
-    doc.setTextColor(...theme.headerText);
-    doc.setFont(theme.font, 'bold');
-    doc.setFontSize(compact ? 13 : 17);
-    doc.text(title, marginX + 6, compact ? 46 : 51, { maxWidth: pageW - marginX * 2 - 105 });
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(compact ? 8 : 9);
-    doc.text(finalSubtitle, marginX + 6, compact ? 64 : 69, { maxWidth: pageW - marginX * 2 - 105 });
-    if (metaLine && !compact) {
-      doc.setFontSize(8.3);
-      doc.text(metaLine, marginX + 6, 83, { maxWidth: pageW - marginX * 2 - 105 });
+      drawMultiColorRibbon(doc, 18, 18 + headerH, pageW - 36, 4, theme);
     }
   } else if (layout === 'bold-ribbon') {
     doc.setFillColor(...theme.primary);
     doc.rect(0, 0, pageW, headerH, 'F');
     doc.setFillColor(...theme.secondary);
-    doc.rect(0, headerH - 22, pageW, 22, 'F');
+    doc.rect(0, headerH - 18, pageW, 18, 'F');
     if (showCornerShapes) {
       doc.setFillColor(...theme.accent);
-      doc.circle(pageW - 38, 28, 48, 'F');
-      doc.setFillColor(...mixRgb(theme.secondary, theme.primary, 0.4));
-      doc.circle(pageW - 16, headerH - 12, 34, 'F');
+      doc.circle(pageW - 34, 24, 44, 'F');
+      doc.setFillColor(...mixRgb(theme.secondary, theme.primary, 0.35));
+      doc.circle(pageW - 14, headerH - 12, 30, 'F');
     }
     if (multiColorRibbon) {
-      drawMultiColorRibbon(doc, 0, headerH, pageW, 6, theme);
-    }
-
-    doc.setTextColor(...theme.headerText);
-    doc.setFont(theme.font, 'bold');
-    doc.setFontSize(compact ? 14 : 20);
-    doc.text(title, marginX, compact ? 36 : 44, { maxWidth: pageW - marginX * 2 - 110 });
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(compact ? 8.5 : 9.5);
-    doc.text(finalSubtitle, marginX, compact ? 54 : 64, { maxWidth: pageW - marginX * 2 - 110 });
-    if (metaLine && !compact) {
-      doc.setFontSize(8.8);
-      doc.text(metaLine, marginX, headerH - 7, { maxWidth: pageW - marginX * 2 - 100 });
+      drawMultiColorRibbon(doc, 0, headerH, pageW, 5.5, theme);
     }
   } else {
     // Minimal Editorial
     doc.setFillColor(...WHITE_RGB);
-    doc.rect(0, 0, pageW, headerH, 'F');
+    doc.rect(0, 0, pageW, headerH + 14, 'F');
     if (multiColorRibbon) {
-      drawMultiColorRibbon(doc, marginX, 18, pageW - marginX * 2, 4, theme);
+      drawMultiColorRibbon(doc, marginX, 16, pageW - marginX * 2, 4, theme);
     } else {
       doc.setFillColor(...theme.primary);
-      doc.rect(marginX, 18, pageW - marginX * 2, 3, 'F');
+      doc.rect(marginX, 16, pageW - marginX * 2, 3, 'F');
     }
     doc.setFillColor(...theme.accent);
-    doc.rect(marginX, headerH - 4, 68, 2.5, 'F');
+    doc.rect(marginX, headerH + 10, 68, 2.5, 'F');
     doc.setDrawColor(...theme.border);
     doc.setLineWidth(0.6);
-    doc.line(marginX, headerH - 2, pageW - marginX, headerH - 2);
-
-    doc.setTextColor(...theme.primary);
-    doc.setFont(theme.font, 'bold');
-    doc.setFontSize(compact ? 14 : 19);
-    doc.text(title, marginX, compact ? 42 : 48, { maxWidth: pageW - marginX * 2 - 90 });
-
-    doc.setTextColor(...MUTED_RGB);
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(compact ? 8.5 : 9.5);
-    doc.text(finalSubtitle, marginX, compact ? 57 : 64, { maxWidth: pageW - marginX * 2 - 90 });
-    if (metaLine && !compact) {
-      doc.setTextColor(...theme.secondary);
-      doc.setFontSize(8.5);
-      doc.text(metaLine, marginX, 78, { maxWidth: pageW - marginX * 2 - 90 });
-    }
+    doc.line(marginX, headerH + 12, pageW - marginX, headerH + 12);
   }
 
-  // Optional badge pill (except modern-split where it's right-panel text)
-  if (theme.isPro && headerBadgeText.trim() && layout !== 'modern-split' && !compact) {
+  if (showLogo) {
+    drawInstituteBadgeLogo({
+      doc,
+      x: contentLeft,
+      y: innerTop + Math.max(0, (Math.max(logoSize, textStackH) - logoSize) / 2),
+      size: logoSize,
+      logoDataUrl: resolvedLogo,
+      instituteName: institute?.name || title,
+      isSimple: false,
+      theme,
+    });
+  }
+
+  const textBaseY =
+    innerTop +
+    Math.max(0, (Math.max(logoSize, textStackH) - textStackH) / 2) +
+    titleFontSize * 0.85;
+  doc.setTextColor(...(layout === 'minimal' ? theme.primary : theme.headerText));
+  doc.setFont(theme.font, 'bold');
+  doc.setFontSize(titleFontSize);
+  titleLines.forEach((line, i) => doc.text(line, textX, textBaseY + i * titleLH));
+  let cy = textBaseY + titleLines.length * titleLH;
+
+  if (subLines.length > 0) {
+    doc.setTextColor(...(layout === 'minimal' ? MUTED_RGB : theme.headerText));
+    doc.setFont(theme.font, 'normal');
+    doc.setFontSize(subFontSize);
+    subLines.forEach((line, i) => doc.text(line, textX, cy + i * subLH));
+    cy += subLines.length * subLH;
+  }
+
+  if (metaLines.length > 0) {
+    doc.setTextColor(...(layout === 'minimal' ? theme.secondary : theme.headerText));
+    doc.setFont(theme.font, 'normal');
+    doc.setFontSize(metaFontSize);
+    metaLines.forEach((line, i) => doc.text(line, textX, cy + 2 + i * metaLH));
+  }
+
+  // Optional badge pill on non-split layouts
+  if (headerBadgeText.trim() && layout !== 'modern-split' && !compact) {
     const label = headerBadgeText.trim().toUpperCase();
     doc.setFont(theme.font, 'bold');
-    doc.setFontSize(7.5);
-    const pillW = Math.max(54, doc.getTextWidth(label) + 18);
+    doc.setFontSize(7.2);
+    const pillW = Math.max(54, doc.getTextWidth(label) + 16);
     const pillX = pageW - marginX - pillW;
-    const pillY = layout === 'executive' ? 32 : 24;
+    const pillY = layout === 'executive' ? 30 : layout === 'minimal' ? 28 : 22;
     doc.setFillColor(...(layout === 'minimal' ? theme.primary : theme.accent));
-    doc.roundedRect(pillX, pillY, pillW, 18, 9, 9, 'F');
+    doc.roundedRect(pillX, pillY, pillW, 17, 8.5, 8.5, 'F');
     doc.setTextColor(...WHITE_RGB);
-    doc.text(label, pillX + pillW / 2, pillY + 12, { align: 'center' });
+    doc.text(label, pillX + pillW / 2, pillY + 11.5, { align: 'center' });
     if (dateSuffix) {
       doc.setTextColor(...(layout === 'minimal' ? MUTED_RGB : theme.headerText));
       doc.setFont(theme.font, 'normal');
-      doc.setFontSize(7.8);
-      doc.text(dateSuffix, pageW - marginX, pillY + 32, { align: 'right' });
+      doc.setFontSize(7.6);
+      doc.text(dateSuffix, pageW - marginX, pillY + 30, { align: 'right' });
     }
-  } else if (dateSuffix && theme.isPro && layout !== 'modern-split' && !compact) {
+  } else if (dateSuffix && layout !== 'modern-split' && !compact) {
     doc.setTextColor(...(layout === 'minimal' ? MUTED_RGB : theme.headerText));
     doc.setFont(theme.font, 'normal');
     doc.setFontSize(8);
-    doc.text(dateSuffix, pageW - marginX, layout === 'executive' ? 44 : 38, { align: 'right' });
+    doc.text(dateSuffix, pageW - marginX, layout === 'executive' ? 40 : 34, { align: 'right' });
   }
 
-  return headerH + (theme.isPro && multiColorRibbon ? 18 : 16);
+  const bottomEdge =
+    layout === 'executive'
+      ? 18 + headerH
+      : layout === 'minimal'
+        ? headerH + 12
+        : headerH;
+  return bottomEdge + (multiColorRibbon ? 18 : 15);
 }
 
 function drawSummaryCards(
@@ -339,9 +527,39 @@ function drawSummaryCards(
 ): number {
   const pageW = doc.internal.pageSize.getWidth();
   const availW = pageW - marginX * 2;
-  const gap = 10;
+  const gap = theme.isPro ? 10 : 0;
+
+  // Standard (Simple) PDF: crisp ink-friendly hairline metric strip
+  if (!theme.isPro) {
+    const stripH = 40;
+    const cellW = availW / items.length;
+    doc.setFillColor(...SIMPLE_SOFT_RGB);
+    doc.setDrawColor(...SIMPLE_BORDER_RGB);
+    doc.setLineWidth(0.7);
+    doc.rect(marginX, y, availW, stripH, 'FD');
+    items.forEach((item, idx) => {
+      const cx = marginX + idx * cellW;
+      if (idx > 0) {
+        doc.setDrawColor(...SIMPLE_BORDER_RGB);
+        doc.setLineWidth(0.5);
+        doc.line(cx, y + 7, cx, y + stripH - 7);
+      }
+      doc.setTextColor(...MUTED_RGB);
+      doc.setFont(theme.font, 'normal');
+      doc.setFontSize(7);
+      doc.text(item.label.toUpperCase(), cx + 9, y + 15);
+
+      const valFontSize = item.value.length > 14 ? 9.5 : 11;
+      doc.setTextColor(...SIMPLE_RULE_RGB);
+      doc.setFont(theme.font, 'bold');
+      doc.setFontSize(valFontSize);
+      doc.text(item.value, cx + 9, y + 31, { maxWidth: cellW - 16 });
+    });
+    return y + stripH + 13;
+  }
+
   const cardW = (availW - gap * (items.length - 1)) / items.length;
-  const cardH = 44;
+  const cardH = 46;
 
   items.forEach((item, idx) => {
     const cx = marginX + idx * (cardW + gap);
@@ -361,21 +579,60 @@ function drawSummaryCards(
 
     doc.setTextColor(...MUTED_RGB);
     doc.setFont(theme.font, 'normal');
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.2);
     doc.text(item.label.toUpperCase(), cx + 9, y + 17);
 
     doc.setTextColor(...barColor);
     doc.setFont(theme.font, 'bold');
-    doc.setFontSize(12);
-    doc.text(item.value, cx + 9, y + 34, { maxWidth: cardW - 18 });
+    const maxValW = cardW - 18;
+    let valSize = 12;
+    doc.setFontSize(valSize);
+    while (valSize > 8.5 && doc.getTextWidth(item.value) > maxValW) {
+      valSize -= 0.5;
+      doc.setFontSize(valSize);
+    }
+    doc.text(item.value, cx + 9, y + 35, { maxWidth: maxValW });
   });
 
   return y + cardH + 14;
 }
 
 function getAutoTableTheme(theme: PdfThemePalette, fontSize = 8.5, cellPadding = 6): Partial<UserOptions> {
-  const borderMode = theme.isPro ? theme.settings.borderStyle : 'subtle';
-  const lineWidth = borderMode === 'none' ? 0 : borderMode === 'grid' ? 0.6 : 0.35;
+  const densityCfg =
+    theme.isPro
+      ? PDF_DENSITY_OPTIONS.find((d) => d.id === theme.settings.density)
+      : undefined;
+  const effFont = Math.max(7, fontSize + (densityCfg?.fontDelta ?? 0));
+  const effPad = densityCfg ? densityCfg.cellPadding : cellPadding;
+
+  if (!theme.isPro) {
+    return {
+      theme: 'plain',
+      styles: {
+        font: theme.font,
+        fontSize: effFont,
+        cellPadding: effPad,
+        textColor: INK_RGB,
+        lineColor: SIMPLE_BORDER_RGB,
+        lineWidth: { bottom: 0.45 },
+        valign: 'middle',
+      },
+      headStyles: {
+        font: theme.font,
+        fillColor: SIMPLE_SOFT_RGB,
+        textColor: SIMPLE_RULE_RGB,
+        fontStyle: 'bold',
+        lineColor: SIMPLE_RULE_RGB,
+        lineWidth: { top: 0.9, bottom: 0.9 },
+      },
+      alternateRowStyles: {
+        fillColor: [252, 252, 253],
+      },
+    };
+  }
+
+  const borderMode = theme.settings.borderStyle;
+  const lineWidth = borderMode === 'none' ? 0 : borderMode === 'grid' ? 0.55 : 0.35;
   const tableTheme: UserOptions['theme'] =
     borderMode === 'grid' ? 'grid' : borderMode === 'none' ? 'plain' : 'striped';
 
@@ -383,19 +640,20 @@ function getAutoTableTheme(theme: PdfThemePalette, fontSize = 8.5, cellPadding =
     theme: tableTheme,
     styles: {
       font: theme.font,
-      fontSize,
-      cellPadding,
+      fontSize: effFont,
+      cellPadding: effPad,
       textColor: INK_RGB,
       lineColor: theme.border,
       lineWidth,
+      valign: 'middle',
     },
     headStyles: {
       font: theme.font,
-      fillColor: theme.isPro ? theme.primary : [27, 67, 50],
+      fillColor: theme.primary,
       textColor: theme.headerText,
       fontStyle: 'bold',
-      lineColor: theme.isPro ? theme.accent : theme.border,
-      lineWidth: theme.isPro ? 0.5 : 0,
+      lineColor: theme.accent,
+      lineWidth: { bottom: 0.9 },
     },
     alternateRowStyles: theme.settings.stripedRows
       ? {
@@ -426,12 +684,14 @@ function applyFootersToAllPages(
   const totalPages = doc.getNumberOfPages();
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
+  const contactParts = [institute.name];
+  if (!theme.isPro && institute.phone) contactParts.push(institute.phone);
   const customFooter =
     theme.isPro && theme.settings.customFooterText.trim()
       ? theme.settings.customFooterText.trim()
       : showDate
-      ? `${institute.name}  ·  Generated ${new Date().toLocaleDateString()}`
-      : institute.name;
+      ? `${contactParts.join('  ·  ')}  ·  Generated ${new Date().toLocaleDateString()}`
+      : contactParts.join('  ·  ');
 
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
@@ -442,8 +702,8 @@ function applyFootersToAllPages(
       if (theme.isPro && theme.settings.multiColorRibbon) {
         drawMultiColorRibbon(doc, marginX, pageH - 30, pageW - marginX * 2, 2.5, theme);
       } else {
-        doc.setDrawColor(...theme.border);
-        doc.setLineWidth(0.4);
+        doc.setDrawColor(...(theme.isPro ? theme.border : SIMPLE_BORDER_RGB));
+        doc.setLineWidth(0.5);
         doc.line(marginX, pageH - 30, pageW - marginX, pageH - 30);
       }
     }
@@ -584,6 +844,8 @@ export function exportStudentReportCardPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Report Card',
     title: institute.name,
     subtitle: classSection?.academicYear
       ? `${institute.tagline}  |  Year ${classSection.academicYear}`
@@ -594,10 +856,10 @@ export function exportStudentReportCardPdf(params: {
 
   // Student info card
   const cardH = showPositions && positionLabel ? 88 : 76;
-  doc.setFillColor(...theme.tint);
-  doc.setDrawColor(...theme.border);
-  doc.setLineWidth(theme.isPro ? 0.8 : 0);
-  doc.roundedRect(40, y, 515, cardH, 6, 6, theme.isPro ? 'FD' : 'F');
+  doc.setFillColor(...(theme.isPro ? theme.tint : SIMPLE_SOFT_RGB));
+  doc.setDrawColor(...(theme.isPro ? theme.border : SIMPLE_BORDER_RGB));
+  doc.setLineWidth(theme.isPro ? 0.8 : 0.7);
+  doc.roundedRect(40, y, 515, cardH, 6, 6, 'FD');
   if (theme.isPro) {
     doc.setFillColor(...(highlightRed && isOverallFail ? FAIL_TEXT_RGB : theme.accent));
     doc.rect(40, y, 5, cardH, 'F');
@@ -661,6 +923,12 @@ export function exportStudentReportCardPdf(params: {
       g.remarks || '—',
     ]),
     ...getAutoTableTheme(theme, 8.8, 6.5),
+    columnStyles: {
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'center' },
+      6: { halign: 'right' },
+    },
     didParseCell: (data) => {
       if (data.section !== 'body' || !highlightRed) return;
       const g = grades[data.row.index];
@@ -673,7 +941,7 @@ export function exportStudentReportCardPdf(params: {
         }
       }
     },
-    margin: { left: 40, right: 40, bottom: 44 },
+    margin: { top: 34, left: 40, right: 40, bottom: 46 },
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 420;
@@ -723,13 +991,15 @@ export function exportGradebookPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Gradebook',
     title: `${institute.name} — Gradebook Export`,
     subtitle: `${filterLabel}  ·  ${rows.length} record${rows.length === 1 ? '' : 's'}`,
     metaLine: 'Official Gradebook Report',
     marginX: 36,
   });
 
-  if (theme.isPro && rows.length > 0) {
+  if (rows.length > 0) {
     const avgPct =
       Math.round((rows.reduce((a, r) => a + r.percentage, 0) / rows.length) * 10) / 10;
     const passCount = rows.filter(
@@ -799,7 +1069,7 @@ export function exportGradebookPdf(params: {
         }
       }
     },
-    margin: { left: 36, right: 36, bottom: 44 },
+    margin: { top: 34, left: 36, right: 36, bottom: 46 },
   });
 
   applyFootersToAllPages(doc, theme, institute, 36);
@@ -846,6 +1116,8 @@ export function exportSectionTestReportPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Section Report',
     title: `${institute.name} — Testing & Section Report`,
     subtitle: `${classSection.name}  ·  ${term}  ·  Room ${classSection.room}`,
     metaLine: classSection.academicYear ? `Year ${classSection.academicYear}` : 'Section Testing Report',
@@ -863,29 +1135,15 @@ export function exportSectionTestReportPdf(params: {
   ).length;
   const evaluatedCount = rows.filter((r) => r.assessmentsCount > 0).length;
 
-  if (theme.isPro) {
-    y = drawSummaryCards(doc, theme, y, 40, [
-      { label: 'Evaluated', value: String(evaluatedCount || rows.length), tone: 'primary' },
-      { label: 'Section Average', value: `${avgClass}%`, tone: 'secondary' },
-      {
-        label: 'Pass Rate',
-        value: `${evaluatedCount ? Math.round((passCount / evaluatedCount) * 100) : 0}%`,
-        tone: 'accent',
-      },
-    ]);
-  } else {
-    doc.setTextColor(...INK_RGB);
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(10);
-    doc.text(
-      `Students Evaluated: ${rows.length}   |   Section Average: ${avgClass}%   |   Pass Rate: ${
-        evaluatedCount ? Math.round((passCount / evaluatedCount) * 100) : 0
-      }%`,
-      40,
-      y + 4
-    );
-    y += 22;
-  }
+  y = drawSummaryCards(doc, theme, y, 40, [
+    { label: 'Evaluated', value: String(evaluatedCount || rows.length), tone: 'primary' },
+    { label: 'Section Average', value: `${avgClass}%`, tone: 'secondary' },
+    {
+      label: 'Pass Rate',
+      value: `${evaluatedCount ? Math.round((passCount / evaluatedCount) * 100) : 0}%`,
+      tone: 'accent',
+    },
+  ]);
 
   autoTable(doc, {
     startY: y,
@@ -972,30 +1230,20 @@ export function exportAttendanceReportPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Attendance Register',
     title: `${institute.name} — Daily Attendance Sheet`,
     subtitle: `Date: ${date}   |   ${classLabel}   |   ${rows.length} Students`,
     metaLine: 'Official Attendance Register',
     marginX: 40,
   });
 
-  if (theme.isPro) {
-    y = drawSummaryCards(doc, theme, y, 40, [
-      { label: 'Present', value: String(stats.present), tone: 'primary' },
-      { label: 'Late', value: String(stats.late), tone: 'accent' },
-      { label: 'Absent', value: String(stats.absent), tone: 'secondary' },
-      { label: 'Leave', value: String(stats.excused), tone: 'primary' },
-    ]);
-  } else {
-    doc.setTextColor(...INK_RGB);
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(9.5);
-    doc.text(
-      `Present: ${stats.present}   ·   Late: ${stats.late}   ·   Absent: ${stats.absent}   ·   Leave: ${stats.excused}   ·   Unmarked: ${stats.unmarked}`,
-      40,
-      y + 4
-    );
-    y += 20;
-  }
+  y = drawSummaryCards(doc, theme, y, 40, [
+    { label: 'Present', value: String(stats.present), tone: 'primary' },
+    { label: 'Late', value: String(stats.late), tone: 'accent' },
+    { label: 'Absent', value: String(stats.absent), tone: 'secondary' },
+    { label: 'Leave', value: String(stats.excused), tone: 'primary' },
+  ]);
 
   autoTable(doc, {
     startY: y,
@@ -1010,7 +1258,21 @@ export function exportAttendanceReportPdf(params: {
       r.note || '—',
     ]),
     ...getAutoTableTheme(theme, 8.5, 6),
-    margin: { left: 40, right: 40, bottom: 44 },
+    columnStyles: {
+      0: { halign: 'center', fontStyle: 'bold' },
+      5: { halign: 'center', fontStyle: 'bold' },
+    },
+    didParseCell: (data) => {
+      if (data.section !== 'body' || data.column.index !== 5) return;
+      const pair = getStatusColorPair(String(data.cell.raw || ''));
+      if (pair) {
+        data.cell.styles.textColor = pair.text;
+        if (theme.isPro) {
+          data.cell.styles.fillColor = pair.fill;
+        }
+      }
+    },
+    margin: { top: 34, left: 40, right: 40, bottom: 46 },
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 420;
@@ -1044,6 +1306,8 @@ export function exportFeeLedgerPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Fee Ledger',
     title: `${institute.name} — Fee Ledger Report`,
     subtitle: filterLabel,
     metaLine: `Billed: ${formatCurrency(totals.billed)}  ·  ${paidLabel}: ${formatCurrency(
@@ -1052,14 +1316,12 @@ export function exportFeeLedgerPdf(params: {
     marginX: 36,
   });
 
-  if (theme.isPro) {
-    y = drawSummaryCards(doc, theme, y, 36, [
-      { label: 'Total Billed', value: formatCurrency(totals.billed), tone: 'primary' },
-      { label: paidLabel, value: formatCurrency(totals.collected), tone: 'secondary' },
-      { label: paidLabel === 'Paid' ? 'Pending' : 'Outstanding', value: formatCurrency(totals.outstanding), tone: 'accent' },
-      { label: 'Invoices', value: String(rows.length), tone: 'primary' },
-    ]);
-  }
+  y = drawSummaryCards(doc, theme, y, 36, [
+    { label: 'Total Billed', value: formatCurrency(totals.billed), tone: 'primary' },
+    { label: paidLabel, value: formatCurrency(totals.collected), tone: 'secondary' },
+    { label: paidLabel === 'Paid' ? 'Pending' : 'Outstanding', value: formatCurrency(totals.outstanding), tone: 'accent' },
+    { label: 'Invoices', value: String(rows.length), tone: 'primary' },
+  ]);
 
   autoTable(doc, {
     startY: y,
@@ -1076,7 +1338,23 @@ export function exportFeeLedgerPdf(params: {
       r.status.toUpperCase(),
     ]),
     ...getAutoTableTheme(theme, 8.5, 6),
-    margin: { left: 36, right: 36, bottom: 44 },
+    columnStyles: {
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
+      8: { halign: 'center', fontStyle: 'bold' },
+    },
+    didParseCell: (data) => {
+      if (data.section !== 'body' || data.column.index !== 8) return;
+      const pair = getStatusColorPair(String(data.cell.raw || ''));
+      if (pair) {
+        data.cell.styles.textColor = pair.text;
+        if (theme.isPro) {
+          data.cell.styles.fillColor = pair.fill;
+        }
+      }
+    },
+    margin: { top: 34, left: 36, right: 36, bottom: 46 },
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 400;
@@ -1101,6 +1379,8 @@ export function exportPayrollReportPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Payroll Report',
     title: `${institute.name} — Monthly Payroll Report`,
     subtitle: `Month: ${month}  ·  ${teachers.length} Faculty Members`,
     metaLine: `Payroll Period: ${month}`,
@@ -1136,20 +1416,36 @@ export function exportPayrollReportPdf(params: {
     ];
   });
 
-  if (theme.isPro) {
-    y = drawSummaryCards(doc, theme, y, 36, [
-      { label: 'Faculty Count', value: String(teachers.length), tone: 'primary' },
-      { label: 'Total Net Payroll', value: formatCurrency(totalNet), tone: 'secondary' },
-      { label: 'Paid', value: `${paidCount} / ${teachers.length}`, tone: 'accent' },
-    ]);
-  }
+  y = drawSummaryCards(doc, theme, y, 36, [
+    { label: 'Faculty Count', value: String(teachers.length), tone: 'primary' },
+    { label: 'Total Net Payroll', value: formatCurrency(totalNet), tone: 'secondary' },
+    { label: 'Paid', value: `${paidCount} / ${teachers.length}`, tone: 'accent' },
+  ]);
 
   autoTable(doc, {
     startY: y,
     head: [['ID', 'Teacher', 'Department', 'Days Present', 'Base', 'Allowances', 'Deductions', 'Net Pay', 'Status']],
     body,
     ...getAutoTableTheme(theme, 8.5, 6),
-    margin: { left: 36, right: 36, bottom: 44 },
+    columnStyles: {
+      3: { halign: 'center' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
+      8: { halign: 'center', fontStyle: 'bold' },
+    },
+    didParseCell: (data) => {
+      if (data.section !== 'body' || data.column.index !== 8) return;
+      const pair = getStatusColorPair(String(data.cell.raw || ''));
+      if (pair) {
+        data.cell.styles.textColor = pair.text;
+        if (theme.isPro) {
+          data.cell.styles.fillColor = pair.fill;
+        }
+      }
+    },
+    margin: { top: 34, left: 36, right: 36, bottom: 46 },
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 400;
@@ -1173,21 +1469,21 @@ export function exportStudentsDirectoryPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Student Directory',
     title: `${institute.name} — Student Directory`,
     subtitle: `${filterLabel}  ·  ${students.length} Students`,
     metaLine: 'Official Student Directory',
     marginX: 36,
   });
 
-  if (theme.isPro) {
-    const withFee = students.filter((s) => Number(s.monthlyFee) > 0);
-    const totalFee = withFee.reduce((a, s) => a + Number(s.monthlyFee || 0), 0);
-    y = drawSummaryCards(doc, theme, y, 36, [
-      { label: 'Total Students', value: String(students.length), tone: 'primary' },
-      { label: 'Classes Covered', value: String(new Set(students.map((s) => s.classId)).size), tone: 'secondary' },
-      { label: 'Total Monthly Fee', value: formatCurrency(totalFee), tone: 'accent' },
-    ]);
-  }
+  const withFee = students.filter((s) => Number(s.monthlyFee) > 0);
+  const totalFee = withFee.reduce((a, s) => a + Number(s.monthlyFee || 0), 0);
+  y = drawSummaryCards(doc, theme, y, 36, [
+    { label: 'Total Students', value: String(students.length), tone: 'primary' },
+    { label: 'Classes Covered', value: String(new Set(students.map((s) => s.classId)).size), tone: 'secondary' },
+    { label: 'Total Monthly Fee', value: formatCurrency(totalFee), tone: 'accent' },
+  ]);
 
   autoTable(doc, {
     startY: y,
@@ -1206,7 +1502,11 @@ export function exportStudentsDirectoryPdf(params: {
       ];
     }),
     ...getAutoTableTheme(theme, 8.5, 6),
-    margin: { left: 36, right: 36, bottom: 44 },
+    columnStyles: {
+      1: { halign: 'center', fontStyle: 'bold' },
+      7: { halign: 'center' },
+    },
+    margin: { top: 34, left: 36, right: 36, bottom: 46 },
   });
 
   applyFootersToAllPages(doc, theme, institute, 36);
@@ -1226,23 +1526,34 @@ export function exportFeeReceiptPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    documentLabel: 'Fee Receipt',
     title: institute.name,
-    subtitle: `OFFICIAL FEE RECEIPT  ·  ${invoice.receiptNo || invoice.id.toUpperCase()}`,
+    subtitle: `Receipt #${invoice.receiptNo || invoice.id.toUpperCase()}`,
+    metaLine: institute.phone || institute.address || undefined,
     marginX: 28,
     compact: true,
   });
 
+  const infoBoxH = 66;
+  doc.setFillColor(...(theme.isPro ? theme.tint : SIMPLE_SOFT_RGB));
+  doc.setDrawColor(...(theme.isPro ? theme.border : SIMPLE_BORDER_RGB));
+  doc.setLineWidth(0.65);
+  doc.roundedRect(28, y, doc.internal.pageSize.getWidth() - 56, infoBoxH, 5, 5, 'FD');
+
   doc.setTextColor(...INK_RGB);
-  doc.setFont(theme.font, 'normal');
+  doc.setFont(theme.font, 'bold');
   doc.setFontSize(9.5);
-  doc.text(`Student: ${student.fullName} (${student.admissionNo})`, 28, y + 6);
-  doc.text(`${getGuardianRelationLabel(student)}: ${student.guardianName}`, 28, y + 22);
-  doc.text(`Fee Description: ${invoice.title}`, 28, y + 38);
-  doc.text(`Term: ${invoice.term}   |   Payment Date: ${invoice.paidAt || 'Pending'}`, 28, y + 54);
+  doc.text(`Student: ${student.fullName} (${student.admissionNo})`, 38, y + 17);
+  doc.setFont(theme.font, 'normal');
+  doc.setFontSize(8.7);
+  doc.text(`${getGuardianRelationLabel(student)}: ${student.guardianName || '—'}`, 38, y + 32);
+  doc.text(`Fee Item: ${invoice.title}`, 38, y + 46);
+  doc.text(`Term: ${invoice.term}   ·   Paid Date: ${invoice.paidAt || 'Pending'}`, 38, y + 59);
 
   autoTable(doc, {
-    startY: y + 72,
-    head: [['Item', 'Amount']],
+    startY: y + infoBoxH + 14,
+    head: [['Description', 'Value']],
     body: [
       ['Total Invoice Amount', formatCurrency(invoice.amountDue)],
       ...(getFeeDiscount(invoice) > 0
@@ -1254,10 +1565,28 @@ export function exportFeeReceiptPdf(params: {
       ['Payment Method', invoice.paymentMethod || 'Recorded at Bursar'],
       ['Status', invoice.status.toUpperCase()],
     ],
-    ...getAutoTableTheme(theme, 9, 7.5),
-    margin: { left: 28, right: 28, bottom: 42 },
+    ...getAutoTableTheme(theme, 9, 7.2),
+    columnStyles: {
+      1: { halign: 'right', fontStyle: 'bold' },
+    },
+    didParseCell: (data) => {
+      if (data.section !== 'body' || data.column.index !== 1) return;
+      const rawRow = Array.isArray(data.row.raw) ? data.row.raw : [];
+      if (String(rawRow[0] || '') === 'Status') {
+        const pair = getStatusColorPair(String(data.cell.raw || ''));
+        if (pair) {
+          data.cell.styles.textColor = pair.text;
+          if (theme.isPro) data.cell.styles.fillColor = pair.fill;
+        }
+      }
+    },
+    margin: { top: 28, left: 28, right: 28, bottom: 48 },
   });
 
+  const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 320;
+  drawSignatures(doc, theme, finalY + 52, 28, 'Depositor / Parent', 'Accounts / Bursar', {
+    ignoreThemeFlag: false,
+  });
   applyFootersToAllPages(doc, theme, institute, 28);
   doc.save(`${student.admissionNo}_Fee_Receipt.pdf`);
 }
@@ -1272,6 +1601,8 @@ export function exportStudentIdCardPdf(params: {
 }): void {
   const { institute, student, classSection, template, photoDataUrl, designOverride } = params;
   const theme = getTheme(designOverride);
+  const logoDataUrl = getCachedInstituteLogoDataUrl(institute);
+  const showLogo = theme.settings.showLogo;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
 
   drawWatermark(doc, theme);
@@ -1286,31 +1617,57 @@ export function exportStudentIdCardPdf(params: {
   const w = template === 'compact' ? 240 : 280;
   const h = template === 'compact' ? 156 : 176;
 
-  doc.setFillColor(...theme.tint);
-  doc.setDrawColor(...theme.primary);
-  doc.setLineWidth(1.5);
+  doc.setFillColor(...(theme.isPro ? theme.tint : WHITE_RGB));
+  doc.setDrawColor(...(theme.isPro ? theme.primary : SIMPLE_RULE_RGB));
+  doc.setLineWidth(theme.isPro ? 1.5 : 1.0);
   doc.roundedRect(x, y, w, h, 8, 8, 'FD');
 
-  // Top themed header
-  doc.setFillColor(...theme.primary);
-  doc.roundedRect(x, y, w, 40, 8, 8, 'F');
-  doc.rect(x, y + 20, w, 20, 'F');
-  if (theme.isPro && theme.settings.multiColorRibbon) {
-    drawMultiColorRibbon(doc, x, y + 40, w, 3.5, theme);
+  // Top header: clean ink-friendly white header in Standard mode; themed banner in Pro mode
+  if (theme.isPro) {
+    doc.setFillColor(...theme.primary);
+    doc.roundedRect(x, y, w, 42, 8, 8, 'F');
+    doc.rect(x, y + 20, w, 22, 'F');
+    if (theme.settings.multiColorRibbon) {
+      drawMultiColorRibbon(doc, x, y + 42, w, 3.5, theme);
+    }
+  } else {
+    doc.setDrawColor(...SIMPLE_RULE_RGB);
+    doc.setLineWidth(0.9);
+    doc.line(x + 12, y + 42, x + w - 12, y + 42);
   }
 
-  doc.setTextColor(...theme.headerText);
+  let headerTextX = x + 12;
+  if (showLogo) {
+    const crestSize = 26;
+    drawInstituteBadgeLogo({
+      doc,
+      x: x + 10,
+      y: y + 8,
+      size: crestSize,
+      logoDataUrl,
+      instituteName: institute.name,
+      isSimple: !theme.isPro,
+      theme,
+    });
+    headerTextX = x + 10 + crestSize + 8;
+  }
+
+  doc.setTextColor(...(theme.isPro ? theme.headerText : INK_RGB));
   doc.setFont(theme.font, 'bold');
-  doc.setFontSize(11);
-  doc.text(institute.name, x + 14, y + 20);
+  doc.setFontSize(10.5);
+  doc.text(institute.name, headerTextX, y + 20, { maxWidth: x + w - headerTextX - 10 });
   doc.setFont(theme.font, 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(7.5);
+  if (!theme.isPro) {
+    doc.setTextColor(...MUTED_RGB);
+  }
   doc.text(
     classSection?.academicYear
       ? `STUDENT IDENTITY CARD  ·  ${classSection.academicYear}`
       : 'STUDENT IDENTITY CARD',
-    x + 14,
-    y + 33
+    headerTextX,
+    y + 32,
+    { maxWidth: x + w - headerTextX - 10 }
   );
 
   let textX = x + 14;
@@ -1349,12 +1706,17 @@ export function exportStudentIdCardPdf(params: {
 
   // Back side next to it
   const bx = x + w + 24;
-  doc.setFillColor(...theme.tint);
-  doc.setDrawColor(...theme.border);
+  doc.setFillColor(...(theme.isPro ? theme.tint : WHITE_RGB));
+  doc.setDrawColor(...(theme.isPro ? theme.border : SIMPLE_BORDER_RGB));
+  doc.setLineWidth(0.9);
   doc.roundedRect(bx, y, w, h, 8, 8, 'FD');
   if (theme.isPro) {
     doc.setFillColor(...theme.secondary);
     doc.rect(bx, y, w, 6, 'F');
+  } else {
+    doc.setDrawColor(...SIMPLE_RULE_RGB);
+    doc.setLineWidth(0.9);
+    doc.line(bx + 14, y + 36, bx + w - 14, y + 36);
   }
   doc.setTextColor(...(theme.isPro ? theme.primary : INK_RGB));
   doc.setFont(theme.font, 'bold');
@@ -1460,6 +1822,7 @@ export function exportRollNumberListPdf(params: {
 }): void {
   const { institute, filterLabel, students, classes, options, designOverride } = params;
   const theme = getTheme(designOverride);
+  const logoDataUrl = getCachedInstituteLogoDataUrl(institute);
   const doc = new jsPDF({
     unit: 'pt',
     format: 'a4',
@@ -1471,27 +1834,28 @@ export function exportRollNumberListPdf(params: {
   let y = drawHeader({
     doc,
     theme,
-    title: options.title.trim() || `${institute.name} — Roll Number List`,
-    subtitle: options.subtitle?.trim() || `${institute.name}  ·  ${filterLabel}  ·  ${students.length} Students`,
+    institute,
+    logoDataUrl,
+    documentLabel: 'Roll Number List',
+    title: options.title.trim() || institute.name,
+    subtitle: options.subtitle?.trim() || `${filterLabel}  ·  ${students.length} Students`,
     metaLine: `${filterLabel}  ·  ${theme.isPro ? 'Pro Roll Number Register' : 'Official Roll Number List'}`,
     marginX,
   });
 
-  if (theme.isPro) {
-    const classCount = new Set(students.map((s) => s.classId)).size;
-    const firstFormatted = students[0]
-      ? formatDisplayRollNumber(students[0].rollNo, options.format, classMap.get(students[0].classId))
-      : '—';
-    const lastStu = students[students.length - 1];
-    const lastFormatted = lastStu
-      ? formatDisplayRollNumber(lastStu.rollNo, options.format, classMap.get(lastStu.classId))
-      : '—';
-    y = drawSummaryCards(doc, theme, y, marginX, [
-      { label: 'Total Students', value: String(students.length), tone: 'primary' },
-      { label: 'Sections Covered', value: String(classCount), tone: 'secondary' },
-      { label: 'Roll Range', value: `${firstFormatted} – ${lastFormatted}`, tone: 'accent' },
-    ]);
-  }
+  const classCount = new Set(students.map((s) => s.classId)).size;
+  const firstFormatted = students[0]
+    ? formatDisplayRollNumber(students[0].rollNo, options.format, classMap.get(students[0].classId))
+    : '—';
+  const lastStu = students[students.length - 1];
+  const lastFormatted = lastStu
+    ? formatDisplayRollNumber(lastStu.rollNo, options.format, classMap.get(lastStu.classId))
+    : '—';
+  y = drawSummaryCards(doc, theme, y, marginX, [
+    { label: 'Total Students', value: String(students.length), tone: 'primary' },
+    { label: 'Sections Covered', value: String(classCount), tone: 'secondary' },
+    { label: 'Roll Range', value: `${firstFormatted} – ${lastFormatted}`, tone: 'accent' },
+  ]);
 
   const head: string[] = ['Roll No'];
   if (options.showAdmissionNo) head.push('Admission No');
@@ -1527,7 +1891,7 @@ export function exportRollNumberListPdf(params: {
     columnStyles: {
       0: { fontStyle: 'bold', textColor: theme.isPro ? theme.primary : INK_RGB },
     },
-    margin: { left: marginX, right: marginX, bottom: 50 },
+    margin: { top: 34, left: marginX, right: marginX, bottom: 50 },
   });
 
   if (options.showSignatures) {
@@ -1557,6 +1921,8 @@ export function exportRollNumberSlipsPdf(params: {
 }): void {
   const { institute, filterLabel, students, classes, options, photoMap = {}, designOverride } = params;
   const theme = getTheme(designOverride);
+  const logoDataUrl = getCachedInstituteLogoDataUrl(institute);
+  const showLogo = theme.settings.showLogo;
   const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'portrait' });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
@@ -1603,8 +1969,8 @@ export function exportRollNumberSlipsPdf(params: {
 
     // Outer card frame
     doc.setFillColor(...WHITE_RGB);
-    doc.setDrawColor(...(theme.isPro ? theme.primary : theme.border));
-    doc.setLineWidth(theme.isPro ? 1.2 : 0.9);
+    doc.setDrawColor(...(theme.isPro ? theme.primary : SIMPLE_BORDER_RGB));
+    doc.setLineWidth(theme.isPro ? 1.2 : 0.85);
     doc.roundedRect(marginX, y, slipW, slipH, 7, 7, 'FD');
 
     // Subtle executive left accent stripe when Pro + executive/bold-ribbon
@@ -1613,33 +1979,19 @@ export function exportRollNumberSlipsPdf(params: {
       doc.rect(marginX, y + g.headerH + g.ribbonH, 3.5, slipH - g.headerH - g.ribbonH - 4, 'F');
     }
 
-    // Header band inside slip
-    doc.setFillColor(...theme.primary);
-    doc.roundedRect(marginX, y, slipW, g.headerH, 7, 7, 'F');
-    doc.rect(marginX, y + g.headerH / 2, slipW, g.headerH / 2, 'F');
-    if (hasRibbon) {
-      drawMultiColorRibbon(doc, marginX, g.ribbonY, slipW, g.ribbonH, theme);
+    // Header band inside slip: crisp print-friendly white header in Standard mode; themed banner in Pro mode
+    if (theme.isPro) {
+      doc.setFillColor(...theme.primary);
+      doc.roundedRect(marginX, y, slipW, g.headerH, 7, 7, 'F');
+      doc.rect(marginX, y + g.headerH / 2, slipW, g.headerH / 2, 'F');
+      if (hasRibbon) {
+        drawMultiColorRibbon(doc, marginX, g.ribbonY, slipW, g.ribbonH, theme);
+      }
+    } else {
+      doc.setDrawColor(...SIMPLE_RULE_RGB);
+      doc.setLineWidth(1.0);
+      doc.line(marginX + 10, y + g.headerH, marginX + slipW - 10, y + g.headerH);
     }
-
-    // Header institute title & slip subtitle
-    doc.setTextColor(...theme.headerText);
-    doc.setFont(theme.font, 'bold');
-    doc.setFontSize(perPage === 4 ? 9.8 : perPage === 3 ? 11 : 11.8);
-    doc.text(institute.name, marginX + 12, y + (perPage === 4 ? 14 : 16.5), { maxWidth: slipW - 155 });
-
-    const slipSubtitle = options.title.trim() || 'EXAMINATION ROLL NUMBER SLIP';
-    const proBadgePrefix =
-      theme.isPro && theme.settings.headerBadgeText.trim()
-        ? `${theme.settings.headerBadgeText.trim().toUpperCase()}  ·  `
-        : '';
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(perPage === 4 ? 7 : 7.8);
-    doc.text(
-      `${proBadgePrefix}${slipSubtitle}`,
-      marginX + 12,
-      y + (perPage === 4 ? 25 : 29),
-      { maxWidth: slipW - 155 }
-    );
 
     // Prominent Roll Number badge on top-right of slip header
     const badgeLabel = `ROLL: ${displayRoll}`;
@@ -1649,10 +2001,58 @@ export function exportRollNumberSlipsPdf(params: {
     const badgeH = perPage === 4 ? 21 : 25;
     const badgeX = marginX + slipW - badgeW - 10;
     const badgeY = y + (g.headerH - badgeH) / 2;
-    doc.setFillColor(...(theme.isPro ? theme.accent : WHITE_RGB));
-    doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 5, 5, 'F');
-    doc.setTextColor(...(theme.isPro ? WHITE_RGB : theme.primary));
+    if (theme.isPro) {
+      doc.setFillColor(...theme.accent);
+      doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 5, 5, 'F');
+      doc.setTextColor(...WHITE_RGB);
+    } else {
+      doc.setFillColor(...SIMPLE_SOFT_RGB);
+      doc.setDrawColor(...SIMPLE_RULE_RGB);
+      doc.setLineWidth(0.75);
+      doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 5, 5, 'FD');
+      doc.setTextColor(...INK_RGB);
+    }
     doc.text(badgeLabel, badgeX + badgeW / 2, badgeY + badgeH / 2 + 3, { align: 'center' });
+
+    // Optional institute crest logo inside slip header
+    let headerTextX = marginX + 12;
+    if (showLogo) {
+      const crestSize = Math.min(g.headerH - 8, perPage === 4 ? 24 : 28);
+      drawInstituteBadgeLogo({
+        doc,
+        x: marginX + 10,
+        y: y + (g.headerH - crestSize) / 2,
+        size: crestSize,
+        logoDataUrl,
+        instituteName: institute.name,
+        isSimple: !theme.isPro,
+        theme,
+      });
+      headerTextX = marginX + 10 + crestSize + 8;
+    }
+
+    const headerTitleMaxW = Math.max(120, badgeX - headerTextX - 10);
+    doc.setTextColor(...(theme.isPro ? theme.headerText : INK_RGB));
+    doc.setFont(theme.font, 'bold');
+    doc.setFontSize(perPage === 4 ? 9.6 : perPage === 3 ? 10.8 : 11.6);
+    doc.text(institute.name, headerTextX, y + (perPage === 4 ? 14 : 16.5), { maxWidth: headerTitleMaxW });
+
+    const slipSubtitle = options.title.trim() || 'EXAMINATION ROLL NUMBER SLIP';
+    const proBadgePrefix =
+      theme.isPro && theme.settings.headerBadgeText.trim()
+        ? `${theme.settings.headerBadgeText.trim().toUpperCase()}  ·  `
+        : '';
+    doc.setFont(theme.font, 'normal');
+    doc.setFontSize(perPage === 4 ? 7 : 7.8);
+    if (!theme.isPro) {
+      doc.setTextColor(...MUTED_RGB);
+    }
+    doc.text(
+      `${proBadgePrefix}${slipSubtitle}`,
+      headerTextX,
+      y + (perPage === 4 ? 25 : 29),
+      { maxWidth: headerTitleMaxW }
+    );
 
     // Framed Student Photo strictly confined to g.photoRect — never overlaid by any line or box
     if (g.photoRect) {
@@ -1807,9 +2207,10 @@ export function exportRollNumberSlipsPdf(params: {
     }
   });
 
-  if (theme.isPro && students.length === 0) {
+  if (students.length === 0) {
     doc.setFont(theme.font, 'normal');
     doc.setFontSize(11);
+    doc.setTextColor(...INK_RGB);
     doc.text(`No students found for ${filterLabel}.`, marginX, 100);
   }
 
@@ -1827,6 +2228,7 @@ export function exportClassTestMarksheetPdf(params: {
 }): void {
   const { institute, test, sectionStudents, blankSheet = false, designOverride } = params;
   const theme = getTheme(designOverride);
+  const logoDataUrl = getCachedInstituteLogoDataUrl(institute);
   const isBlank = blankSheet || test.gradedStudentsCount === 0;
   const doc = new jsPDF({
     unit: 'pt',
@@ -1838,6 +2240,9 @@ export function exportClassTestMarksheetPdf(params: {
   let y = drawHeader({
     doc,
     theme,
+    institute,
+    logoDataUrl,
+    documentLabel: isBlank ? 'Blank Marksheet' : 'Class Test Results',
     title: `${institute.name} — ${test.title}`,
     subtitle: `${test.className}  ·  ${test.term}  ·  ${test.assessmentType.toUpperCase()}  ·  Date: ${test.testDate}`,
     metaLine: isBlank
@@ -1851,14 +2256,12 @@ export function exportClassTestMarksheetPdf(params: {
 
   if (isBlank) {
     const orderedRoster = [...sectionStudents].sort(sortStudentsByRollNo);
-    if (theme.isPro) {
-      y = drawSummaryCards(doc, theme, y, marginX, [
-        { label: 'Class / Section', value: test.className, tone: 'primary' },
-        { label: 'Subjects', value: String(test.subjects.length), tone: 'secondary' },
-        { label: 'Total Marks', value: String(test.totalMaxMarks), tone: 'accent' },
-        { label: 'Students', value: String(orderedRoster.length), tone: 'primary' },
-      ]);
-    }
+    y = drawSummaryCards(doc, theme, y, marginX, [
+      { label: 'Class / Section', value: test.className, tone: 'primary' },
+      { label: 'Subjects', value: String(test.subjects.length), tone: 'secondary' },
+      { label: 'Total Marks', value: String(test.totalMaxMarks), tone: 'accent' },
+      { label: 'Students', value: String(orderedRoster.length), tone: 'primary' },
+    ]);
 
     const head = [
       [
@@ -1884,7 +2287,7 @@ export function exportClassTestMarksheetPdf(params: {
       head,
       body,
       ...getAutoTableTheme(theme, 8.5, 6.5),
-      margin: { left: marginX, right: marginX, bottom: 44 },
+      margin: { top: 34, left: marginX, right: marginX, bottom: 44 },
     });
 
     const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 400;
@@ -1895,37 +2298,20 @@ export function exportClassTestMarksheetPdf(params: {
     return;
   }
 
-  if (theme.isPro) {
-    y = drawSummaryCards(doc, theme, y, marginX, [
-      {
-        label: 'Graded Students',
-        value: `${test.gradedStudentsCount}/${Math.max(test.totalStudents, test.gradedStudentsCount)}`,
-        tone: 'primary',
-      },
-      { label: 'Class Mean', value: `${test.averagePct}%`, tone: 'secondary' },
-      { label: 'Pass Rate', value: `${test.passRate}%`, tone: 'accent' },
-      {
-        label: 'Top Score',
-        value: test.highestStudent ? `${test.highestStudent.percentage}%` : '—',
-        tone: 'primary',
-      },
-    ]);
-  } else {
-    doc.setTextColor(...INK_RGB);
-    doc.setFont(theme.font, 'normal');
-    doc.setFontSize(9.5);
-    doc.text(
-      `Graded: ${test.gradedStudentsCount}/${Math.max(
-        test.totalStudents,
-        test.gradedStudentsCount
-      )}   |   Class Mean: ${test.averagePct}%   |   Pass Rate: ${test.passRate}%${
-        test.highestStudent ? `   |   Top Scorer: ${test.highestStudent.fullName} (${test.highestStudent.percentage}%)` : ''
-      }`,
-      marginX,
-      y + 4
-    );
-    y += 22;
-  }
+  y = drawSummaryCards(doc, theme, y, marginX, [
+    {
+      label: 'Graded Students',
+      value: `${test.gradedStudentsCount}/${Math.max(test.totalStudents, test.gradedStudentsCount)}`,
+      tone: 'primary',
+    },
+    { label: 'Class Mean', value: `${test.averagePct}%`, tone: 'secondary' },
+    { label: 'Pass Rate', value: `${test.passRate}%`, tone: 'accent' },
+    {
+      label: 'Top Score',
+      value: test.highestStudent ? `${test.highestStudent.percentage}%` : '—',
+      tone: 'primary',
+    },
+  ]);
 
   const showPositions = theme.isPro && theme.settings.showStudentPositions;
   const highlightRed = theme.isPro && theme.settings.highlightFailedRed;
@@ -2003,9 +2389,24 @@ export function exportClassTestMarksheetPdf(params: {
           data.cell.styles.fillColor = TOP_3_BG_RGB;
           data.cell.styles.fontStyle = 'bold';
         }
+        return;
+      }
+      const standingIdx = 3 + test.subjects.length + 3;
+      if (data.column.index === standingIdx) {
+        const pair = getStatusColorPair(row.passed ? 'PASS' : 'FAIL');
+        if (pair) {
+          data.cell.styles.textColor = pair.text;
+          data.cell.styles.fontStyle = 'bold';
+        }
       }
     },
-    margin: { left: marginX, right: marginX, bottom: 44 },
+    columnStyles: {
+      [3 + test.subjects.length]: { halign: 'right' },
+      [3 + test.subjects.length + 1]: { halign: 'right', fontStyle: 'bold' },
+      [3 + test.subjects.length + 2]: { halign: 'center' },
+      [3 + test.subjects.length + 3]: { halign: 'center' },
+    },
+    margin: { top: 34, left: marginX, right: marginX, bottom: 44 },
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 400;
@@ -2046,7 +2447,6 @@ export async function resolveInstituteLogoDataUrl(
   token?: string | null,
   overrideUrl?: string | null
 ): Promise<string | null> {
-  const source = (overrideUrl || institute.logoUrl || '').trim();
   const rasterizeToPng = (imgSrc: string): Promise<string | null> =>
     new Promise((resolve) => {
       if (typeof document === 'undefined' || typeof Image === 'undefined') {
@@ -2057,7 +2457,7 @@ export async function resolveInstituteLogoDataUrl(
       img.crossOrigin = 'anonymous';
       img.onload = () => {
         try {
-          const size = 160;
+          const size = 256;
           const canvas = document.createElement('canvas');
           const natW = img.naturalWidth || size;
           const natH = img.naturalHeight || size;
@@ -2080,29 +2480,41 @@ export async function resolveInstituteLogoDataUrl(
       img.src = imgSrc;
     });
 
-  if (source && /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(source)) {
-    return source;
-  }
-  if (source && /^data:image\/svg\+xml/i.test(source)) {
-    return await rasterizeToPng(source);
-  }
-  if (source && (source.startsWith('/') || /^https?:\/\//i.test(source))) {
-    try {
-      const res = await fetch(source);
-      if (res.ok) {
-        const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        try {
-          const png = await rasterizeToPng(objUrl);
-          if (png) return png;
-        } finally {
-          URL.revokeObjectURL(objUrl);
-        }
-      }
-    } catch {
-      // Fallback below
+  const resolveUrlString = async (raw: string): Promise<string | null> => {
+    const src = raw.trim();
+    if (!src) return null;
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(src)) {
+      return src;
     }
+    if (/^data:image\/svg\+xml/i.test(src)) {
+      return await rasterizeToPng(src);
+    }
+    if (src.startsWith('/') || /^https?:\/\//i.test(src)) {
+      try {
+        const res = await fetch(src);
+        if (res.ok) {
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          try {
+            const png = await rasterizeToPng(objUrl);
+            if (png) return png;
+          } finally {
+            URL.revokeObjectURL(objUrl);
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return null;
+  };
+
+  // Priority: 1. explicit overrideUrl, 2. custom uploaded R2 logoKey, 3. institute.logoUrl fallback
+  if (overrideUrl && overrideUrl.trim()) {
+    const resolvedOverride = await resolveUrlString(overrideUrl);
+    if (resolvedOverride) return resolvedOverride;
   }
+
   if (institute.logoKey && token) {
     try {
       const res = await fetch(`/api/storage/file?key=${encodeURIComponent(institute.logoKey)}`, {
@@ -2119,9 +2531,14 @@ export async function resolveInstituteLogoDataUrl(
         }
       }
     } catch {
-      // Return null cleanly
+      // Fall through to logoUrl fallback
     }
   }
+
+  if (institute.logoUrl && institute.logoUrl.trim()) {
+    return await resolveUrlString(institute.logoUrl);
+  }
+
   return null;
 }
 
@@ -2136,16 +2553,40 @@ function drawInstituteBadgeLogo(params: {
   theme: PdfThemePalette;
 }): void {
   const { doc, x, y, size, logoDataUrl, instituteName, isSimple, theme } = params;
+  const style = theme.settings.logoStyle || 'rounded';
+  const radius = style === 'circle' ? size / 2 : style === 'square' ? 0 : Math.min(6, size * 0.16);
+  const pad = style === 'circle' ? Math.max(2.5, size * 0.1) : 2;
+
+  const drawFrame = (fill: RgbTuple, strokeColor?: RgbTuple, strokeWidth = 0.6) => {
+    doc.setFillColor(...fill);
+    if (style === 'circle') {
+      doc.circle(x + size / 2, y + size / 2, size / 2, 'F');
+      if (strokeColor) {
+        doc.setDrawColor(...strokeColor);
+        doc.setLineWidth(strokeWidth);
+        doc.circle(x + size / 2, y + size / 2, size / 2, 'S');
+      }
+    } else if (radius > 0) {
+      doc.roundedRect(x, y, size, size, radius, radius, 'F');
+      if (strokeColor) {
+        doc.setDrawColor(...strokeColor);
+        doc.setLineWidth(strokeWidth);
+        doc.roundedRect(x, y, size, size, radius, radius, 'S');
+      }
+    } else {
+      doc.rect(x, y, size, size, 'F');
+      if (strokeColor) {
+        doc.setDrawColor(...strokeColor);
+        doc.setLineWidth(strokeWidth);
+        doc.rect(x, y, size, size, 'S');
+      }
+    }
+  };
+
   if (logoDataUrl && logoDataUrl.startsWith('data:image/')) {
     try {
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(x, y, size, size, 4, 4, 'F');
-      if (isSimple) {
-        doc.setDrawColor(203, 213, 225);
-        doc.setLineWidth(0.5);
-        doc.roundedRect(x, y, size, size, 4, 4, 'S');
-      }
-      doc.addImage(logoDataUrl, getImageFormat(logoDataUrl), x + 2, y + 2, size - 4, size - 4);
+      drawFrame(WHITE_RGB, isSimple ? SIMPLE_BORDER_RGB : undefined, 0.5);
+      doc.addImage(logoDataUrl, getImageFormat(logoDataUrl), x + pad, y + pad, size - pad * 2, size - pad * 2);
       return;
     } catch {
       // Fall back to clean monogram if image decode fails
@@ -2157,10 +2598,9 @@ function drawInstituteBadgeLogo(params: {
     .slice(0, 2)
     .map((w) => w[0]?.toUpperCase() || '')
     .join('') || 'EN';
-  doc.setFillColor(...(isSimple ? ([30, 41, 59] as RgbTuple) : WHITE_RGB));
-  doc.roundedRect(x, y, size, size, 6, 6, 'F');
+  drawFrame(isSimple ? SIMPLE_RULE_RGB : WHITE_RGB);
   doc.setFont(theme.font, 'bold');
-  doc.setFontSize(size * 0.36);
+  doc.setFontSize(Math.max(8, size * 0.36));
   doc.setTextColor(...(isSimple ? WHITE_RGB : theme.primary));
   doc.text(initials, x + size / 2, y + size * 0.63, { align: 'center' });
 }
@@ -2180,7 +2620,7 @@ function drawEmptySheetSimpleHeader(params: {
   const { doc, title, instituteName, subtitle, metaLine, marginX, font, theme, showLogo, logoDataUrl } = params;
   const pageW = doc.internal.pageSize.getWidth();
   const availW = pageW - marginX * 2;
-  const logoSize = showLogo ? 36 : 0;
+  const logoSize = showLogo ? getLogoSizePt(theme, true) : 0;
   const logoGap = showLogo ? 10 : 0;
   const textX = marginX + logoSize + logoGap;
   const textAvailW = availW - logoSize - logoGap;
@@ -2265,7 +2705,7 @@ function drawEmptySheetProHeader(params: {
   const { doc, theme, instituteName, title, subtitle, metaLine, marginX, showLogo, logoDataUrl, includeDate } = params;
   const pageW = doc.internal.pageSize.getWidth();
   const availW = pageW - marginX * 2;
-  const logoSize = showLogo ? 40 : 0;
+  const logoSize = showLogo ? getLogoSizePt(theme) : 0;
   const logoGap = showLogo ? 12 : 0;
   const textX = marginX + logoSize + logoGap;
   const badgeW = theme.settings.headerBadgeText.trim() ? 96 : includeDate ? 78 : 0;
@@ -2512,7 +2952,8 @@ export function exportEmptyMarkSheetPdf(params: {
     designOverride,
   } = params;
 
-  const showLogo = options.includeLogo ?? true;
+  const showLogo = options.includeLogo ?? designOverride?.showLogo ?? true;
+  const resolvedLogoDataUrl = options.logoDataUrl ?? getCachedInstituteLogoDataUrl(institute);
   const includeSubjectBreakdown = options.includeSubjectBreakdown ?? true;
   const includeDate = options.includeDate ?? true;
   const includePageNumbers = options.includePageNumbers ?? true;
@@ -2645,7 +3086,7 @@ export function exportEmptyMarkSheetPdf(params: {
           font: theme.font,
           theme,
           showLogo,
-          logoDataUrl: options.logoDataUrl,
+          logoDataUrl: resolvedLogoDataUrl,
         })
       : drawEmptySheetProHeader({
           doc,
@@ -2656,7 +3097,7 @@ export function exportEmptyMarkSheetPdf(params: {
           metaLine,
           marginX,
           showLogo,
-          logoDataUrl: options.logoDataUrl,
+          logoDataUrl: resolvedLogoDataUrl,
           includeDate,
         });
 
